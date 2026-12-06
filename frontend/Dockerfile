@@ -2,7 +2,9 @@
 
 FROM node:26.13.1-alpine AS build
 WORKDIR /app
-# pnpm version is taken from "packageManager" in package.json
+# pnpm version is taken from "packageManager" in package.json.
+# Node 25+ images no longer bundle corepack, so install it from npm first.
+RUN npm install -g corepack@0.37.0
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
