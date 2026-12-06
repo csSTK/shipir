@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-IMAGE=nginxinc/nginx-unprivileged:stable-alpine
+IMAGE=nginxinc/nginx-unprivileged:1.30.6-alpine
 PORT=${CHECK_PORT:-18089}
 name=shipir-nginx-headers-$$
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT

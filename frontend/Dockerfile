@@ -6,12 +6,12 @@ WORKDIR /app
 # Node 25+ images no longer bundle corepack, so install it from npm first.
 RUN npm install -g corepack@0.37.0
 RUN corepack enable
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
 
-FROM nginxinc/nginx-unprivileged:stable-alpine
+FROM nginxinc/nginx-unprivileged:1.30.6-alpine
 # envsubst renders /etc/nginx/templates/*.template into /etc/nginx/conf.d at start
 ENV BACKEND_URL=http://backend:8080
 # Docker's embedded DNS; override outside Docker
