@@ -2,7 +2,7 @@
 
 # Build stage: JDK + Maven wrapper. Tests are skipped here because they need
 # Docker/Testcontainers and run in `./mvnw verify` outside the image build.
-FROM eclipse-temurin:25-jdk-alpine AS build
+FROM eclipse-temurin:25.0.5.1_2-jdk-alpine AS build
 WORKDIR /workspace
 
 # Dependencies first, so this layer stays cached until pom.xml or the wrapper changes.
@@ -15,7 +15,7 @@ COPY src src
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 
 # Runtime stage: JRE plus the Docker and Compose CLIs, non-root user, no build tools or sources.
-FROM eclipse-temurin:25-jre-alpine AS runtime
+FROM eclipse-temurin:25.0.5.1_2-jre-alpine AS runtime
 
 # docker-cli talks to the mounted socket; docker-cli-compose provides `docker compose`, which the
 # app runs as a subprocess for Compose stacks. Installed as root, before the USER switch.
