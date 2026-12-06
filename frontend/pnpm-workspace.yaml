@@ -1,0 +1,5 @@
+# monaco-editor pins dompurify exactly (3.4.15), which has open advisories
+# (GHSA-hrxw-jjj6-2g2j and others, fixed in >= 3.5.0). Drop this override once
+# monaco-editor depends on a patched dompurify itself.
+overrides:
+  dompurify: ^3.5.1
