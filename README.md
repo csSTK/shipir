@@ -21,7 +21,7 @@ A web platform for managing Docker containers and Compose stacks. Think of it as
 
 ## Why this project
 
-This is a learning and portfolio project focused on Java backend development. The priorities are clean architecture, meaningful tests and well-reasoned decisions over feature count.
+This is a learning project. The priorities are clean architecture, meaningful tests and well-reasoned decisions over feature count.
 
 ## Features
 

@@ -2,7 +2,7 @@
 
 Web platform for managing Docker containers and Compose deployments, similar to a simplified Portainer, with a UI non-experts can use (forms instead of mandatory YAML). Includes editing config files and creating/editing Compose files.
 
-**Purpose: learning and portfolio project for Java backend job applications (Germany/Europe).** Code quality, clean architecture, meaningful tests and traceable decisions matter more than the number of features. No shortcuts that couldn't be explained in an interview. Write clear, focused commits.
+**Priorities:** code quality, clean architecture, meaningful tests and traceable decisions matter more than the number of features. No shortcuts you couldn't justify. Write clear, focused commits.
 
 Current state: project skeleton in place. Backend in `backend/` with Maven and Spring Boot, base package `dev.bethge.shipir`. Most feature classes are still empty placeholders. Frontend in `frontend/` with React, TypeScript and Vite. `HANDOFF.md` holds remaining planning context and open decisions.
 
