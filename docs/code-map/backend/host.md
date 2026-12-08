@@ -35,3 +35,5 @@
 - backend/src/test/java/dev/bethge/shipir/host/{HostSystemManagedStoredProxyVariantsTest,HostSystemManagedUnresolvedProxyImageTest,HostSystemManagedOversizedProxyComposeTest}.java, backend/src/test/java/dev/bethge/shipir/host/DeploymentVersionYamlProjectionTest.java: stored proxy compose variants fail closed
 - backend/src/main/java/dev/bethge/shipir/host/RecreateLeftoverReconciler.java, backend/src/test/java/dev/bethge/shipir/host/RecreateLeftoverReconcilerTest.java: removes or restores leftovers of an interrupted container recreate at startup and on host UP, as system
 - backend/src/main/resources/db/migration/V{2,6,21,27,32,33}__*.sql: Flyway migrations for docker_hosts, TLS columns, single LOCAL index, volume backup schedules, host tags and stats samples
+- backend/src/main/java/dev/bethge/shipir/host/{VulnerabilityScanHosts,VulnerabilityScanHostsAdapter,dto/SetVulnerabilityScanRequest}.java: ADMIN per-host scan toggle PUT vulnerability-scan, read port of enabled hosts
+- backend/src/test/java/dev/bethge/shipir/host/HostVulnerabilityScanToggleTest.java: toggle is ADMIN-only, CSRF-protected, audited with old/new value; default off; read port

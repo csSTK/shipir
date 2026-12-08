@@ -41,6 +41,9 @@ public class DockerHost {
     @Column(name = "tls_key_encrypted")
     private byte[] tlsKeyEncrypted;
 
+    @Column(name = "vulnerability_scan_enabled", nullable = false)
+    private boolean vulnerabilityScanEnabled;
+
     @Column(name = "owner_user_id", nullable = false, updatable = false)
     private UUID ownerUserId;
 
@@ -76,6 +79,14 @@ public class DockerHost {
 
     public void rename(String newName) {
         this.name = newName;
+    }
+
+    public void setVulnerabilityScanEnabled(boolean enabled) {
+        this.vulnerabilityScanEnabled = enabled;
+    }
+
+    public boolean isVulnerabilityScanEnabled() {
+        return vulnerabilityScanEnabled;
     }
 
     public boolean hasTls() {

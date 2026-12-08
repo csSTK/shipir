@@ -19,6 +19,7 @@ import dev.bethge.shipir.host.dto.CreateHostRequest;
 import dev.bethge.shipir.host.dto.HostDeleteResponse;
 import dev.bethge.shipir.host.dto.HostResponse;
 import dev.bethge.shipir.host.dto.SetHostTagsRequest;
+import dev.bethge.shipir.host.dto.SetVulnerabilityScanRequest;
 import dev.bethge.shipir.permission.CurrentAccess;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
@@ -204,6 +205,23 @@ public class HostService {
         return toResponse(host, tags.tagsOf(id));
     }
 
+    /** Turns the daily image vulnerability scan of one environment on or off; audited with old and new value. */
+    @Auditable(action = "HOST_VULNERABILITY_SCAN_UPDATE", targetType = "HOST", targetId = "#id",
+            before = "isVulnerabilityScanEnabled(#id)",
+            details = "{'oldValue': #before, 'newValue': #result.vulnerabilityScanEnabled()}")
+    @Transactional
+    public HostResponse setVulnerabilityScan(UUID id, SetVulnerabilityScanRequest request) {
+        DockerHost host = find(id);
+        host.setVulnerabilityScanEnabled(request.enabled());
+        return toResponse(host, tags.tagsOf(id));
+    }
+
+    /** Current flag for the audit {@code before} capture; null when the host does not exist. */
+    @Transactional(readOnly = true)
+    public Boolean isVulnerabilityScanEnabled(UUID id) {
+        return hosts.findById(id).map(DockerHost::isVulnerabilityScanEnabled).orElse(null);
+    }
+
     private void replaceTags(UUID id, List<String> normalizedTags) {
         try {
             tags.replace(id, normalizedTags);
@@ -307,6 +325,6 @@ public class HostService {
 
     private HostResponse toResponse(DockerHost h, List<String> tags) {
         return new HostResponse(h.getId(), h.getName(), h.getConnectionType(), h.getHost(), h.getPort(),
-                h.hasTls(), h.getCreatedAt(), tags, access.canOperate(h.getId()));
+                h.hasTls(), h.getCreatedAt(), tags, access.canOperate(h.getId()), h.isVulnerabilityScanEnabled());
     }
 }

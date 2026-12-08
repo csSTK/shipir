@@ -7,6 +7,7 @@ import dev.bethge.shipir.host.dto.HostDeleteResponse;
 import dev.bethge.shipir.host.dto.HostOverviewResponse;
 import dev.bethge.shipir.host.dto.HostResponse;
 import dev.bethge.shipir.host.dto.SetHostTagsRequest;
+import dev.bethge.shipir.host.dto.SetVulnerabilityScanRequest;
 import dev.bethge.shipir.host.dto.UpdateHostRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -70,6 +71,12 @@ class HostController {
     @PutMapping("/{id}/tags")
     HostResponse setTags(@PathVariable UUID id, @Valid @RequestBody SetHostTagsRequest request) {
         return service.setTags(id, request);
+    }
+
+    /** Toggles the vulnerability scan (ADMIN only, enforced in {@code SecurityConfig} by the {@code /api/hosts/**} rule). */
+    @PutMapping("/{id}/vulnerability-scan")
+    HostResponse setVulnerabilityScan(@PathVariable UUID id, @Valid @RequestBody SetVulnerabilityScanRequest request) {
+        return service.setVulnerabilityScan(id, request);
     }
 
     @DeleteMapping("/{id}")
