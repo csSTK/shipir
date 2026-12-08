@@ -17,6 +17,8 @@ export interface Host {
   tags: string[]
   /** The caller has OPERATE on this host itself (not only on single deployments); gates host-level writes. */
   canOperate?: boolean
+  /** The daily image CVE scan covers this environment. */
+  vulnerabilityScanEnabled?: boolean
 }
 
 /** Body of create and connection test. LOCAL sends none of host/port/PEMs. */
@@ -117,6 +119,20 @@ export function useTestConnection() {
   return useMutation({
     mutationFn: (request: HostRequest) =>
       apiFetch<ConnectionTestResult>('/hosts/connection-test', { method: 'POST', body: request }),
+  })
+}
+
+/** `PUT /api/hosts/{id}/vulnerability-scan` (ADMIN only). */
+export function useSetVulnerabilityScan() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      apiFetch<Host>(`/hosts/${id}/vulnerability-scan`, { method: 'PUT', body: { enabled } }),
+    onSuccess: (_host, { id }) =>
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: HOSTS_KEY }),
+        queryClient.invalidateQueries({ queryKey: ['hosts', id, 'vulnerabilities'] }),
+      ]),
   })
 }
 

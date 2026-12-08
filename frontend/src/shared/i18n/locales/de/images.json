@@ -89,5 +89,6 @@
   "api.youAreNotAllowedTo3": "Du darfst hier keine Images pushen.",
   "api.couldNotStartThePush": "Der Push konnte nicht gestartet werden. Versuche es erneut.",
   "api.aBuildIsAlreadyRunning": "In dieser Umgebung läuft bereits ein Build. Warte, bis er fertig ist, und versuche es dann erneut.",
-  "api.aBuildArgumentIsNot": "Ein Build-Argument ist ungültig. Verwende KEY=VALUE mit Buchstaben, Ziffern und Unterstrichen im Schlüssel."
+  "api.aBuildArgumentIsNot": "Ein Build-Argument ist ungültig. Verwende KEY=VALUE mit Buchstaben, Ziffern und Unterstrichen im Schlüssel.",
+  "ImagesPage.vulnerabilities": "Schwachstellen"
 }

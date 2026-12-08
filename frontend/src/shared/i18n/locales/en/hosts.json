@@ -195,5 +195,14 @@
   "DiskUsageCard.container": "Container",
   "DiskUsageCard.volume": "Volume",
   "DiskUsageCard.unknown": "unknown",
-  "deleteResource.resourceInUse": "This resource is in use or protected and cannot be deleted."
+  "deleteResource.resourceInUse": "This resource is in use or protected and cannot be deleted.",
+  "EnvironmentActions.enableVulnerabilityScanning": "Turn on vulnerability scanning",
+  "EnvironmentActions.disableVulnerabilityScanning": "Turn off vulnerability scanning",
+  "EnvironmentActions.enableScanTitle": "Turn on vulnerability scanning?",
+  "EnvironmentActions.disableScanTitle": "Turn off vulnerability scanning?",
+  "EnvironmentActions.enableScanBody": "Shipir scans the images of the running containers of {{name}} for known security problems once a day. For this it starts a scanner container on the environment. That container mounts the Docker socket, which gives it full control of Docker on the host. It also downloads the scanner image and the vulnerability database to the host and keeps them in a cache volume.",
+  "EnvironmentActions.disableScanBody": "Shipir stops scanning the images of {{name}}. Existing results stay until they are purged.",
+  "EnvironmentActions.turnOn": "Turn on",
+  "EnvironmentActions.turnOff": "Turn off",
+  "EnvironmentActions.couldNotChangeScanning": "Could not change vulnerability scanning."
 }

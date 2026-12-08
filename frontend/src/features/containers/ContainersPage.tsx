@@ -11,6 +11,7 @@ import { Badge, Button, ConfirmDialog, PageHeader, ResourceTable, Sparkline, Sta
 import { useCanOpenConsole } from './exec/api.ts'
 import { actionsFor, describeActionError, useContainerAction, useContainers, useDeleteContainer, type Container, type ContainerAction } from './api.ts'
 import { CreateContainerDialog } from './CreateContainerDialog.tsx'
+import { SeverityBadge, useVulnerabilitySummary, type SummaryEntry } from '../vulnerabilities/index.ts'
 import { PublishDialog } from '../domains/index.ts'
 import { useTranslation } from 'react-i18next'
 import i18n from 'i18next'
@@ -47,6 +48,8 @@ function baseColumnsFor(
   updates: Map<string, string>,
   pending: { id: string; action: ContainerAction } | null,
   systemProjects: Set<string>,
+  hostId: string,
+  vulnerabilities: Map<string, SummaryEntry>,
 ): ResourceColumn<Container>[] {
   return [
     {
@@ -67,6 +70,7 @@ function baseColumnsFor(
                 <Badge tone="warn">{i18n.t('containers:ContainersPage.updateAvailable')}</Badge>
               </Link>
             )}
+            <SeverityBadge hostId={hostId} entry={vulnerabilities.get(c.id)} subject={c.name} />
           </span>
         </span>
       ),
@@ -262,7 +266,12 @@ export function ContainersPage() {
     () => new Set((Array.isArray(deployments.data) ? deployments.data : []).filter((d) => d.managedDeploymentId).map((d) => d.name)),
     [deployments.data],
   )
-  const baseColumns = useMemo(() => baseColumnsFor(updates, pending, systemProjects), [updates, pending, systemProjects])
+  const summary = useVulnerabilitySummary(id)
+  const vulnerabilities = useMemo(() => new Map((summary?.containers ?? []).map((c) => [c.containerId, c])), [summary])
+  const baseColumns = useMemo(
+    () => baseColumnsFor(updates, pending, systemProjects, id, vulnerabilities),
+    [updates, pending, systemProjects, id, vulnerabilities],
+  )
   const columns = useMemo(
     () => [...baseColumns.slice(0, 3), ...statsColumns(series), ...baseColumns.slice(3)],
     [baseColumns, series],

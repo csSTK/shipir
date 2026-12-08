@@ -195,5 +195,14 @@
   "DiskUsageCard.image": "Image",
   "DiskUsageCard.container": "Container",
   "DiskUsageCard.volume": "Volume",
-  "DiskUsageCard.unknown": "unbekannt"
+  "DiskUsageCard.unknown": "unbekannt",
+  "EnvironmentActions.enableVulnerabilityScanning": "Schwachstellen-Scan einschalten",
+  "EnvironmentActions.disableVulnerabilityScanning": "Schwachstellen-Scan ausschalten",
+  "EnvironmentActions.enableScanTitle": "Schwachstellen-Scan einschalten?",
+  "EnvironmentActions.disableScanTitle": "Schwachstellen-Scan ausschalten?",
+  "EnvironmentActions.enableScanBody": "Shipir prüft die Images der laufenden Container von {{name}} einmal am Tag auf bekannte Sicherheitsprobleme. Dafür startet es einen Scanner-Container in der Umgebung. Dieser Container bindet den Docker-Socket ein und hat damit volle Kontrolle über Docker auf dem Host. Außerdem lädt er das Scanner-Image und die Schwachstellen-Datenbank auf den Host herunter und legt sie in einem Cache-Volume ab.",
+  "EnvironmentActions.disableScanBody": "Shipir scannt die Images von {{name}} nicht mehr. Vorhandene Ergebnisse bleiben bis zur Bereinigung erhalten.",
+  "EnvironmentActions.turnOn": "Einschalten",
+  "EnvironmentActions.turnOff": "Ausschalten",
+  "EnvironmentActions.couldNotChangeScanning": "Der Schwachstellen-Scan konnte nicht geändert werden."
 }

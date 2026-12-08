@@ -33,9 +33,10 @@ const env: HostOverview = {
   tags: ['prod'],
 }
 
-function renderOverview(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', mutation?: (path: string, method?: string) => unknown) {
+function renderOverview(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', mutation?: (path: string, method?: string) => unknown, scanEnabled = false) {
   apiFetchMock.mockImplementation((path: string, options?: { method?: string }) => {
     if (path === '/hosts/overview') return Promise.resolve([env])
+    if (path === '/hosts') return Promise.resolve([{ id: 'a', vulnerabilityScanEnabled: scanEnabled }])
     return Promise.resolve(mutation ? mutation(path, options?.method) : undefined)
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -48,7 +49,7 @@ function renderOverview(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', mutation?: (path:
   )
 }
 
-async function choose(item: 'Rename' | 'Delete' | 'Edit tags') {
+async function choose(item: 'Rename' | 'Delete' | 'Edit tags' | 'Turn on vulnerability scanning' | 'Turn off vulnerability scanning') {
   const trigger = await screen.findByRole('button', { name: 'Actions for Local' })
   trigger.focus()
   fireEvent.keyDown(trigger, { key: 'Enter' })
@@ -57,7 +58,7 @@ async function choose(item: 'Rename' | 'Delete' | 'Edit tags') {
 
 const gone = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-const mutationCalls = () => apiFetchMock.mock.calls.filter(([path]) => path !== '/hosts/overview' && path !== '/hosts/a/proxy/managed')
+const mutationCalls = () => apiFetchMock.mock.calls.filter(([path]) => path !== '/hosts/overview' && path !== '/hosts' && path !== '/hosts/a/proxy/managed')
 
 describe('environment row actions', () => {
   it.each(['OPERATOR', 'VIEWER'] as const)('are hidden for %s', async (role) => {
@@ -223,5 +224,34 @@ describe('environment row actions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/at most 10/i)
     expect(screen.getByRole('dialog', { name: 'Edit tags' })).toBeInTheDocument()
+  })
+})
+
+describe('vulnerability scanning toggle', () => {
+  it('explains the socket mount and the downloads, and sends the PUT on confirm', async () => {
+    renderOverview('ADMIN')
+    await choose('Turn on vulnerability scanning')
+    const dialog = screen.getByRole('dialog', { name: 'Turn on vulnerability scanning?' })
+    expect(dialog).toHaveTextContent(/mounts the Docker socket/i)
+    expect(dialog).toHaveTextContent(/downloads the scanner image and the vulnerability database/i)
+    expect(mutationCalls()).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }))
+    await gone()
+    expect(mutationCalls()).toEqual([['/hosts/a/vulnerability-scan', { method: 'PUT', body: { enabled: true } }]])
+  })
+
+  it('turns scanning off when it is on', async () => {
+    renderOverview('ADMIN', undefined, true)
+    await choose('Turn off vulnerability scanning')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off' }))
+    await gone()
+    expect(mutationCalls()).toEqual([['/hosts/a/vulnerability-scan', { method: 'PUT', body: { enabled: false } }]])
+  })
+
+  it('shows an error and stays open when the change fails', async () => {
+    renderOverview('ADMIN', () => Promise.reject(new ApiError(500, '', 'X')))
+    await choose('Turn on vulnerability scanning')
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not change vulnerability scanning/i)
   })
 })

@@ -1,8 +1,8 @@
 # Code map: frontend deployments
 
 - frontend/src/features/deployments/{api.ts,index.ts,deploymentErrors.ts,deploymentErrors.test.ts,joinRows.ts}: deployment hooks (list, versions, create, deploy, stop, rollback, adopt, remove), error texts, live and managed row join
-- frontend/src/features/deployments/{DeploymentsPage.tsx,DeploymentsPage.css,DeploymentsPage.test.tsx}: `/environments/:id/deployments` table with row actions by role and add or adopt
-- frontend/src/features/deployments/{DeploymentDetailPage.tsx,DeploymentDetailPage.css,DeploymentDetailPage.test.tsx}: deployment detail: status, Deploy/Stop/Delete, versions timeline with rollback, cards
+- frontend/src/features/deployments/{DeploymentsPage.tsx,DeploymentsPage.css,DeploymentsPage.test.tsx}: `/environments/:id/deployments` table with row actions by role, CVE badge, add or adopt
+- frontend/src/features/deployments/{DeploymentDetailPage.tsx,DeploymentDetailPage.css,DeploymentDetailPage.test.tsx}: deployment detail: status, Deploy/Stop/Delete, versions timeline with rollback, CVE badge, cards
 - frontend/src/features/deployments/{AddDeploymentDialog.tsx,NewFileCreate.test.tsx}: add dialog: YAML, wizard, template, Git, import file and Portainer sources; new file creation test
 - frontend/src/features/deployments/{DeploymentContentPanel.tsx,DeploymentRunPanel.tsx}: deployment YAML and env keys with draft edit; deploy run wrapper around the live output
 - frontend/src/features/deployments/{DeployFilesReview.tsx,DeployFilesReview.css}: extra files in the ADMIN deploy confirm dialog; after a Git pull the staged files, not the live dir

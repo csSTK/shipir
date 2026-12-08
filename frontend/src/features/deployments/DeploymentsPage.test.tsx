@@ -429,4 +429,31 @@ describe('DeploymentsPage', () => {
     expect(await screen.findByTestId('where')).toHaveTextContent('/environments/h1/deployments/m1')
     expect(screen.queryByRole('link', { name: 'Pull & update blog' })).not.toBeInTheDocument()
   })
+
+  it('shows the deployment badge from the summary', async () => {
+    serve(deployments, { managed: [{ id: 's1', name: 'shop', status: 'RUNNING', source: 'FILE', systemManaged: false }] })
+    const base = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', canOperate: true, vulnerabilityScanEnabled: true }])
+      if (path === '/hosts/h1/vulnerabilities/summary') {
+        return Promise.resolve({
+          scanEnabled: true,
+          containers: [],
+          images: [],
+          deployments: [{ deploymentId: 's1', name: 'shop', status: 'OK', counts: { critical: 0, high: 0, medium: 7, low: 0, unknown: 0 } }],
+        })
+      }
+      return base(path)
+    })
+    renderPage()
+    const badge = await screen.findByRole('link', { name: 'Medium 7, 7 vulnerabilities in shop, open the vulnerability report' })
+    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+  })
+
+  it('does not request the summary while the environment has scanning off', async () => {
+    serve(deployments)
+    renderPage()
+    await screen.findByText('/srv/shop')
+    expect(apiFetch).not.toHaveBeenCalledWith('/hosts/h1/vulnerabilities/summary')
+  })
 })

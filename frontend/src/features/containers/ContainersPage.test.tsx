@@ -368,4 +368,79 @@ describe('ContainersPage', () => {
     expect(link).toHaveAttribute('href', '/environments/h1/images')
     expect(screen.getAllByText('Update available')).toHaveLength(1)
   })
+
+  it('shows the worst severity per container from the summary and links to the Vulnerabilities page', async () => {
+    const count = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', vulnerabilityScanEnabled: true }])
+      if (path === '/hosts/h1/vulnerabilities/summary') {
+        return Promise.resolve({
+          scanEnabled: true,
+          images: [],
+          deployments: [],
+          containers: [
+            { containerId: '1', imageId: 'i1', deploymentId: null, status: 'OK', errorCode: null, counts: { ...count, high: 3 } },
+            { containerId: '3', imageId: 'i3', deploymentId: null, status: 'FAILED', errorCode: 'SCAN_TIMEOUT', counts: count },
+          ],
+        })
+      }
+      return Promise.resolve(path.endsWith('/containers') ? containers : [])
+    })
+    renderAt('/environments/h1/containers')
+    const badge = await screen.findByRole('link', { name: 'High 3, 3 vulnerabilities in web, open the vulnerability report' })
+    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(screen.getByRole('link', { name: 'Scan failed for cache, open the vulnerability report' })).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: /vulnerabilit/i })).toHaveLength(2)
+  })
+
+  it('does not request the summary while the environment has scanning off', async () => {
+    apiFetch.mockImplementation((path: string) =>
+      Promise.resolve(path === '/hosts' ? [{ id: 'h1', vulnerabilityScanEnabled: false }] : path.endsWith('/containers') ? containers : []),
+    )
+    renderAt('/environments/h1/containers')
+    await screen.findByRole('link', { name: 'Details of web' })
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/hosts'))
+    expect(apiFetch).not.toHaveBeenCalledWith('/hosts/h1/vulnerabilities/summary')
+  })
+
+  it('shows no badge when the summary cannot be loaded', async () => {
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', vulnerabilityScanEnabled: true }])
+      if (path.endsWith('/summary')) return Promise.reject(new ApiError(500, 'x', 'BOOM'))
+      return Promise.resolve(path.endsWith('/containers') ? containers : [])
+    })
+    renderAt('/environments/h1/containers')
+    await screen.findByRole('link', { name: 'Details of web' })
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/hosts/h1/vulnerabilities/summary'))
+    expect(screen.queryByRole('link', { name: /vulnerabilit/i })).toBeNull()
+  })
+
+  it('hides the badges at once when scanning is turned off', async () => {
+    const count = { critical: 0, high: 2, medium: 0, low: 0, unknown: 0 }
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', vulnerabilityScanEnabled: true }])
+      if (path === '/hosts/h1/vulnerabilities/summary') {
+        return Promise.resolve({
+          scanEnabled: true,
+          images: [],
+          deployments: [],
+          containers: [{ containerId: '1', imageId: 'i1', deploymentId: null, status: 'OK', errorCode: null, counts: count }],
+        })
+      }
+      return Promise.resolve(path.endsWith('/containers') ? containers : [])
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/environments/h1/containers']}>
+          <Routes>
+            <Route path="/environments/:id/containers" element={<ContainersPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await screen.findByRole('link', { name: /High 2/ })
+    act(() => client.setQueryData(['hosts'], [{ id: 'h1', vulnerabilityScanEnabled: false }]))
+    await waitFor(() => expect(screen.queryByRole('link', { name: /High 2/ })).toBeNull())
+  })
 })

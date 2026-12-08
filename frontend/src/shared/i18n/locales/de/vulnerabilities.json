@@ -52,5 +52,14 @@
   "VulnerabilitiesPage.scanError.PERMISSION_DENIED": "Docker hat den Zugriff in dieser Umgebung verweigert.",
   "VulnerabilitiesPage.scanError.PULL_FAILED": "Das Scanner-Image konnte nicht geladen werden.",
   "VulnerabilitiesPage.scanError.START_FAILED": "Der Scanner konnte nicht gestartet werden.",
-  "VulnerabilitiesPage.scanError.unknown": "Der Scan konnte nicht abgeschlossen werden."
+  "VulnerabilitiesPage.scanError.unknown": "Der Scan konnte nicht abgeschlossen werden.",
+  "SeverityBadge.scanFailed": "Scan fehlgeschlagen",
+  "SeverityBadge.scanFailedFor": "Scan fehlgeschlagen für {{name}}, Schwachstellenbericht öffnen",
+  "SeverityBadge.severity.CRITICAL": "Kritisch",
+  "SeverityBadge.severity.HIGH": "Hoch",
+  "SeverityBadge.severity.MEDIUM": "Mittel",
+  "SeverityBadge.severity.LOW": "Niedrig",
+  "SeverityBadge.severity.UNKNOWN": "Unbekannt",
+  "SeverityBadge.findingsFor_one": "{{label}} {{count}}, 1 Schwachstelle in {{name}}, Schwachstellenbericht öffnen",
+  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} Schwachstellen in {{name}}, Schwachstellenbericht öffnen"
 }

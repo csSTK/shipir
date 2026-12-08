@@ -5,6 +5,7 @@ import { deleteMenu } from '../hosts/deleteRowActions.tsx'
 import { DeleteResourceDialog } from '../hosts/DeleteResourceDialog.tsx'
 import { useParams } from 'react-router-dom'
 import { describeResourceError, formatSize } from '../hosts/format.ts'
+import { SeverityBadge, useVulnerabilitySummary, type SummaryEntry } from '../vulnerabilities/index.ts'
 import { Badge, Button, PageHeader, ResourceTable, type MenuEntry, type ResourceColumn } from '../../shared/ui/index.ts'
 import { useDeleteImage, useImages, type Image } from './api.ts'
 import { BuildImageDialog } from './BuildImageDialog.tsx'
@@ -90,6 +91,16 @@ function updateColumn(onPull: ((i: Image) => void) | null): ResourceColumn<Image
   }
 }
 
+/** Worst severity of what the scan found in the image; empty while the environment is not scanned. */
+function vulnerabilityColumn(hostId: string, byImage: Map<string, SummaryEntry>): ResourceColumn<Image> {
+  return {
+    id: 'vulnerabilities',
+    header: i18n.t('images:ImagesPage.vulnerabilities'),
+    isEmpty: (i) => !byImage.has(i.id),
+    render: (i) => <SeverityBadge hostId={hostId} entry={byImage.get(i.id)} subject={i.repoTags[0] ?? shortId(i.id)} />,
+  }
+}
+
 /** `/environments/:id/images`: all images of one environment. */
 export function ImagesPage() {
   const { t: tr } = useTranslation('images')
@@ -104,7 +115,9 @@ export function ImagesPage() {
   const [pushing, setPushing] = useState<Image | null>(null)
   const [building, setBuilding] = useState(false)
   const [pulling, setPulling] = useState<{ reference: string } | null>(null)
-  const withUpdate = [...columns, updateColumn(canWrite ? (i) => setPulling({ reference: i.repoTags[0] }) : null)]
+  const summary = useVulnerabilitySummary(id)
+  const byImage = new Map((summary?.images ?? []).map((e) => [e.imageId, e]))
+  const withUpdate = [...columns, updateColumn(canWrite ? (i) => setPulling({ reference: i.repoTags[0] }) : null), ...(summary ? [vulnerabilityColumn(id, byImage)] : [])]
 
   return (
     <section className="ui-page images">

@@ -608,4 +608,23 @@ describe('DeploymentDetailPage', () => {
       expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
     })
   })
+
+  it('shows the vulnerability badge of the deployment next to its status', async () => {
+    serve('ADMIN')
+    const base = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string, init?: { method?: string; body?: unknown }) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', vulnerabilityScanEnabled: true }])
+      if (path === '/hosts/h1/vulnerabilities/summary') {
+        return Promise.resolve({
+          scanEnabled: true,
+          containers: [],
+          images: [],
+          deployments: [{ deploymentId: 's1', name: 'shop', status: 'OK', counts: { critical: 2, high: 0, medium: 0, low: 0, unknown: 0 } }],
+        })
+      }
+      return base(path, init)
+    })
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'Critical 2, 2 vulnerabilities in shop, open the vulnerability report' })).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+  })
 })

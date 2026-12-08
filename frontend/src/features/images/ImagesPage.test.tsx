@@ -88,4 +88,31 @@ describe('ImagesPage', () => {
     renderPage()
     expect(await screen.findByText('No images in this environment.')).toBeInTheDocument()
   })
+
+  it('shows the worst severity per image from the summary', async () => {
+    const count = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/hosts') return Promise.resolve([{ id: 'h1', vulnerabilityScanEnabled: true }])
+      if (path === '/hosts/h1/vulnerabilities/summary') {
+        return Promise.resolve({
+          scanEnabled: true,
+          containers: [],
+          deployments: [],
+          images: [{ imageId: 'sha256:aaaaaaaaaaaaaaaaaaaa', status: 'OK', errorCode: null, counts: { ...count, critical: 1 } }],
+        })
+      }
+      return Promise.resolve(images)
+    })
+    renderPage()
+    const badge = await screen.findByRole('link', { name: 'Critical 1, 1 vulnerability in nginx:1, open the vulnerability report' })
+    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(screen.getAllByRole('link', { name: /vulnerabilit/i })).toHaveLength(1)
+  })
+
+  it('does not request the summary while the environment has scanning off', async () => {
+    apiFetch.mockImplementation((path: string) => Promise.resolve(path === '/hosts' ? [{ id: 'h1', vulnerabilityScanEnabled: false }] : images))
+    renderPage()
+    await screen.findByText('nginx:1')
+    expect(apiFetch).not.toHaveBeenCalledWith('/hosts/h1/vulnerabilities/summary')
+  })
 })

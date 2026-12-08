@@ -52,5 +52,14 @@
   "VulnerabilitiesPage.scanError.PERMISSION_DENIED": "Docker denied access on this environment.",
   "VulnerabilitiesPage.scanError.PULL_FAILED": "The scanner image could not be pulled.",
   "VulnerabilitiesPage.scanError.START_FAILED": "The scanner could not be started.",
-  "VulnerabilitiesPage.scanError.unknown": "The scan could not be completed."
+  "VulnerabilitiesPage.scanError.unknown": "The scan could not be completed.",
+  "SeverityBadge.scanFailed": "Scan failed",
+  "SeverityBadge.scanFailedFor": "Scan failed for {{name}}, open the vulnerability report",
+  "SeverityBadge.severity.CRITICAL": "Critical",
+  "SeverityBadge.severity.HIGH": "High",
+  "SeverityBadge.severity.MEDIUM": "Medium",
+  "SeverityBadge.severity.LOW": "Low",
+  "SeverityBadge.severity.UNKNOWN": "Unknown",
+  "SeverityBadge.findingsFor_one": "{{label}} {{count}}, 1 vulnerability in {{name}}, open the vulnerability report",
+  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} vulnerabilities in {{name}}, open the vulnerability report"
 }

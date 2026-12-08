@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '../../shared/api/client.ts'
+import { useHosts } from '../hosts/api.ts'
 
 export type ScanState = 'OK' | 'FAILED' | 'NOT_SCANNED'
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'
@@ -103,4 +104,39 @@ const KNOWN_ERROR_CODES = [
 /** What a failed scan's error code means, in plain language; the raw code stays secondary detail. */
 export function describeScanError(code: string | null, t: (key: string) => string): string {
   return code && KNOWN_ERROR_CODES.includes(code) ? t(`VulnerabilitiesPage.scanError.${code}`) : t('VulnerabilitiesPage.scanError.unknown')
+}
+
+/** What a badge needs of one container, image or deployment: its scan state and counts. */
+export interface SummaryEntry {
+  status: ScanState
+  errorCode: string | null
+  counts: SeverityCounts
+}
+
+/** `GET /api/hosts/{id}/vulnerabilities/summary`: counts only for what the caller may see. */
+export interface VulnerabilitySummary {
+  scanEnabled: boolean
+  containers: (SummaryEntry & { containerId: string; imageId: string; deploymentId: string | null })[]
+  images: (SummaryEntry & { imageId: string })[]
+  deployments: (SummaryEntry & { deploymentId: string; name: string })[]
+}
+
+export const vulnerabilitySummaryKey = (hostId: string) => ['hosts', hostId, 'vulnerabilities', 'summary'] as const
+
+/**
+ * The summary for the badges. It is only requested once the environment is known to have scanning on
+ * (`vulnerabilityScanEnabled` of the host list, usually cached already); a load error just means no badges.
+ */
+export function useVulnerabilitySummary(hostId: string) {
+  const hosts = useHosts()
+  const known = Array.isArray(hosts.data) ? hosts.data.find((h) => h.id === hostId) : undefined
+  const query = useQuery({
+    queryKey: vulnerabilitySummaryKey(hostId),
+    queryFn: () => apiFetch<VulnerabilitySummary>(`/hosts/${hostId}/vulnerabilities/summary`),
+    enabled: known?.vulnerabilityScanEnabled === true,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  // A disabled query keeps its cached data, so a host that was switched off must hide the badges at once.
+  return known?.vulnerabilityScanEnabled === true && query.data?.scanEnabled ? query.data : undefined
 }

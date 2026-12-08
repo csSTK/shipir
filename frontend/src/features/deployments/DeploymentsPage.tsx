@@ -4,6 +4,7 @@ import { FileText, GitBranch, PackagePlus, Play, Square, Trash2 } from 'lucide-r
 import { describeResourceError } from '../hosts/format.ts'
 import { useHosts } from '../hosts/api.ts'
 import { useCurrentUser } from '../auth/index.ts'
+import { SeverityBadge, useVulnerabilitySummary } from '../vulnerabilities/index.ts'
 import { Checkbox, Badge, Button, ConfirmDialog, PageHeader, ResourceTable, type MenuEntry, type ResourceColumn, type RowActions } from '../../shared/ui/index.ts'
 import {
   useDeployDeployment,
@@ -45,6 +46,7 @@ export function DeploymentsPage() {
   // hidden until the host (and its flag) has loaded.
   const hosts = useHosts()
   const canWriteHost = canWrite && hosts.data?.find((h) => h.id === id)?.canOperate === true
+  const summary = useVulnerabilitySummary(id)
   const deploy = useDeployDeployment(id)
   const stop = useStopDeployment(id)
   const remove = useRemoveUnmanagedDeployment(id)
@@ -157,6 +159,18 @@ export function DeploymentsPage() {
         )
       },
     },
+    ...(summary
+      ? [
+          {
+            id: 'vulnerabilities',
+            header: t('DeploymentsPage.vulnerabilities'),
+            isEmpty: (r: Row) => !summary.deployments.some((d) => d.deploymentId === r.managed?.id),
+            render: (r: Row) => (
+              <SeverityBadge hostId={id} entry={summary.deployments.find((d) => d.deploymentId === r.managed?.id)} subject={r.name} />
+            ),
+          } satisfies ResourceColumn<Row>,
+        ]
+      : []),
     {
       id: 'running',
       header: t('DeploymentsPage.running'),

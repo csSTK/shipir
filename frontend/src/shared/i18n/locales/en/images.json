@@ -89,5 +89,6 @@
   "api.youAreNotAllowedTo3": "You are not allowed to push images here.",
   "api.couldNotStartThePush": "Could not start the push. Try again.",
   "api.aBuildIsAlreadyRunning": "A build is already running on this environment. Wait for it to finish, then try again.",
-  "api.aBuildArgumentIsNot": "A build argument is not valid. Use KEY=VALUE with letters, digits and underscores in the key."
+  "api.aBuildArgumentIsNot": "A build argument is not valid. Use KEY=VALUE with letters, digits and underscores in the key.",
+  "ImagesPage.vulnerabilities": "Vulnerabilities"
 }

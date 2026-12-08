@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../../shared/api/client.ts'
+import { SeverityBadge, useVulnerabilitySummary } from '../vulnerabilities/index.ts'
 import { Badge, Button, Card, ConfirmDialog, PageHeader, Skeleton } from '../../shared/ui/index.ts'
 import { useCurrentUser } from '../auth/index.ts'
 import {
@@ -63,6 +64,7 @@ export function DeploymentDetailPage() {
   const viewOnlyGrant = roleMayWrite && deployment.data?.canOperate === false
   const canWrite = roleMayWrite && !viewOnlyGrant
   const versions = useDeploymentVersions(hostId, deploymentId)
+  const vulnerabilities = useVulnerabilitySummary(hostId)
   const deploy = useDeployDeployment(hostId)
   const redeploy = useGitRedeploy(hostId)
   const gitPull = useGitPull(hostId)
@@ -257,6 +259,7 @@ export function DeploymentDetailPage() {
         subtitle={
           <span className="sd-meta">
             <Badge tone={status.tone}>{status.label}</Badge>
+            <SeverityBadge hostId={hostId} entry={vulnerabilities?.deployments.find((d) => d.deploymentId === deploymentId)} subject={data.name} />
             <span>{data.source === 'GIT' ? t('DeploymentDetailPage.fromGit') : t('DeploymentDetailPage.composeFile')}</span>
             <span>{t('DeploymentDetailPage.lastDeployedDate', { date: formatDate(data.lastDeployedAt) })}</span>
           </span>

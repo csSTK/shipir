@@ -1,0 +1,13 @@
+.severity-badge {
+  display: inline-flex;
+  border-radius: var(--radius-pill);
+  text-decoration: none;
+  transition: transform var(--duration-press) var(--ease-out);
+}
+.severity-badge:active {
+  transform: scale(var(--press-scale));
+}
+.severity-badge:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}

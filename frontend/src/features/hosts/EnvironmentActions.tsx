@@ -1,9 +1,9 @@
 import { useId, useState, type FormEvent } from 'react'
-import { MoreHorizontal, Pencil, Tag, Trash2 } from 'lucide-react'
+import { MoreHorizontal, Pencil, ShieldCheck, Tag, Trash2 } from 'lucide-react'
 import { ApiError } from '../../shared/api/client.ts'
 import { Button, Checkbox, ConfirmDialog, Dialog, IconButton, Menu, TextField } from '../../shared/ui/index.ts'
 import { useManagedProxy } from '../domains/api.ts'
-import { useDeleteHost, useInvalidateHostData, useRenameHost, type HostOverview } from './api.ts'
+import { useDeleteHost, useHosts, useInvalidateHostData, useRenameHost, useSetVulnerabilityScan, type HostOverview } from './api.ts'
 import { EditTagsDialog } from './EditTagsDialog.tsx'
 import { useTranslation } from 'react-i18next'
 import i18n from 'i18next'
@@ -152,15 +152,45 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
   )
 }
 
+/** Confirms turning the vulnerability scan on or off; turning on spells out the socket mount and the downloads. */
+function ScanDialog({ env, enabled, open, onClose }: { env: HostOverview; enabled: boolean; open: boolean; onClose: () => void }) {
+  const { t } = useTranslation('hosts')
+  const [problem, setProblem] = useState<string | null>(null)
+  const setScan = useSetVulnerabilityScan()
+  const turnOn = !enabled
+
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title={turnOn ? t('EnvironmentActions.enableScanTitle') : t('EnvironmentActions.disableScanTitle')}
+      description={turnOn ? t('EnvironmentActions.enableScanBody', { name: env.name }) : t('EnvironmentActions.disableScanBody', { name: env.name })}
+      confirmLabel={turnOn ? t('EnvironmentActions.turnOn') : t('EnvironmentActions.turnOff')}
+      loading={setScan.isPending}
+      onConfirm={() => {
+        setProblem(null)
+        setScan.mutate({ id: env.id, enabled: turnOn }, { onSuccess: onClose, onError: () => setProblem(t('EnvironmentActions.couldNotChangeScanning')) })
+      }}
+    >
+      {problem && (
+        <p role="alert" className="ui-error">
+          {problem}
+        </p>
+      )}
+    </ConfirmDialog>
+  )
+}
+
 /**
- * Overflow menu with Rename, Edit tags and Delete (ADMIN only; the caller decides). Dialogs stay mounted so
+ * Overflow menu with Rename, Edit tags, Vulnerability scanning and Delete (ADMIN only; the caller decides). Dialogs stay mounted so
  * they animate out; `session` gives every opening fresh form state.
  */
 export function EnvironmentActions({ env, onDeleted }: { env: HostOverview; onDeleted?: () => void }) {
   const { t } = useTranslation('hosts')
-  const [dialog, setDialog] = useState<'rename' | 'tags' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'rename' | 'tags' | 'scan' | 'delete' | null>(null)
   const [session, setSession] = useState(0)
-  const show = (which: 'rename' | 'tags' | 'delete') => {
+  const scanEnabled = useHosts().data?.find((h) => h.id === env.id)?.vulnerabilityScanEnabled === true
+  const show = (which: 'rename' | 'tags' | 'scan' | 'delete') => {
     setSession((s) => s + 1)
     setDialog(which)
   }
@@ -172,12 +202,18 @@ export function EnvironmentActions({ env, onDeleted }: { env: HostOverview; onDe
         items={[
           { label: t('EnvironmentActions.rename'), icon: <Pencil size={16} strokeWidth={1.75} />, onSelect: () => show('rename') },
           { label: t('EnvironmentActions.editTags'), icon: <Tag size={16} strokeWidth={1.75} />, onSelect: () => show('tags') },
+          {
+            label: scanEnabled ? t('EnvironmentActions.disableVulnerabilityScanning') : t('EnvironmentActions.enableVulnerabilityScanning'),
+            icon: <ShieldCheck size={16} strokeWidth={1.75} />,
+            onSelect: () => show('scan'),
+          },
           { type: 'separator' },
           { label: t('EnvironmentActions.delete'), icon: <Trash2 size={16} strokeWidth={1.75} />, danger: true, onSelect: () => show('delete') },
         ]}
       />
       <RenameDialog key={`rename-${session}`} env={env} open={dialog === 'rename'} onClose={close} />
       <EditTagsDialog key={`tags-${session}`} env={env} open={dialog === 'tags'} onClose={close} />
+      <ScanDialog key={`scan-${session}`} env={env} enabled={scanEnabled} open={dialog === 'scan'} onClose={close} />
       <DeleteDialog key={`delete-${session}`} env={env} open={dialog === 'delete'} onClose={close} onDeleted={onDeleted} />
     </>
   )
