@@ -337,4 +337,36 @@ class ComposeSecurityPolicyTest {
         assertThat(check("{\"services\":{\"x\":{\"volumes\":[{\"type\":\"bind\",\"source\":\"%s/loop/data\"}]}}}"
                 .formatted(dir))).hasSize(1);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"services\":{\"x\":{\"image\":\"a\",\"labels\":{\"dev.bethge.shipir.role\":\"vulnerability-scanner\"}}}}"
+                    + "|x: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"services\":{\"x\":{\"image\":\"a\",\"labels\":[\"dev.bethge.shipir.role=vulnerability-scanner\"]}}}"
+                    + "|x: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"services\":{\"x\":{\"image\":\"a\",\"deploy\":{\"labels\":{\"dev.bethge.shipir.x\":\"1\"}}}}}"
+                    + "|x: deploy.labels dev.bethge.shipir.x (label reserved for Shipir)",
+            "{\"volumes\":{\"v\":{\"name\":\"shipir-trivy-cache\",\"labels\":{\"dev.bethge.shipir.role\":\"vulnerability-scanner\"}}}}"
+                    + "|volume v: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"volumes\":{\"v\":{\"labels\":[\"dev.bethge.shipir.role=vulnerability-scanner\"]}}}"
+                    + "|volume v: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"networks\":{\"n\":{\"labels\":{\"dev.bethge.shipir.role\":\"x\"}}}}"
+                    + "|network n: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"networks\":{\"n\":{\"labels\":[\"dev.bethge.shipir.role=x\"]}}}"
+                    + "|network n: labels dev.bethge.shipir.role (label reserved for Shipir)",
+            "{\"networks\":{\"n\":{\"labels\":{\" Dev.Bethge.SHIPIR.Role\":\"x\"}}}}"
+                    + "|network n: labels  Dev.Bethge.SHIPIR.Role (label reserved for Shipir)",
+            "{\"services\":{\"x\":{\"build\":{\"context\":\"%s\",\"labels\":{\"dev.bethge.shipir.role\":\"o\"}}}}}"
+                    + "|x: build.labels dev.bethge.shipir.role (label reserved for Shipir)"})
+    void deniesUserSetShipirLabelsEverywhere(String caseDef) {
+        String[] parts = caseDef.split("\\|", 2);
+        assertThat(check(parts[0].replace("%s", dir.toString()))).containsExactly(parts[1]);
+    }
+
+    @Test
+    void allowsLabelsThatOnlyLookLikeTheShipirPrefix() {
+        assertThat(check("""
+                {"volumes":{"v":{"labels":{"dev.bethge.shipirx":"1","dev.bethge":"1","com.example.dev.bethge.shipir.role":"1"}}}}"""))
+                .isEmpty();
+    }
 }

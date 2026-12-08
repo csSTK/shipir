@@ -51,6 +51,10 @@ class OneShotContainerServiceIntegrationTest {
             docker.listContainersCmd().withShowAll(true).withLabelFilter(List.of(OneShotSpec.ROLE_LABEL + "=" + ROLE)).exec()
                     .forEach(c -> docker.removeContainerCmd(c.getId()).withForce(true).exec());
         }
+        if (docker != null) {
+            docker.listVolumesCmd().withFilter("label", List.of(OneShotSpec.ROLE_LABEL + "=" + ROLE)).exec().getVolumes()
+                    .forEach(v -> docker.removeVolumeCmd(v.getName()).exec());
+        }
         if (manager != null) manager.evict(hostId);
     }
 
@@ -156,5 +160,40 @@ class OneShotContainerServiceIntegrationTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.run(hostId, endpoint, bad))
                 .isInstanceOf(dev.bethge.shipir.docker.DockerConnectionException.class);
         assertNoContainerLeft();
+    }
+
+    @Test
+    void aNamedVolumeSurvivesBetweenRunsAndCarriesTheRoleLabel() {
+        String name = "shipir-it-" + UUID.randomUUID().toString().substring(0, 8);
+        OneShotSpec.NamedVolume volume = new OneShotSpec.NamedVolume(name, "/cache");
+        OneShotSpec write = new OneShotSpec(IMAGE, List.of("sh", "-c", "echo kept > /cache/f"), false, 64L * 1024 * 1024, 64,
+                Duration.ofSeconds(30), 1024, ROLE, Map.of(), volume);
+        OneShotSpec read = new OneShotSpec(IMAGE, List.of("cat", "/cache/f"), false, 64L * 1024 * 1024, 64,
+                Duration.ofSeconds(30), 1024, ROLE, Map.of(), volume);
+
+        OneShotResult first = service.run(hostId, endpoint, write);
+        OneShotResult second = service.run(hostId, endpoint, read);
+
+        assertThat(first.exitCode()).isZero();
+        assertThat(second.stdout()).isEqualTo("kept\n");
+        assertThat(docker.inspectVolumeCmd(name).exec().getLabels()).containsEntry(OneShotSpec.ROLE_LABEL, ROLE);
+        assertNoContainerLeft();
+    }
+
+    @Test
+    void refusesAVolumeThatWasCreatedWithoutTheRoleLabel() {
+        String name = "shipir-it-" + UUID.randomUUID().toString().substring(0, 8);
+        docker.createVolumeCmd().withName(name).exec();
+        try {
+            OneShotSpec spec = new OneShotSpec(IMAGE, List.of("true"), false, 64L * 1024 * 1024, 64, Duration.ofSeconds(30), 1024,
+                    ROLE, Map.of(), new OneShotSpec.NamedVolume(name, "/cache"));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.run(hostId, endpoint, spec))
+                    .isInstanceOfSatisfying(dev.bethge.shipir.docker.DockerConnectionException.class,
+                            e -> assertThat(e.getCode()).isEqualTo(dev.bethge.shipir.docker.DockerErrorCode.VOLUME_NOT_OWNED));
+            assertNoContainerLeft();
+        } finally {
+            docker.removeVolumeCmd(name).exec();
+        }
     }
 }

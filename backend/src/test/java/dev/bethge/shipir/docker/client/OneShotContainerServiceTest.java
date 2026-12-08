@@ -1,8 +1,16 @@
 package dev.bethge.shipir.docker.client;
 
 import dev.bethge.shipir.docker.dto.OneShotSpec;
+import com.github.dockerjava.api.DockerClient;
+import dev.bethge.shipir.docker.DockerConnectionException;
+import dev.bethge.shipir.docker.DockerEndpoint;
+import dev.bethge.shipir.docker.DockerErrorCode;
+import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import org.mockito.Mockito;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
@@ -109,5 +117,52 @@ class OneShotContainerServiceTest {
                 "scanner", Map.of(OneShotSpec.ROLE_LABEL, "evil", "a", "b"));
         assertThat(spec.labels()).containsEntry(OneShotSpec.ROLE_LABEL, "scanner").containsEntry("a", "b");
         assertThat(OneShotSpec.ROLE_LABEL).isEqualTo("dev.bethge.shipir.role");
+    }
+
+    private static OneShotSpec withVolume(String name, String target) {
+        return new OneShotSpec("busybox@" + DIGEST, List.of("true"), false, 1024, 64, Duration.ofSeconds(1), 10, "r", Map.of(),
+                new OneShotSpec.NamedVolume(name, target));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"Cache", "a/b", "..", "../x", "-cache", ".cache", "_cache", "/var/lib/docker", "/host/path", "a b",
+            "a:b", "cache\n", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+    void rejectsInvalidVolumeNames(String name) {
+        assertThatThrownBy(() -> withVolume(name, "/cache")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"cache", "./cache", "/cache/../etc", "/..", "/a/../b", "/cache/..", "/a b", "/a:b", "/a\n", "//x/.."})
+    void rejectsInvalidVolumeTargets(String target) {
+        assertThatThrownBy(() -> withVolume("shipir-trivy-cache", target)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void acceptsAValidNamedVolume() {
+        assertThatCode(() -> withVolume("shipir-trivy-cache", "/root/.cache/trivy")).doesNotThrowAnyException();
+        assertThatCode(() -> withVolume("a".repeat(63), "/cache")).doesNotThrowAnyException();
+        assertThat(withVolume("v", "/cache").volume()).isEqualTo(new OneShotSpec.NamedVolume("v", "/cache"));
+        assertThat(spec("busybox@" + DIGEST).volume()).isNull();
+    }
+
+    @Test
+    void refusesAnExistingVolumeThatCarriesNoRoleLabelBeforeAnyContainerIsCreated() {
+        for (Map<String, String> labels : java.util.Arrays.<Map<String, String>>asList(
+                null, Map.of(), Map.of(OneShotSpec.ROLE_LABEL, "someone-else"))) {
+            DockerHostConnectionManager manager = Mockito.mock(DockerHostConnectionManager.class);
+            DockerClient client = Mockito.mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
+            Mockito.when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
+            Mockito.when(manager.client(Mockito.any(), Mockito.any())).thenReturn(client);
+            Mockito.when(client.inspectVolumeCmd("shipir-trivy-cache").exec().getLabels()).thenReturn(labels);
+            OneShotContainerServiceImpl service = new OneShotContainerServiceImpl(manager, Mockito.mock(ImageService.class));
+
+            assertThatThrownBy(() -> service.run(java.util.UUID.randomUUID(), new DockerEndpoint.Local("unix:///x.sock"),
+                    withVolume("shipir-trivy-cache", "/cache")))
+                    .isInstanceOfSatisfying(DockerConnectionException.class,
+                            e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.VOLUME_NOT_OWNED));
+            Mockito.verify(client, Mockito.never()).createContainerCmd(Mockito.anyString());
+        }
     }
 }

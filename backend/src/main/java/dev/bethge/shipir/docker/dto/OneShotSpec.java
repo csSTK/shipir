@@ -11,10 +11,31 @@ import java.util.regex.Pattern;
  * moving tag can never change what runs; anything else is rejected here, before any Docker call. {@code args} is an
  * argument list (no shell). {@code mountDockerSocket} adds the host's Docker socket read-only; it is a flag only,
  * the path is fixed per connection type and never caller-supplied. {@code maxStdoutBytes} caps the captured stdout.
- * {@code role} becomes the fixed label {@link #ROLE_LABEL}; caller labels cannot override it.
+ * {@code role} becomes the fixed label {@link #ROLE_LABEL}; caller labels cannot override it. {@code volume} is an
+ * optional Docker named volume (never a host path), see {@link NamedVolume}.
  */
 public record OneShotSpec(String image, List<String> args, boolean mountDockerSocket, long memoryBytes, long pidsLimit,
-                          Duration timeout, long maxStdoutBytes, String role, Map<String, String> labels) {
+                          Duration timeout, long maxStdoutBytes, String role, Map<String, String> labels,
+                          NamedVolume volume) {
+
+    /**
+     * A named volume mounted read-write at {@code target}. The name must be a plain Docker volume name (a path would
+     * make it a host bind mount); the target an absolute path inside the container without {@code ..} segments.
+     */
+    public record NamedVolume(String name, String target) {
+
+        private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9_.-]{0,62}");
+        private static final Pattern TARGET = Pattern.compile("/[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*");
+
+        public NamedVolume {
+            if (name == null || !NAME.matcher(name).matches()) {
+                throw new IllegalArgumentException("The volume name is not a valid Docker volume name.");
+            }
+            if (target == null || !TARGET.matcher(target).matches() || java.util.Arrays.asList(target.split("/")).contains("..")) {
+                throw new IllegalArgumentException("The volume target must be an absolute path without '..' segments.");
+            }
+        }
+    }
 
     public static final String ROLE_LABEL = "dev.bethge.shipir.role";
 
@@ -26,6 +47,11 @@ public record OneShotSpec(String image, List<String> args, boolean mountDockerSo
     public static final long MAX_PIDS = 65_536;
     public static final long MAX_STDOUT_BYTES = 64L * 1024 * 1024;
     public static final Duration MAX_TIMEOUT = Duration.ofHours(1);
+
+    public OneShotSpec(String image, List<String> args, boolean mountDockerSocket, long memoryBytes, long pidsLimit,
+                       Duration timeout, long maxStdoutBytes, String role, Map<String, String> labels) {
+        this(image, args, mountDockerSocket, memoryBytes, pidsLimit, timeout, maxStdoutBytes, role, labels, null);
+    }
 
     public OneShotSpec {
         if (image == null || !PINNED_IMAGE.matcher(image).matches()) {

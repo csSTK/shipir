@@ -310,12 +310,16 @@ public class ComposeSecurityPolicy {
     }
 
     private static final String COMPOSE_LABEL_PREFIX = "com.docker.compose.";
+    /** Labels Shipir sets itself (e.g. the one-shot role label that marks a trusted scanner volume or container). */
+    private static final String SHIPIR_LABEL_PREFIX = "dev.bethge.shipir.";
 
     /**
      * Denies user-set {@code com.docker.compose.*} labels (shipr-kqbc.28). Real {@code docker compose up} overwrites them on
      * the created container (see {@code ComposeProjectLabelRealDockerTest}), but {@code ManagedDeploymentLookup} maps a
      * container to a deployment grant by the project label, so this stays rejected as defence in depth. Handles the map
-     * form and the list form ({@code key=value}); compared case-insensitively.
+     * form and the list form ({@code key=value}); compared case-insensitively. Also denies {@code dev.bethge.shipir.*}: the
+     * role label there decides which volumes and containers Shipir trusts (vulnerability scanner cache) or hides from scans,
+     * so a user must not be able to set it.
      */
     private static void composeLabelViolations(String service, String where, JsonNode labels, List<String> violations) {
         List<String> keys = new ArrayList<>();
@@ -329,8 +333,11 @@ public class ComposeSecurityPolicy {
             }
         }
         for (String key : keys) {
-            if (key.strip().toLowerCase(java.util.Locale.ROOT).startsWith(COMPOSE_LABEL_PREFIX)) {
+            String normalized = key.strip().toLowerCase(java.util.Locale.ROOT);
+            if (normalized.startsWith(COMPOSE_LABEL_PREFIX)) {
                 violations.add(service + ": " + where + " " + key);
+            } else if (normalized.startsWith(SHIPIR_LABEL_PREFIX)) {
+                violations.add(service + ": " + where + " " + key + " (label reserved for Shipir)");
             }
         }
     }

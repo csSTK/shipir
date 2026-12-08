@@ -43,5 +43,7 @@ public enum DockerErrorCode {
     /** The daemon rejected an image build (bad Dockerfile, failing step, unknown base image); its text is never passed on. */
     BUILD_FAILED,
     /** The registry rejected an image push (denied, unauthorized, unknown image) or could not be reached; the daemon's text is never passed on. */
-    PUSH_FAILED
+    PUSH_FAILED,
+    /** A named volume a one-shot container needs already exists but was not created by Shipir for that role (no matching role label); it is not used. */
+    VOLUME_NOT_OWNED
 }

@@ -112,6 +112,7 @@ class DockerCallSupport {
             case INVALID_ARCHIVE -> "The archive is not a safe archive.";
             case BUILD_FAILED -> "The image could not be built.";
             case PUSH_FAILED -> "The image could not be pushed.";
+            case VOLUME_NOT_OWNED -> "The volume exists but was not created for this purpose.";
             case INVALID_RESPONSE -> "The Docker daemon returned an unexpected response.";
         };
         return new DockerConnectionException(code, message, e);

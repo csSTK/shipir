@@ -24,7 +24,7 @@ class ViewerErrorCodesTest {
     private static final Set<DockerErrorCode> COLLAPSED = EnumSet.of(
             DockerErrorCode.UNREACHABLE, DockerErrorCode.TIMEOUT, DockerErrorCode.TLS_ERROR,
             DockerErrorCode.PERMISSION_DENIED, DockerErrorCode.INVALID_TLS_MATERIAL, DockerErrorCode.INVALID_RESPONSE,
-            DockerErrorCode.NOT_FOUND);
+            DockerErrorCode.NOT_FOUND, DockerErrorCode.VOLUME_NOT_OWNED);
 
     @Test
     void everyCodeIsClassifiedSoNewCodesAreDecidedOnPurpose() {

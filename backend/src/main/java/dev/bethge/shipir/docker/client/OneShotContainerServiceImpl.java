@@ -22,6 +22,9 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -44,6 +47,9 @@ public class OneShotContainerServiceImpl implements OneShotContainerService {
     @Override
     public OneShotResult run(UUID hostId, DockerEndpoint endpoint, OneShotSpec spec) {
         ensureImage(hostId, endpoint, spec.image());
+        if (spec.volume() != null) {
+            ensureVolume(hostId, endpoint, spec);
+        }
         String id = calls.call(hostId, endpoint, client -> client.createContainerCmd(spec.image())
                 .withCmd(spec.args())
                 .withLabels(spec.labels())
@@ -53,6 +59,22 @@ public class OneShotContainerServiceImpl implements OneShotContainerService {
             return runCreated(hostId, endpoint, spec, id);
         } finally {
             remove(hostId, endpoint, id);
+        }
+    }
+
+    /**
+     * Creates the volume (a no-op if it exists) and then requires the role label on it, so a volume that someone else
+     * created under that name (e.g. through a Compose file) is never mounted into a container with a trusted role.
+     */
+    private void ensureVolume(UUID hostId, DockerEndpoint endpoint, OneShotSpec spec) {
+        String name = spec.volume().name();
+        Map<String, String> labels = calls.call(hostId, endpoint, client -> {
+            client.createVolumeCmd().withName(name).withLabels(Map.of(OneShotSpec.ROLE_LABEL, spec.role())).exec();
+            return client.inspectVolumeCmd(name).exec().getLabels();
+        });
+        if (labels == null || !spec.role().equals(labels.get(OneShotSpec.ROLE_LABEL))) {
+            throw new DockerConnectionException(DockerErrorCode.VOLUME_NOT_OWNED,
+                    "The volume exists but was not created for this purpose.", null);
         }
     }
 
@@ -149,10 +171,14 @@ public class OneShotContainerServiceImpl implements OneShotContainerService {
                 .withMemory(spec.memoryBytes())
                 .withMemorySwap(spec.memoryBytes())
                 .withPidsLimit(spec.pidsLimit());
+        List<Bind> binds = new ArrayList<>();
         if (spec.mountDockerSocket()) {
-            config.withBinds(new Bind(socketOnHost(endpoint), new Volume(SOCKET_IN_CONTAINER), AccessMode.ro));
+            binds.add(new Bind(socketOnHost(endpoint), new Volume(SOCKET_IN_CONTAINER), AccessMode.ro));
         }
-        return config;
+        if (spec.volume() != null) {
+            binds.add(new Bind(spec.volume().name(), new Volume(spec.volume().target()), AccessMode.rw));
+        }
+        return config.withBinds(binds);
     }
 
     /** The socket path is on the daemon's machine: our configured one for the local daemon, the standard one remotely. */
