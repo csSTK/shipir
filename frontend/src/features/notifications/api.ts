@@ -13,6 +13,7 @@ export const NOTIFICATION_TYPES = [
   'IMAGE_UPDATE_FAILED',
   'UPTIME_DOWN',
   'UPTIME_UP',
+  'VULNERABILITIES_FOUND',
 ] as const
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
@@ -28,6 +29,7 @@ export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   get IMAGE_UPDATE_FAILED() { return i18n.t('notifications:api.imageUpdateFailed') },
   get UPTIME_DOWN() { return i18n.t('notifications:api.uptimeCheckDown') },
   get UPTIME_UP() { return i18n.t('notifications:api.uptimeCheckUp') },
+  get VULNERABILITIES_FOUND() { return i18n.t('notifications:api.vulnerabilitiesFound') },
 }
 
 export interface AppNotification {

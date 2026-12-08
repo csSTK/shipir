@@ -20,6 +20,7 @@ const PREFS = [
   { type: 'CONTAINER_CRASHED', inAppEnabled: true },
   { type: 'CONTAINER_UNHEALTHY', inAppEnabled: true },
   { type: 'GIT_AUTO_UPDATE_FAILED', inAppEnabled: true },
+  { type: 'VULNERABILITIES_FOUND', inAppEnabled: true },
 ]
 
 function route(overrides: Record<string, () => unknown> = {}) {
@@ -168,7 +169,8 @@ describe('AccountPage', () => {
     expect(screen.getByRole('switch', { name: 'Container crashed' })).toBeChecked()
     expect(screen.getByRole('switch', { name: 'Container unhealthy' })).toBeChecked()
     expect(screen.getByRole('switch', { name: 'Git auto-update failed' })).toBeChecked()
-    expect(screen.getAllByRole('switch')).toHaveLength(6)
+    expect(screen.getByRole('switch', { name: 'Vulnerabilities found' })).toBeChecked()
+    expect(screen.getAllByRole('switch')).toHaveLength(7)
   })
 
   it('saves a switch for a newly added type', async () => {

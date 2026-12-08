@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bell, CircleArrowDown, CircleArrowUp, CircleX, GitBranch, HeartPulse, PackageCheck, type LucideIcon } from 'lucide-react'
+import { Bell, CircleArrowDown, CircleArrowUp, CircleX, GitBranch, HeartPulse, PackageCheck, ShieldAlert, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Checkbox, Button, EmptyState, PageHeader, Skeleton } from '../../shared/ui/index.ts'
 import {
@@ -41,6 +41,7 @@ const TYPE_STYLE: Record<NotificationType, { icon: LucideIcon; tone: Tone }> = {
   IMAGE_UPDATE_FAILED: { icon: CircleX, tone: 'bad' },
   UPTIME_DOWN: { icon: CircleArrowDown, tone: 'bad' },
   UPTIME_UP: { icon: CircleArrowUp, tone: 'ok' },
+  VULNERABILITIES_FOUND: { icon: ShieldAlert, tone: 'warn' },
 }
 
 /** The deployment or container the notification is about; `to` is null when it was removed. */

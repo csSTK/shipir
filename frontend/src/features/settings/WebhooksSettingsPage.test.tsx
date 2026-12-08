@@ -75,10 +75,11 @@ describe('WebhooksSettingsPage', () => {
       'Container crashed',
       'Container unhealthy',
       'Git auto-update failed',
+      'Vulnerabilities found',
     ]) {
       expect(events.getByRole('checkbox', { name: label })).not.toBeChecked()
     }
-    expect(events.getAllByRole('checkbox')).toHaveLength(10)
+    expect(events.getAllByRole('checkbox')).toHaveLength(11)
   })
 
   it('sends a newly added event type when creating', async () => {

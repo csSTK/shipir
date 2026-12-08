@@ -1,0 +1,158 @@
+.vuln {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.vuln__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.vuln__item {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+.vuln__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.vuln__toggle,
+.vuln__toggle-spacer {
+  grid-row: 1 / span 2;
+  width: var(--control-height);
+  height: var(--control-height);
+}
+.vuln__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+.vuln__toggle:hover {
+  background: var(--color-surface-hover);
+}
+.vuln__toggle:active {
+  transform: scale(var(--press-scale));
+}
+.vuln__toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+.vuln__chevron {
+  transition: transform var(--duration-base) var(--ease-out);
+}
+.vuln__toggle[aria-expanded='true'] .vuln__chevron {
+  transform: rotate(90deg);
+}
+.vuln__who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.vuln__name,
+.vuln__image {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.vuln__image {
+  color: var(--color-text-muted);
+  font-size: var(--text-small-size);
+}
+.vuln__mono {
+  font-family: var(--font-mono);
+}
+.vuln__status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.vuln__scanned {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-caption-size);
+  letter-spacing: var(--text-caption-tracking);
+}
+.vuln__note {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-small-size);
+}
+.vuln__note--bad {
+  color: var(--color-bad);
+}
+.vuln__findings {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  background: var(--color-surface-sunken);
+  border-top: var(--border-width) solid var(--color-border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  overflow-x: auto;
+}
+.vuln__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-small-size);
+}
+.vuln__table th {
+  text-align: start;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-caption-size);
+  font-weight: var(--weight-medium);
+}
+.vuln__table td {
+  padding: var(--space-3);
+  border-top: var(--border-width) solid var(--color-border);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.vuln__cve-title {
+  margin: var(--space-half) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-caption-size);
+}
+.vuln__pending {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-info-soft);
+  color: var(--color-info);
+  font-size: var(--text-small-size);
+}
+.vuln__error {
+  margin: 0;
+  color: var(--color-bad);
+}
+.vuln__error-block,
+.vuln__skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.vuln__skeleton {
+  align-items: stretch;
+}
+.vuln__code {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption-size);
+  color: var(--color-text-muted);
+}

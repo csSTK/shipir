@@ -14,6 +14,7 @@ import {
   MessagesSquare,
   Network,
   ScrollText,
+  ShieldAlert,
   DatabaseBackup,
   Server,
   Sparkles,
@@ -87,6 +88,9 @@ function EnvironmentSection({ envId, onNavigate }: { envId: string; onNavigate: 
           {label}
         </Item>
       ))}
+      <Item to={`/environments/${envId}/vulnerabilities`} icon={ShieldAlert} onNavigate={onNavigate}>
+        {t('Sidebar.vulnerabilities')}
+      </Item>
     </div>
   )
 }

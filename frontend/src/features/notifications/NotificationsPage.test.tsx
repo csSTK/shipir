@@ -79,6 +79,11 @@ const uptimeUp: N = {
   createdAt: new Date().toISOString(),
 }
 
+const vulnerabilities: N = {
+  ...base, id: 'n11', type: 'VULNERABILITIES_FOUND', hostId: 'h1', hostName: 'Staging',
+  message: 'New vulnerabilities found', read: false, createdAt: new Date().toISOString(),
+}
+
 let items: N[]
 let calls: string[]
 
@@ -186,12 +191,20 @@ describe('NotificationsPage', () => {
     expect(screen.getByText('Uptime check up')).toBeInTheDocument()
   })
 
+  it('renders VULNERABILITIES_FOUND with its label and a message linking to the host', async () => {
+    items = [vulnerabilities]
+    renderPage()
+    expect(await screen.findByText('New vulnerabilities were found in the running containers of "Staging".')).toBeInTheDocument()
+    expect(screen.getByText('Vulnerabilities found')).toBeInTheDocument()
+  })
+
   it('has a label for every notification type', () => {
     for (const type of NOTIFICATION_TYPES) expect(NOTIFICATION_TYPE_LABELS[type]).toBeTruthy()
     expect(NOTIFICATION_TYPES).toContain('IMAGE_UPDATE_APPLIED')
     expect(NOTIFICATION_TYPES).toContain('IMAGE_UPDATE_FAILED')
     expect(NOTIFICATION_TYPES).toContain('UPTIME_DOWN')
     expect(NOTIFICATION_TYPES).toContain('UPTIME_UP')
+    expect(NOTIFICATION_TYPES).toContain('VULNERABILITIES_FOUND')
   })
 
   it('lists notifications, linking only hosts that still exist', async () => {

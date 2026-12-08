@@ -1,0 +1,296 @@
+import { useEffect, useState } from 'react'
+import { ChevronRight, ShieldCheck } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Link, useParams } from 'react-router-dom'
+import { ApiError } from '../../shared/api/client.ts'
+import { formatDateTime } from '../../shared/i18n/format.ts'
+import { Badge, Button, EmptyState, PageHeader, Skeleton, type BadgeTone } from '../../shared/ui/index.ts'
+import { useCurrentUser } from '../auth/index.ts'
+import { useHosts } from '../hosts/index.ts'
+import { describeResourceError } from '../hosts/format.ts'
+import {
+  SCAN_WAIT_CAP_MS,
+  describeScanError,
+  scanSignature,
+  useScanNow,
+  useVulnerabilityReport,
+  type ContainerVulnerabilities,
+  type Finding,
+  type Severity,
+  type SeverityCounts,
+  type VulnerabilityReport,
+} from './api.ts'
+import './VulnerabilitiesPage.css'
+
+const SEVERITIES: { severity: Severity; key: keyof SeverityCounts; tone: BadgeTone }[] = [
+  { severity: 'CRITICAL', key: 'critical', tone: 'bad' },
+  { severity: 'HIGH', key: 'high', tone: 'bad' },
+  { severity: 'MEDIUM', key: 'medium', tone: 'warn' },
+  { severity: 'LOW', key: 'low', tone: 'info' },
+  { severity: 'UNKNOWN', key: 'unknown', tone: 'muted' },
+]
+const SEVERITY_ORDER = SEVERITIES.map((s) => s.severity)
+
+/** Advisory links come from a third-party feed: only http(s) URLs become links. */
+function safeHref(url: string | null): string | null {
+  if (!url) return null
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'https:' || protocol === 'http:' ? url : null
+  } catch {
+    return null
+  }
+}
+
+function Advice({ finding, hostId, container }: { finding: Finding; hostId: string; container: ContainerVulnerabilities }) {
+  const { t } = useTranslation('vulnerabilities')
+  switch (finding.hint.kind) {
+    case 'NEWER_IMAGE_AVAILABLE': {
+      const to = container.deploymentId
+        ? `/environments/${hostId}/deployments/${container.deploymentId}`
+        : `/environments/${hostId}/images`
+      return (
+        <span>
+          {t('VulnerabilitiesPage.newerImage')} <Link to={to}>{t('VulnerabilitiesPage.pullAndRedeploy')}</Link>
+        </span>
+      )
+    }
+    case 'FIX_AVAILABLE':
+      return (
+        <span>
+          {t('VulnerabilitiesPage.fixedIn', { package: finding.packageName, version: finding.fixedVersion ?? '' })}
+        </span>
+      )
+    default:
+      return <span>{t('VulnerabilitiesPage.noFixYet')}</span>
+  }
+}
+
+function FindingsTable({ container, hostId }: { container: ContainerVulnerabilities; hostId: string }) {
+  const { t } = useTranslation('vulnerabilities')
+  const findings = [...container.findings].sort(
+    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.cveId.localeCompare(b.cveId),
+  )
+  return (
+    <div className="vuln__findings">
+      {container.truncated && <p className="vuln__note">{t('VulnerabilitiesPage.truncated')}</p>}
+      <table className="vuln__table">
+        <thead>
+          <tr>
+            <th scope="col">{t('VulnerabilitiesPage.cve')}</th>
+            <th scope="col">{t('VulnerabilitiesPage.severity')}</th>
+            <th scope="col">{t('VulnerabilitiesPage.package')}</th>
+            <th scope="col">{t('VulnerabilitiesPage.installed')}</th>
+            <th scope="col">{t('VulnerabilitiesPage.fixed')}</th>
+            <th scope="col">{t('VulnerabilitiesPage.advice')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {findings.map((f) => {
+            const href = safeHref(f.primaryUrl)
+            return (
+              <tr key={`${f.cveId}:${f.packageName}:${f.installedVersion}`}>
+                <td>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noopener noreferrer" className="vuln__mono">
+                      {f.cveId}
+                    </a>
+                  ) : (
+                    <span className="vuln__mono">{f.cveId}</span>
+                  )}
+                  {f.title && <p className="vuln__cve-title">{f.title}</p>}
+                </td>
+                <td>{t(`VulnerabilitiesPage.severityName.${f.severity}`)}</td>
+                <td className="vuln__mono">{f.packageName}</td>
+                <td className="vuln__mono">{f.installedVersion}</td>
+                <td className="vuln__mono">{f.fixedVersion ?? '–'}</td>
+                <td>
+                  <Advice finding={f} hostId={hostId} container={container} />
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function StatusBadges({ c }: { c: ContainerVulnerabilities }) {
+  const { t } = useTranslation('vulnerabilities')
+  const counts = SEVERITIES.filter((s) => c.counts[s.key] > 0).map((s) => (
+    <Badge key={s.severity} tone={s.tone}>
+      {t('VulnerabilitiesPage.count', { count: c.counts[s.key], severity: t(`VulnerabilitiesPage.severityName.${s.severity}`) })}
+    </Badge>
+  ))
+  if (c.status === 'NOT_SCANNED') return <Badge tone="muted">{t('VulnerabilitiesPage.notScanned')}</Badge>
+  if (c.status === 'FAILED') {
+    return (
+      <>
+        <Badge tone="bad">{t('VulnerabilitiesPage.scanFailed')}</Badge>
+        {c.stale && counts}
+      </>
+    )
+  }
+  return counts.length > 0 ? <>{counts}</> : <Badge tone="ok">{t('VulnerabilitiesPage.noneFound')}</Badge>
+}
+
+function ContainerRow({ c, hostId }: { c: ContainerVulnerabilities; hostId: string }) {
+  const { t } = useTranslation('vulnerabilities')
+  const [open, setOpen] = useState(false)
+  const expandable = c.findings.length > 0
+  const panelId = `vuln-${c.containerId}`
+  return (
+    <li className="vuln__item">
+      <div className="vuln__row">
+        {expandable ? (
+          <button
+            type="button"
+            className="vuln__toggle"
+            aria-expanded={open}
+            aria-controls={panelId}
+            aria-label={t('VulnerabilitiesPage.showFindings', { name: c.name })}
+            onClick={() => setOpen((o) => !o)}
+          >
+            <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" className="vuln__chevron" />
+          </button>
+        ) : (
+          <span className="vuln__toggle-spacer" aria-hidden="true" />
+        )}
+        <div className="vuln__who">
+          <strong className="vuln__name">{c.name}</strong>
+          <span className="vuln__image vuln__mono">{c.image}</span>
+        </div>
+        <div className="vuln__status">
+          <StatusBadges c={c} />
+        </div>
+        <p className="vuln__scanned">
+          {c.scannedAt ? t('VulnerabilitiesPage.scannedAt', { when: formatDateTime(c.scannedAt) }) : null}
+          {c.dbVersion ? ` · ${t('VulnerabilitiesPage.dbVersion', { version: c.dbVersion })}` : null}
+        </p>
+      </div>
+      {c.status === 'FAILED' && (
+        <p className="vuln__note vuln__note--bad">
+          {c.stale ? t('VulnerabilitiesPage.failedStale') : t('VulnerabilitiesPage.failedNoData')}{' '}
+          {describeScanError(c.errorCode, t)}
+          {c.errorCode && <span className="vuln__code"> ({c.errorCode})</span>}
+        </p>
+      )}
+      {expandable && (
+        <div id={panelId} hidden={!open}>
+          {open && <FindingsTable container={c} hostId={hostId} />}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function loadError(error: unknown, t: (key: string) => string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return t('VulnerabilitiesPage.noAccess')
+    if (error.status === 404 || error.status === 502) return describeResourceError(error)
+  }
+  return t('VulnerabilitiesPage.couldNotLoad')
+}
+
+function scanError(error: unknown, t: (key: string) => string): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'SCAN_RUNNING') return t('VulnerabilitiesPage.alreadyRunning')
+    if (error.code === 'SCAN_DISABLED') return t('VulnerabilitiesPage.scanOff')
+    if (error.status === 403) return t('VulnerabilitiesPage.notAllowed')
+  }
+  return t('VulnerabilitiesPage.couldNotStart')
+}
+
+/** `/environments/:id/vulnerabilities`: CVEs of the images of the running containers, with how to fix them. */
+export function VulnerabilitiesPage() {
+  const { t } = useTranslation('vulnerabilities')
+  const { id = '' } = useParams()
+  const { data: user } = useCurrentUser()
+  const hosts = useHosts()
+  // Scanning needs OPERATE on the host itself (as host-level writes elsewhere): fail closed until the host list says so.
+  const canScan =
+    (user?.role === 'ADMIN' || user?.role === 'OPERATOR') && hosts.data?.find((h) => h.id === id)?.canOperate === true
+  /** The report signature when a scan was requested: while it is unchanged the result is pending (polled, up to the cap). */
+  const [request, setRequest] = useState<{ signature: string; timedOut: boolean } | null>(null)
+  const unchanged = (data: VulnerabilityReport | undefined) => request !== null && scanSignature(data) === request.signature
+  const report = useVulnerabilityReport(id, (data) => request !== null && !request.timedOut && unchanged(data))
+  const scan = useScanNow(id)
+  const waiting = request !== null && !request.timedOut && unchanged(report.data)
+  const timedOut = request !== null && request.timedOut && unchanged(report.data)
+
+  useEffect(() => {
+    if (!request || request.timedOut) return
+    const timer = setTimeout(() => setRequest((r) => (r === request ? { ...r, timedOut: true } : r)), SCAN_WAIT_CAP_MS)
+    return () => clearTimeout(timer)
+  }, [request])
+
+  function start() {
+    const signature = scanSignature(report.data)
+    scan.mutate(undefined, { onSuccess: () => setRequest({ signature, timedOut: false }) })
+  }
+
+  const data = report.data
+  return (
+    <section className="ui-page vuln">
+      <PageHeader
+        title={t('VulnerabilitiesPage.vulnerabilities')}
+        subtitle={t('VulnerabilitiesPage.subtitle')}
+        actions={
+          canScan &&
+          data?.scanEnabled && (
+            <Button variant="primary" loading={scan.isPending} onClick={start}>
+              {t('VulnerabilitiesPage.scanNow')}
+            </Button>
+          )
+        }
+      />
+      {scan.isError && (
+        <p role="alert" className="vuln__error">
+          {scanError(scan.error, t)}
+        </p>
+      )}
+      {timedOut && (
+        <p role="status" className="vuln__pending">
+          {t('VulnerabilitiesPage.scanTakingLong')}
+        </p>
+      )}
+      {waiting && !scan.isError && (
+        <p role="status" className="vuln__pending">
+          {t('VulnerabilitiesPage.scanStarted')}
+        </p>
+      )}
+      {report.isPending && (
+        <div className="vuln__skeleton">
+          <Skeleton height="4rem" />
+          <Skeleton height="4rem" />
+        </div>
+      )}
+      {report.isError && (
+        <div className="vuln__error-block">
+          <p role="alert" className="vuln__error">
+            {loadError(report.error, t)}
+          </p>
+          <Button onClick={() => void report.refetch()}>{t('VulnerabilitiesPage.retry')}</Button>
+        </div>
+      )}
+      {data && !data.scanEnabled && (
+        <EmptyState
+          icon={ShieldCheck}
+          title={t('VulnerabilitiesPage.disabledTitle')}
+          description={t('VulnerabilitiesPage.disabledDescription')}
+        />
+      )}
+      {data?.scanEnabled && data.containers.length === 0 && (
+        <EmptyState icon={ShieldCheck} title={t('VulnerabilitiesPage.noContainers')} />
+      )}
+      {data?.scanEnabled && data.containers.length > 0 && (
+        <ul className="vuln__list" aria-label={t('VulnerabilitiesPage.containers')}>
+          {data.containers.map((c) => (
+            <ContainerRow key={c.containerId} c={c} hostId={id} />
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}

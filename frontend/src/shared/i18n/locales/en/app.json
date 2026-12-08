@@ -37,6 +37,7 @@
   "PlaceholderPages.restricted": "Restricted",
   "PlaceholderPages.youAreNotAllowedTo": "You are not allowed to view this page.",
   "PlaceholderPages.backToEnvironments": "Back to environments",
+  "Sidebar.vulnerabilities": "Vulnerabilities",
   "Sidebar.dashboard": "Dashboard",
   "Sidebar.main": "Main",
   "Sidebar.environments": "Environments",

@@ -7,6 +7,7 @@ import { ContainersPage, ContainerLogsPage, ContainerConsolePage, ContainerDetai
 import { ImagesPage } from '../features/images/index.ts'
 import { NetworksPage } from '../features/networks/index.ts'
 import { DomainsPage } from '../features/domains/index.ts'
+import { VulnerabilitiesPage } from '../features/vulnerabilities/index.ts'
 import { VolumesPage } from '../features/volumes/index.ts'
 import { DeploymentDetailPage, DeploymentsPage } from '../features/deployments/index.ts'
 import { NotificationsPage } from '../features/notifications/index.ts'
@@ -80,6 +81,7 @@ function AuthGate() {
         <Route path="/environments/:id/networks" element={<NetworksPage />} />
         <Route path="/environments/:id/volumes" element={<VolumesPage />} />
         <Route path="/environments/:id/domains" element={<DomainsPage />} />
+        <Route path="/environments/:id/vulnerabilities" element={<VulnerabilitiesPage />} />
         <Route path="/assistant" element={<ChatPage role={user.role} />} />
         <Route path="/assistant/:sessionId" element={<ChatPage role={user.role} />} />
         <Route path="/notifications" element={<NotificationsPage />} />

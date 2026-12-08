@@ -54,3 +54,4 @@ Checked by `node .claude/scripts/code-map-check.mjs docs/code-map --id-prefix sh
 | `frontend/src/features/settings/` | [frontend/settings.md](frontend/settings.md) |
 | `frontend/src/features/usage-history/` | [frontend/usage-history.md](frontend/usage-history.md) |
 | `frontend/src/features/volumes/` | [frontend/volumes.md](frontend/volumes.md) |
+| `frontend/src/features/vulnerabilities/` | [frontend/vulnerabilities.md](frontend/vulnerabilities.md) |
