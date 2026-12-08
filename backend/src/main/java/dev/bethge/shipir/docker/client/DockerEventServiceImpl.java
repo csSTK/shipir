@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.EventType;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.dto.DockerEventDto;
+import dev.bethge.shipir.docker.dto.OneShotSpec;
 import org.springframework.stereotype.Service;
 
 import java.io.Closeable;
@@ -68,7 +69,9 @@ public class DockerEventServiceImpl implements DockerEventService {
         return new DockerEventDto(type, action, id, attributes == null ? null : attributes.get("name"),
                 attributes == null ? null : attributes.get(COMPOSE_PROJECT_LABEL), time,
                 attributes == null ? null : parseInt(attributes.get("exitCode")),
-                attributes == null ? null : attributes.get("signal"));
+                attributes == null ? null : attributes.get("signal"),
+                attributes == null ? null : attributes.get(OneShotSpec.ROLE_LABEL),
+                attributes == null ? null : attributes.get("image"));
     }
 
     private static Integer parseInt(String value) {

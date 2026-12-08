@@ -41,6 +41,19 @@ class DockerEventServiceTest {
     }
 
     @Test
+    void mapsRoleLabelOfOneShotHelpers() {
+        assertThat(DockerEventServiceImpl.map(event(EventType.CONTAINER, "die", "abc",
+                Map.of("dev.bethge.shipir.role", "vulnerability-scanner"))).role()).isEqualTo("vulnerability-scanner");
+        assertThat(DockerEventServiceImpl.map(event(EventType.CONTAINER, "die", "abc", Map.of())).role()).isNull();
+    }
+
+    @Test
+    void mapsImageAttribute() {
+        assertThat(DockerEventServiceImpl.map(event(EventType.CONTAINER, "die", "abc", Map.of("image", "aquasec/trivy:1"))).image())
+                .isEqualTo("aquasec/trivy:1");
+    }
+
+    @Test
     void mapsSignalOfKillEvent() {
         assertThat(DockerEventServiceImpl.map(event(EventType.CONTAINER, "kill", "abc",
                 Map.of("signal", "15"))).signal()).isEqualTo("15");

@@ -166,6 +166,8 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/hosts/*/containers", "/api/hosts/*/networks",
                                 "/api/hosts/*/volumes").hasAnyRole("ADMIN", "OPERATOR")
                         .requestMatchers(HttpMethod.POST, "/api/hosts/*/images/pull").hasAnyRole("ADMIN", "OPERATOR")
+                        // Scan now: the role gate here, OPERATE on the host is checked by the service
+                        .requestMatchers(HttpMethod.POST, "/api/hosts/*/vulnerabilities/scan").hasAnyRole("ADMIN", "OPERATOR")
                         // publishing a container: the service checks OPERATE on the host or on the container's deployment
                         .requestMatchers(HttpMethod.POST, "/api/hosts/*/proxy/routes").hasAnyRole("ADMIN", "OPERATOR")
                         .requestMatchers(HttpMethod.PUT, "/api/hosts/*/proxy/routes/*").hasAnyRole("ADMIN", "OPERATOR")

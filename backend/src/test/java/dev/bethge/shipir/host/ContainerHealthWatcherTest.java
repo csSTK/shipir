@@ -31,6 +31,11 @@ class ContainerHealthWatcherTest {
 
     private static final Instant T0 = Instant.parse("2026-10-24T10:00:00Z");
 
+    private static final String SCANNER_ROLE = "vulnerability-scanner";
+    private static final String SCANNER_IMAGE = "aquasec/trivy@sha256:" + "a".repeat(64);
+    /** Like the real implementation: the role label alone is not enough, the image must match too. */
+    private static final HelperContainers SCANNER_ONLY = (role, image) -> SCANNER_ROLE.equals(role) && SCANNER_IMAGE.equals(image);
+
     private final UUID hostId = UUID.randomUUID();
     private final UUID deploymentId = UUID.randomUUID();
     private final DockerHostRepository hosts = mock(DockerHostRepository.class);
@@ -54,7 +59,8 @@ class ContainerHealthWatcherTest {
         fake = new FakeEvents();
         watcher = new ContainerHealthWatcher(hosts, endpoints, fake, managed, published::add, clock,
                 new ContainerWatchProperties(true, Duration.ofMinutes(1), Duration.ofMinutes(10),
-                        Duration.ofMillis(10), Duration.ofMillis(50), 3, Duration.ofMinutes(5)));
+                        Duration.ofMillis(10), Duration.ofMillis(50), 3, Duration.ofMinutes(5)),
+                List.of(SCANNER_ONLY));
     }
 
     private static DockerEventDto container(String action, String id, String project, Integer exit) {
@@ -63,6 +69,33 @@ class ContainerHealthWatcherTest {
 
     private static DockerEventDto kill(String id, String signal) {
         return new DockerEventDto(DockerEventDto.Type.CONTAINER, "kill", id, "web-1", null, T0, null, signal);
+    }
+
+    private static DockerEventDto labelled(String action, String role, String image) {
+        return new DockerEventDto(DockerEventDto.Type.CONTAINER, action, "scan1", "trivy", null, T0, "die".equals(action) ? 1 : null,
+                null, role, image);
+    }
+
+    @Test
+    void theRealScannerDyingOrUnhealthyRaisesNoEvent() {
+        watcher.handle(hostId, labelled("die", SCANNER_ROLE, SCANNER_IMAGE));
+        watcher.handle(hostId, labelled("health_status: unhealthy", SCANNER_ROLE, SCANNER_IMAGE));
+        assertThat(published).isEmpty();
+        watcher.handle(hostId, container("die", "c1", null, 1));
+        assertThat(published).hasSize(1);
+    }
+
+    @Test
+    void aForeignImageCarryingTheScannerRoleLabelStillRaisesEvents() {
+        watcher.handle(hostId, labelled("die", SCANNER_ROLE, "evil/app:1"));
+        watcher.handle(hostId, labelled("health_status: unhealthy", SCANNER_ROLE, null));
+        assertThat(published).hasSize(2);
+    }
+
+    @Test
+    void aForeignRoleValueStillRaisesEvents() {
+        watcher.handle(hostId, labelled("die", "something-else", SCANNER_IMAGE));
+        assertThat(published).hasSize(1);
     }
 
     @Test
@@ -245,7 +278,7 @@ class ContainerHealthWatcherTest {
     void thresholdZeroDisablesRestartLoopDetection() {
         watcher = new ContainerHealthWatcher(hosts, endpoints, fake, managed, published::add, clock,
                 new ContainerWatchProperties(true, Duration.ofMinutes(1), Duration.ofMinutes(10),
-                        Duration.ofMillis(10), Duration.ofMillis(50), 0, Duration.ofMinutes(5)));
+                        Duration.ofMillis(10), Duration.ofMillis(50), 0, Duration.ofMinutes(5)), List.of(SCANNER_ONLY));
         for (int i = 0; i < 5; i++) {
             watcher.handle(hostId, container("die", "c1", null, 1));
         }

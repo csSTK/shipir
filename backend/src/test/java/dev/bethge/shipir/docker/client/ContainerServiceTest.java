@@ -88,6 +88,17 @@ class ContainerServiceTest {
     }
 
     @Test
+    void mapsTheRoleLabelAndLeavesItNullWithout() {
+        Container helper = container("trivy", "running", "Up", Map.of("dev.bethge.shipir.role", "vulnerability-scanner"));
+        Container plain = container("web", "running", "Up", Map.of("com.docker.compose.project", "shop"));
+
+        List<ContainerDto> dtos = serviceReturning(List.of(helper, plain)).listContainers(UUID.randomUUID(), ENDPOINT);
+
+        assertThat(dtos.get(0).role()).isEqualTo("vulnerability-scanner");
+        assertThat(dtos.get(1).role()).isNull();
+    }
+
+    @Test
     void containerWithoutLabelsPortsOrHealthcheckHasNullsAndEmptyPorts() {
         Container c = container("solo", "exited", "Exited (0) 2 hours ago", null);
 

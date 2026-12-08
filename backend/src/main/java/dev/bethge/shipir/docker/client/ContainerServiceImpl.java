@@ -33,6 +33,7 @@ import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
+import dev.bethge.shipir.docker.dto.OneShotSpec;
 import dev.bethge.shipir.docker.dto.DeploymentSummaryDto;
 import org.springframework.stereotype.Service;
 
@@ -269,7 +270,7 @@ public class ContainerServiceImpl implements ContainerService {
         Long created = c.getCreated();
         return new ContainerDto(c.getId(), name, c.getImage(), c.getState(), c.getStatus(), health(c.getStatus()),
                 created == null ? null : Instant.ofEpochSecond(created), ports(c.getPorts()),
-                label(c, PROJECT_LABEL), label(c, SERVICE_LABEL), c.getImageId());
+                label(c, PROJECT_LABEL), label(c, SERVICE_LABEL), c.getImageId(), label(c, OneShotSpec.ROLE_LABEL));
     }
 
     /** The health state is only available as suffix of the status text, e.g. {@code Up 5 seconds (healthy)}. */

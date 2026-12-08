@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -28,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Watches the Docker event stream of every host and publishes a {@link ContainerProblemEvent} when a container dies
- * with a non-zero exit code (exit 143, a plain SIGTERM stop, is ignored, as is any death preceded by a {@code kill} event with a terminating signal, i.e. a deliberate stop or kill) or reports {@code health_status: unhealthy}.
+ * with a non-zero exit code (never for Shipir's own one-shot helper containers, recognised by role label and image; exit 143, a plain SIGTERM stop, is ignored, as is any death preceded by a {@code kill} event with a terminating signal, i.e. a deliberate stop or kill) or reports {@code health_status: unhealthy}.
  *
  * <p>One worker (virtual thread) per host, started by {@link #sync()} and stopped when the host is deleted; a dropped
  * stream is reopened with exponential backoff by the shared {@link ReconnectingEventStream}. The same problem of the same container is reported once per
@@ -57,6 +58,7 @@ class ContainerHealthWatcher {
     private final ApplicationEventPublisher publisher;
     private final Clock clock;
     private final ContainerWatchProperties properties;
+    private final List<HelperContainers> helpers;
     private final Map<UUID, ReconnectingEventStream> workers = new ConcurrentHashMap<>();
     private final Map<String, Instant> lastReported = new ConcurrentHashMap<>();
     private final Map<String, Deque<Instant>> crashes = new ConcurrentHashMap<>();
@@ -64,7 +66,8 @@ class ContainerHealthWatcher {
 
     ContainerHealthWatcher(DockerHostRepository hosts, HostEndpointResolver endpoints, DockerEventService events,
                            ManagedDeploymentLookup managed, ApplicationEventPublisher publisher, Clock clock,
-                           ContainerWatchProperties properties) {
+                           ContainerWatchProperties properties, List<HelperContainers> helpers) {
+        this.helpers = helpers;
         this.hosts = hosts;
         this.endpoints = endpoints;
         this.events = events;
@@ -130,6 +133,9 @@ class ContainerHealthWatcher {
     void handle(UUID hostId, DockerEventDto event) {
         if (event.type() != DockerEventDto.Type.CONTAINER || event.action() == null) {
             return;
+        }
+        if (event.role() != null && helpers.stream().anyMatch(h -> h.isShipirHelper(event.role(), event.image()))) {
+            return; // Shipir's own one-shot helper (role label and image match): not a user's container problem
         }
         ContainerProblemEvent.Kind kind;
         if ("kill".equals(event.action())) {

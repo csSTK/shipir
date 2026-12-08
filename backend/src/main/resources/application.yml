@@ -59,6 +59,10 @@ shipir:
     max-output: 32MB
     max-findings: 5000
     max-field-length: 500
+    # daily scan of the running images of every enabled host (Spring six-field cron, server time)
+    cron: "0 30 3 * * *"
+    # a scan whose image ID no running container has used for this long is deleted
+    unused-retention: 30d
   uptime:
     # HTTP uptime checks of managed deployments. Targets go through the egress policy (shipir.egress.*): private
     # ranges are refused unless shipir.egress.allow-private-ranges is on; link-local and metadata always.
