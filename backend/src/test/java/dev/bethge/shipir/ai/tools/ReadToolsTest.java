@@ -97,6 +97,8 @@ class ReadToolsTest {
     HostResourcesService resources;
     @MockitoBean
     HostOverviewService overview;
+    @MockitoBean
+    dev.bethge.shipir.docker.client.ContainerService containerService;
 
     UUID hostId;
     UUID tcpHostId;
@@ -427,11 +429,11 @@ class ReadToolsTest {
         assertThat(readTools(Role.ADMIN)).extracting(AiTool::name).containsExactlyInAnyOrder(
                 "list_hosts", "host_overview", "list_deployments", "get_managed_deployment", "list_deployment_versions",
                 "list_containers", "list_images", "list_networks", "list_volumes", "list_notifications",
-                "list_git_credentials", "list_audit_log", "list_config_files", "read_config_file", "list_access_grants", "list_deployment_services");
+                "list_git_credentials", "list_audit_log", "list_config_files", "read_config_file", "list_access_grants", "list_deployment_services", "list_vulnerabilities");
         assertThat(readTools(Role.OPERATOR)).extracting(AiTool::name)
-                .hasSize(14).contains("list_deployment_services", "list_git_credentials", "read_config_file").doesNotContain("list_audit_log");
+                .hasSize(15).contains("list_deployment_services", "list_git_credentials", "read_config_file").doesNotContain("list_audit_log");
         assertThat(readTools(Role.VIEWER)).extracting(AiTool::name)
-                .hasSize(13).contains("list_config_files", "read_config_file", "list_deployment_services")
+                .hasSize(14).contains("list_config_files", "read_config_file", "list_deployment_services")
                 .doesNotContain("list_audit_log", "list_git_credentials");
     }
 
@@ -479,7 +481,8 @@ class ReadToolsTest {
                 "list_config_files", stack(hostId, deploymentId),
                 "list_deployment_services", stack(hostId, deploymentId),
                 "read_config_file", configArgs(hostId, deploymentId, "app.conf"),
-                "list_access_grants", "{\"hostId\":\"" + tcpHostId + "\"}");
+                "list_access_grants", "{\"hostId\":\"" + tcpHostId + "\"}",
+                "list_vulnerabilities", host(hostId)); // the TCP host's fake PEMs cannot be decrypted by the real resolver
         StringBuilder all = new StringBuilder();
         for (AiTool tool : readTools(Role.ADMIN)) {
             String args = argsByTool.getOrDefault(tool.name(),

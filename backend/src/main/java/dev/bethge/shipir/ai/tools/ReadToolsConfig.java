@@ -12,6 +12,8 @@ import dev.bethge.shipir.host.HostService;
 import dev.bethge.shipir.notification.NotificationService;
 import dev.bethge.shipir.permission.PermissionGrantService;
 import dev.bethge.shipir.permission.TeamService;
+import dev.bethge.shipir.vulnerability.Severity;
+import dev.bethge.shipir.vulnerability.VulnerabilityReadService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
@@ -185,6 +187,19 @@ class ReadToolsConfig {
                     out.put("grants", teamGrants.grants());
                     return out;
                 });
+    }
+
+    /** Same service and visibility as the REST read API; the view drops every scanner-supplied free-text field. */
+    @Bean
+    AiTool listVulnerabilitiesTool(VulnerabilityReadService vulnerabilities) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("hostId", UUID_PROP);
+        props.put("severity", Map.of("type", "string", "enum", List.of("CRITICAL", "HIGH", "MEDIUM", "LOW")));
+        return read("list_vulnerabilities", "CVEs of running containers; severity = that level or worse. scans[].stale: scan FAILED, findings are from the last good scan; "
+                + "truncated: scanner list cut. hint: NEWER_IMAGE_AVAILABLE, FIX_AVAILABLE or NO_FIX_YET.",
+                schema(props, "hostId"), Role.VIEWER, (a, c) -> VulnerabilityToolView.of(
+                        vulnerabilities.report(uuid(a, "hostId")),
+                        a.get("severity") instanceof String s ? Severity.valueOf(s) : null));
     }
 
     private static void instant(Map<String, Object> args, String name) {
