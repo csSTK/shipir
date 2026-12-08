@@ -101,6 +101,12 @@ public class NotificationService {
         notifyAllowed(NotificationDraft.of(event));
     }
 
+    /** In-app side of {@code VULNERABILITIES_FOUND}; called by {@link VulnerabilityNotificationListener} after commit. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    void notifyAllowed(List<NotificationDraft> drafts) {
+        drafts.forEach(this::notifyAllowed);
+    }
+
     /**
      * One notification per enabled, opted-in user who may see the target: ADMIN always; others need a grant on the
      * deployment (host grant covers it), or for a container outside any managed deployment a grant on the whole host.
@@ -118,6 +124,9 @@ public class NotificationService {
     }
 
     private boolean mayView(PermissionSubject subject, NotificationDraft draft) {
+        if (draft.vulnerabilities() != null && draft.vulnerabilities().adminOnly()) {
+            return subject.role() == Role.ADMIN;
+        }
         if (draft.deploymentId() != null) {
             return permissions.canView(subject, draft.hostId(), draft.deploymentId());
         }

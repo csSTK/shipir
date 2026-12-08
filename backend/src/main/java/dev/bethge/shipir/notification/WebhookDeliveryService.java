@@ -110,7 +110,7 @@ class WebhookDeliveryService {
         dispatch(NotificationDraft.of(event));
     }
 
-    private void dispatch(NotificationDraft d) {
+    void dispatch(NotificationDraft d) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("event", d.type().name());
         payload.put("type", d.type().name());
@@ -122,6 +122,10 @@ class WebhookDeliveryService {
         payload.put("exitCode", d.exitCode());
         payload.put("errorCode", d.errorCode());
         payload.put("occurredAt", d.occurredAt() != null ? d.occurredAt() : clock.instant());
+        if (d.vulnerabilities() != null) {
+            payload.put("imageId", d.vulnerabilities().imageId());
+            payload.put("cveIds", d.vulnerabilities().cveIds());
+        }
         dispatch(d.type(), payload);
     }
 

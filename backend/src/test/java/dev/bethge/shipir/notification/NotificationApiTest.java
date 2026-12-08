@@ -123,7 +123,7 @@ class NotificationApiTest extends NotificationTestBase {
         Login l = login("viewer");
         mvc.perform(get("/api/notifications/preferences").session(l.session()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(10))
+                .andExpect(jsonPath("$.length()").value(11))
                 .andExpect(jsonPath("$[?(@.type=='CONTAINER_CRASHED')].inAppEnabled").value(true))
                 .andExpect(jsonPath("$[?(@.type=='HOST_DOWN')].inAppEnabled").value(true))
                 .andExpect(jsonPath("$[?(@.type=='HOST_UP')].inAppEnabled").value(true));

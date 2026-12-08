@@ -7,6 +7,7 @@ import dev.bethge.shipir.compose.UptimeStateChangedEvent;
 import dev.bethge.shipir.host.ContainerProblemEvent;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -16,7 +17,21 @@ import java.util.UUID;
  */
 record NotificationDraft(NotificationType type, UUID hostId, String hostName, UUID deploymentId, String deploymentName,
                          String containerId, String containerName, String message, Integer exitCode, String errorCode,
-                         Instant occurredAt) {
+                         Instant occurredAt, Vulnerabilities vulnerabilities) {
+
+    /**
+     * The extra fields of {@code VULNERABILITIES_FOUND}: the scanned image ID and the new CVE IDs only (webhook), and
+     * whether only ADMINs may receive the in-app notification (the image may belong to the system-managed proxy).
+     */
+    record Vulnerabilities(String imageId, List<String> cveIds, boolean adminOnly) {
+    }
+
+    NotificationDraft(NotificationType type, UUID hostId, String hostName, UUID deploymentId, String deploymentName,
+                      String containerId, String containerName, String message, Integer exitCode, String errorCode,
+                      Instant occurredAt) {
+        this(type, hostId, hostName, deploymentId, deploymentName, containerId, containerName, message, exitCode,
+                errorCode, occurredAt, null);
+    }
 
     private static final int MAX_MESSAGE = 500;
 
@@ -97,6 +112,19 @@ record NotificationDraft(NotificationType type, UUID hostId, String hostName, UU
         return new NotificationDraft(crashed ? NotificationType.CONTAINER_CRASHED : NotificationType.CONTAINER_UNHEALTHY,
                 e.hostId(), e.hostName(), e.deploymentId(), e.deploymentName(), e.containerId(), e.containerName(),
                 cap(message), e.exitCode(), null, e.occurredAt());
+    }
+
+    /** A target (a deployment, or the whole host when {@code deploymentId} is null) with new Critical/High CVEs. */
+    static NotificationDraft ofVulnerabilities(UUID hostId, String hostName, UUID deploymentId, String deploymentName,
+                                               String image, String imageId, List<String> cveIds, boolean adminOnly,
+                                               Instant occurredAt) {
+        String count = cveIds.size() == 1 ? "1 new Critical/High vulnerability"
+                : cveIds.size() + " new Critical/High vulnerabilities";
+        String where = deploymentName == null ? "on \"%s\"".formatted(hostName)
+                : "of deployment \"%s\" on \"%s\"".formatted(deploymentName, hostName);
+        return new NotificationDraft(NotificationType.VULNERABILITIES_FOUND, hostId, hostName, deploymentId,
+                deploymentName, null, null, cap("Image \"%s\" %s has %s".formatted(image, where, count)), null, null,
+                occurredAt, new Vulnerabilities(imageId, List.copyOf(cveIds), adminOnly));
     }
 
     private static String cap(String message) {
