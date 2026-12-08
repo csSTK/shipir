@@ -36,6 +36,7 @@ Checked by `node .claude/scripts/code-map-check.mjs docs/code-map --id-prefix sh
 | `backend/src/{main,test}/java/dev/bethge/shipir/registry/` | [backend/registry.md](backend/registry.md) |
 | `backend/src/{main,test}/java/dev/bethge/shipir/retention/` | [backend/retention.md](backend/retention.md) |
 | `backend/src/{main,test}/java/dev/bethge/shipir/streaming/` | [backend/streaming.md](backend/streaming.md) |
+| `backend/src/{main,test}/java/dev/bethge/shipir/vulnerability/` | [backend/vulnerability.md](backend/vulnerability.md) |
 | `frontend/package.json`, vite/ts/lint config, `frontend/{Dockerfile,index.html,public/,nginx/,e2e-config/,e2e-csp/}`, `frontend/playwright*.config.ts`, `frontend/e2e/` | [frontend/build.md](frontend/build.md) |
 | `frontend/src/app/`, `frontend/src/{main.tsx,index.css}` | [frontend/app.md](frontend/app.md) |
 | `frontend/src/shared/`, `frontend/src/test/` | [frontend/shared.md](frontend/shared.md) |
