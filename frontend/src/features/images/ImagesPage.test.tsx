@@ -105,7 +105,7 @@ describe('ImagesPage', () => {
     })
     renderPage()
     const badge = await screen.findByRole('link', { name: 'Critical 1, 1 vulnerability in nginx:1, open the vulnerability report' })
-    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(badge).toHaveAttribute('href', expect.stringMatching(/^\/environments\/h1\/vulnerabilities\?image=sha256(%3A|:)a+$/))
     expect(screen.getAllByRole('link', { name: /vulnerabilit/i })).toHaveLength(1)
   })
 

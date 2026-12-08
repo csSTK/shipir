@@ -388,7 +388,7 @@ describe('ContainersPage', () => {
     })
     renderAt('/environments/h1/containers')
     const badge = await screen.findByRole('link', { name: 'High 3, 3 vulnerabilities in web, open the vulnerability report' })
-    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities?container=1')
     expect(screen.getByRole('link', { name: 'Scan failed for cache, open the vulnerability report' })).toBeInTheDocument()
     expect(screen.getAllByRole('link', { name: /vulnerabilit/i })).toHaveLength(2)
   })

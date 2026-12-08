@@ -54,7 +54,8 @@ test('expands a container, shows the fix advice and starts a scan', async ({ pag
 test('shows that scanning is off and offers no Scan now', async ({ page, api }) => {
   api.mock('GET', '/api/hosts/a/vulnerabilities', { body: { hostId: 'a', scanEnabled: false, containers: [] } })
   await page.goto('/environments/a/vulnerabilities')
-  await expect(page.getByText('An administrator can enable scanning for this environment.')).toBeVisible()
+  await expect(page.getByText('Turn it on to scan the images of the running containers once a day.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Enable scanning' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Scan now' })).toHaveCount(0)
 })
 
@@ -126,6 +127,140 @@ test('a badge on the containers page leads to the Vulnerabilities page', async (
   })
   await page.goto('/environments/a/containers')
   await page.getByRole('link', { name: 'High 1, 1 vulnerability in web, open the vulnerability report' }).click()
-  await expect(page).toHaveURL(/\/environments\/a\/vulnerabilities$/)
+  await expect(page).toHaveURL(/\/environments\/a\/vulnerabilities\?container=c1$/)
   await expect(page.getByRole('heading', { name: 'Vulnerabilities' })).toBeVisible()
+})
+
+const counts = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }
+const row = (over: Record<string, unknown>) => ({
+  containerId: 'c1',
+  name: 'web',
+  image: 'nginx:1.25',
+  imageId: 'sha256:aaa',
+  deploymentId: null,
+  deploymentName: null,
+  status: 'OK',
+  errorCode: null,
+  scannedAt: '2026-12-01T10:00:00Z',
+  dbVersion: '2026-12-01',
+  truncated: false,
+  stale: false,
+  counts: { ...counts, high: 1 },
+  findings: [finding],
+  ...over,
+})
+const two = {
+  hostId: 'a',
+  scanEnabled: true,
+  containers: [row({}), row({ containerId: 'c2', name: 'api', image: 'app:2', imageId: 'sha256:bbb', deploymentId: 'd2', findings: [{ ...finding, cveId: 'CVE-2024-0002' }] })],
+}
+
+for (const [label, role, canOperate] of [
+  ['a viewer', 'VIEWER', false],
+  ['an operator with deployment grants only', 'OPERATOR', false],
+] as const) {
+  test(`${label} sees the report but no Scan now and no scanning toggle`, async ({ page, api }) => {
+    api.mock('GET', '/api/auth/me', { body: { username: 'u', role, setupRequired: false } })
+    api.mock('GET', '/api/hosts', { body: [{ ...scanHost(true), canOperate }] })
+    await page.goto('/environments/a/vulnerabilities')
+    await expect(page.getByRole('button', { name: 'Show findings for web' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Scan now' })).toHaveCount(0)
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: 'Actions for Local' })).toHaveCount(0)
+  })
+}
+
+test('enabling scanning ends on the report with a no-scan-yet line', async ({ page, api }) => {
+  api.mock('GET', '/api/hosts/overview', { body: [overviewHost] })
+  api.mock('GET', '/api/hosts', { body: [{ ...scanHost(false), canOperate: true }] })
+  api.mock('PUT', '/api/hosts/a/vulnerability-scan', { body: scanHost(true) })
+  api.mock('GET', '/api/hosts/a/vulnerabilities', {
+    body: { hostId: 'a', scanEnabled: true, containers: [row({ status: 'NOT_SCANNED', scannedAt: null, dbVersion: null, counts, findings: [] })] },
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Actions for Local' }).click()
+  await page.getByRole('menuitem', { name: 'Turn on vulnerability scanning' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Turn on' }).click()
+  await expect(page).toHaveURL(/\/environments\/a\/vulnerabilities$/)
+  await expect(page.getByText('No scan has run yet. The first daily scan runs on its own, or use Scan now.')).toBeVisible()
+})
+
+test('an admin can enable scanning from the empty state of the page', async ({ page, api }) => {
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: { hostId: 'a', scanEnabled: false, containers: [] } })
+  api.mock('PUT', '/api/hosts/a/vulnerability-scan', { body: scanHost(true) })
+  await page.goto('/environments/a/vulnerabilities')
+  await page.getByRole('button', { name: 'Enable scanning' }).click()
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/hosts/a/vulnerability-scan'))
+  await page.getByRole('dialog').getByRole('button', { name: 'Turn on' }).click()
+  expect((await request).postDataJSON()).toEqual({ enabled: true })
+})
+
+test('a failed scan from a foreign cache volume points an admin to the volumes', async ({ page, api }) => {
+  api.mock('GET', '/api/hosts/a/vulnerabilities', {
+    body: { hostId: 'a', scanEnabled: true, containers: [row({ status: 'FAILED', errorCode: 'CACHE_VOLUME_NOT_OWNED', counts, findings: [], scannedAt: null })] },
+  })
+  api.mock('GET', '/api/hosts/a/volumes', { body: [] })
+  await page.goto('/environments/a/vulnerabilities')
+  await expect(page.getByText(/did not create blocks scanning/)).toBeVisible()
+  await expect(page.getByText('CACHE_VOLUME_NOT_OWNED')).toBeHidden()
+  await page.getByText('Technical details').click()
+  await expect(page.getByText('CACHE_VOLUME_NOT_OWNED')).toBeVisible()
+  await page.getByRole('link', { name: 'Open volumes' }).click()
+  await expect(page).toHaveURL(/\/environments\/a\/volumes$/)
+})
+
+test('a deep link opens, marks and focuses the matching row', async ({ page, api }) => {
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: two })
+  await page.goto('/environments/a/vulnerabilities?container=c2')
+  await expect(page.getByRole('link', { name: 'CVE-2024-0002' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Show findings for api' })).toBeFocused()
+  await expect(page.getByRole('link', { name: 'CVE-2024-0001' })).toHaveCount(0)
+})
+
+test('a vulnerability notification leads to the report of its deployment', async ({ page, api }) => {
+  api.mock('GET', '/api/notifications', {
+    body: {
+      content: [
+        {
+          id: 'n1',
+          type: 'VULNERABILITIES_FOUND',
+          hostId: 'a',
+          hostName: 'Local',
+          deploymentId: 'd2',
+          deploymentName: 'shop',
+          containerId: null,
+          containerName: null,
+          message: 'x',
+          read: false,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      totalElements: 1,
+    },
+  })
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: two })
+  await page.goto('/notifications')
+  await page.getByRole('link', { name: 'View vulnerabilities' }).click()
+  await expect(page).toHaveURL(/\/environments\/a\/vulnerabilities\?deployment=d2$/)
+  await expect(page.getByRole('link', { name: 'CVE-2024-0002' })).toBeVisible()
+})
+
+test('an image badge leads to the report with that image opened', async ({ page, api }) => {
+  api.mock('GET', '/api/hosts', { body: [scanHost(true)] })
+  api.mock('GET', '/api/hosts/a/images', {
+    body: [{ id: 'sha256:bbb', repoTags: ['app:2'], size: 1024, created: '2026-10-01T10:00:00Z', inUse: true }],
+  })
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: two })
+  api.mock('GET', '/api/hosts/a/vulnerabilities/summary', {
+    body: {
+      scanEnabled: true,
+      containers: [],
+      deployments: [],
+      images: [{ imageId: 'sha256:bbb', status: 'OK', errorCode: null, counts: { ...counts, high: 1 } }],
+    },
+  })
+  await page.goto('/environments/a/images')
+  await page.getByRole('link', { name: /High 1, 1 vulnerability in app:2/ }).click()
+  await expect(page.getByRole('link', { name: 'CVE-2024-0002' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'CVE-2024-0001' })).toHaveCount(0)
 })

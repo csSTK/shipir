@@ -37,5 +37,6 @@
   "NotificationsPage.imageFailure.reason.pullFailed": "The new images could not be pulled. Nothing was changed.",
   "NotificationsPage.imageFailure.reason.other": "The update could not be completed.",
   "NotificationsPage.imageFailure.rollback.restored": "The previous images were restored.",
-  "NotificationsPage.imageFailure.rollback.notRestored": "The previous images could not be restored."
+  "NotificationsPage.imageFailure.rollback.notRestored": "The previous images could not be restored.",
+  "NotificationsPage.viewVulnerabilities": "View vulnerabilities"
 }

@@ -21,7 +21,7 @@
 - frontend/e2e/{environments,environment-dashboard,environment-tags,disk-usage,prune,usage-history,host-events,resources,resource-deletion}.spec.ts: e2e: environments, dashboard, tags, clean up
 - frontend/e2e/{container-actions,container-console,container-details,container-edit,container-files,container-logs,container-stats,create-resources}.spec.ts: e2e: containers
 - frontend/e2e/{images-networks-volumes,image-auto-update,image-build,image-updates,volume-backup}.spec.ts: e2e: images, networks, volumes and volume backup
-- frontend/e2e/vulnerabilities.spec.ts: e2e: vulnerabilities page (expand, fix advice, Scan now, disabled state, running conflict, admin toggle, container badge)
+- frontend/e2e/vulnerabilities.spec.ts: e2e: vulnerabilities page (expand, fix advice, Scan now, disabled state, running conflict, admin toggle, role matrix, deep links, notification, image badge)
 - frontend/e2e/{deployment-detail,deployment-logs,deployment-system-managed,deployment-version-diff,deployments-remove,deploy-output,adopt,config-files,services,uptime}.spec.ts: e2e: deployment pages
 - frontend/e2e/{compose-wizard,wizard-domain,git-deployments,import-file,portainer-import,templates,templates-install,templates-publish}.spec.ts: e2e: deployment creation sources and templates
 - frontend/e2e/{domains,domains-advanced,domains-certificates,domains-config,domains-routes}.spec.ts: e2e: domains pages

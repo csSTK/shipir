@@ -35,7 +35,6 @@
   "VulnerabilitiesPage.severityName.LOW": "Niedrig",
   "VulnerabilitiesPage.severityName.UNKNOWN": "Unbekannt",
   "VulnerabilitiesPage.newerImage": "Ein neueres Image ist verfügbar:",
-  "VulnerabilitiesPage.pullAndRedeploy": "Pullen und neu ausrollen",
   "VulnerabilitiesPage.fixedIn": "Behoben in {{package}} {{version}}: Image neu bauen oder das Basis-Image aktualisieren.",
   "VulnerabilitiesPage.noFixYet": "Noch keine Korrektur verfügbar.",
   "VulnerabilitiesPage.noAccess": "Du hast keinen Zugriff auf die Schwachstellen dieser Umgebung.",
@@ -61,5 +60,13 @@
   "SeverityBadge.severity.LOW": "Niedrig",
   "SeverityBadge.severity.UNKNOWN": "Unbekannt",
   "SeverityBadge.findingsFor_one": "{{label}} {{count}}, 1 Schwachstelle in {{name}}, Schwachstellenbericht öffnen",
-  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} Schwachstellen in {{name}}, Schwachstellenbericht öffnen"
+  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} Schwachstellen in {{name}}, Schwachstellenbericht öffnen",
+  "VulnerabilitiesPage.goToDeployment": "Zum Deployment",
+  "VulnerabilitiesPage.goToImages": "Zu den Images",
+  "VulnerabilitiesPage.disabledDescriptionAdmin": "Schalte ihn ein, damit die Images der laufenden Container einmal am Tag gescannt werden.",
+  "VulnerabilitiesPage.enableScanning": "Scan einschalten",
+  "VulnerabilitiesPage.noScanYet": "Es lief noch kein Scan. Der erste tägliche Scan startet von selbst.",
+  "VulnerabilitiesPage.noScanYetCanScan": "Es lief noch kein Scan. Der erste tägliche Scan startet von selbst, oder nutze Jetzt scannen.",
+  "VulnerabilitiesPage.openVolumes": "Volumes öffnen",
+  "VulnerabilitiesPage.technicalDetails": "Technische Details"
 }

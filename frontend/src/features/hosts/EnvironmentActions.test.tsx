@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { EnvironmentsOverview } from './EnvironmentsOverview.tsx'
@@ -43,7 +43,10 @@ function renderOverview(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', mutation?: (path:
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EnvironmentsOverview role={role} />
+        <Routes>
+          <Route path="/" element={<EnvironmentsOverview role={role} />} />
+          <Route path="/environments/:id/vulnerabilities" element={<p>Vulnerability report page</p>} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -238,6 +241,7 @@ describe('vulnerability scanning toggle', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }))
     await gone()
     expect(mutationCalls()).toEqual([['/hosts/a/vulnerability-scan', { method: 'PUT', body: { enabled: true } }]])
+    expect(await screen.findByText('Vulnerability report page')).toBeInTheDocument()
   })
 
   it('turns scanning off when it is on', async () => {
@@ -246,6 +250,7 @@ describe('vulnerability scanning toggle', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off' }))
     await gone()
     expect(mutationCalls()).toEqual([['/hosts/a/vulnerability-scan', { method: 'PUT', body: { enabled: false } }]])
+    expect(screen.queryByText('Vulnerability report page')).toBeNull()
   })
 
   it('shows an error and stays open when the change fails', async () => {

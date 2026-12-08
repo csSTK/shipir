@@ -61,6 +61,7 @@ class ListVulnerabilitiesToolTest {
         SetupGateFixture.resetWithAdminHost(jdbc, "local");
         jdbc.update("DELETE FROM vulnerability_scans");
         host = jdbc.queryForObject("SELECT id FROM docker_hosts WHERE name = 'local'", UUID.class);
+        jdbc.update("UPDATE docker_hosts SET vulnerability_scan_enabled = true");
         shop = deployment("shop", false);
         blog = deployment("blog", false);
         deployment("shipir-proxy", true);
@@ -131,6 +132,17 @@ class ListVulnerabilitiesToolTest {
 
         assertThat(cves(result)).containsExactlyInAnyOrder("CVE-2024-1111", "CVE-2024-2222");
         assertThat(result.toString()).doesNotContain("proxy1").doesNotContain("CVE-2024-9999");
+    }
+
+    @Test
+    void afterScanningIsTurnedOffTheToolReturnsNoFindingsFromOldScans() {
+        jdbc.update("UPDATE docker_hosts SET vulnerability_scan_enabled = false");
+
+        JsonNode result = ok(Role.ADMIN, args());
+
+        assertThat(result.get("scanEnabled").asBoolean()).isFalse();
+        assertThat(cves(result)).isEmpty();
+        assertThat(result.toString()).doesNotContain("CVE-").doesNotContain("shop1");
     }
 
     @Test

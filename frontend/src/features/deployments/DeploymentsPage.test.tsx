@@ -447,7 +447,7 @@ describe('DeploymentsPage', () => {
     })
     renderPage()
     const badge = await screen.findByRole('link', { name: 'Medium 7, 7 vulnerabilities in shop, open the vulnerability report' })
-    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities?deployment=s1')
   })
 
   it('does not request the summary while the environment has scanning off', async () => {

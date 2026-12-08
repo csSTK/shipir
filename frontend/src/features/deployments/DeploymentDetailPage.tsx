@@ -259,7 +259,7 @@ export function DeploymentDetailPage() {
         subtitle={
           <span className="sd-meta">
             <Badge tone={status.tone}>{status.label}</Badge>
-            <SeverityBadge hostId={hostId} entry={vulnerabilities?.deployments.find((d) => d.deploymentId === deploymentId)} subject={data.name} />
+            <SeverityBadge hostId={hostId} entry={vulnerabilities?.deployments.find((d) => d.deploymentId === deploymentId)} subject={data.name} target={{ kind: 'deployment', id: deploymentId }} />
             <span>{data.source === 'GIT' ? t('DeploymentDetailPage.fromGit') : t('DeploymentDetailPage.composeFile')}</span>
             <span>{t('DeploymentDetailPage.lastDeployedDate', { date: formatDate(data.lastDeployedAt) })}</span>
           </span>

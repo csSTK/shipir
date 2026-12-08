@@ -166,7 +166,7 @@ export function DeploymentsPage() {
             header: t('DeploymentsPage.vulnerabilities'),
             isEmpty: (r: Row) => !summary.deployments.some((d) => d.deploymentId === r.managed?.id),
             render: (r: Row) => (
-              <SeverityBadge hostId={id} entry={summary.deployments.find((d) => d.deploymentId === r.managed?.id)} subject={r.name} />
+              <SeverityBadge hostId={id} entry={summary.deployments.find((d) => d.deploymentId === r.managed?.id)} subject={r.name} target={r.managed ? { kind: 'deployment', id: r.managed.id } : undefined} />
             ),
           } satisfies ResourceColumn<Row>,
         ]

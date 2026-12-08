@@ -35,7 +35,6 @@
   "VulnerabilitiesPage.severityName.LOW": "Low",
   "VulnerabilitiesPage.severityName.UNKNOWN": "Unknown",
   "VulnerabilitiesPage.newerImage": "A newer image is available:",
-  "VulnerabilitiesPage.pullAndRedeploy": "Pull & redeploy",
   "VulnerabilitiesPage.fixedIn": "Fixed in {{package}} {{version}}: rebuild or upgrade the base image.",
   "VulnerabilitiesPage.noFixYet": "No fix available yet.",
   "VulnerabilitiesPage.noAccess": "You do not have access to the vulnerabilities of this environment.",
@@ -61,5 +60,13 @@
   "SeverityBadge.severity.LOW": "Low",
   "SeverityBadge.severity.UNKNOWN": "Unknown",
   "SeverityBadge.findingsFor_one": "{{label}} {{count}}, 1 vulnerability in {{name}}, open the vulnerability report",
-  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} vulnerabilities in {{name}}, open the vulnerability report"
+  "SeverityBadge.findingsFor_other": "{{label}} {{count}}, {{count}} vulnerabilities in {{name}}, open the vulnerability report",
+  "VulnerabilitiesPage.goToDeployment": "Go to deployment",
+  "VulnerabilitiesPage.goToImages": "Go to images",
+  "VulnerabilitiesPage.disabledDescriptionAdmin": "Turn it on to scan the images of the running containers once a day.",
+  "VulnerabilitiesPage.enableScanning": "Enable scanning",
+  "VulnerabilitiesPage.noScanYet": "No scan has run yet. The first daily scan runs on its own.",
+  "VulnerabilitiesPage.noScanYetCanScan": "No scan has run yet. The first daily scan runs on its own, or use Scan now.",
+  "VulnerabilitiesPage.openVolumes": "Open volumes",
+  "VulnerabilitiesPage.technicalDetails": "Technical details"
 }

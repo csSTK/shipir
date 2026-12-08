@@ -3,8 +3,10 @@ import { MoreHorizontal, Pencil, ShieldCheck, Tag, Trash2 } from 'lucide-react'
 import { ApiError } from '../../shared/api/client.ts'
 import { Button, Checkbox, ConfirmDialog, Dialog, IconButton, Menu, TextField } from '../../shared/ui/index.ts'
 import { useManagedProxy } from '../domains/api.ts'
-import { useDeleteHost, useHosts, useInvalidateHostData, useRenameHost, useSetVulnerabilityScan, type HostOverview } from './api.ts'
+import { useDeleteHost, useHosts, useInvalidateHostData, useRenameHost, type HostOverview } from './api.ts'
+import { VulnerabilityScanDialog } from './VulnerabilityScanDialog.tsx'
 import { EditTagsDialog } from './EditTagsDialog.tsx'
+import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from 'i18next'
 import './EnvironmentActions.css'
@@ -152,41 +154,13 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
   )
 }
 
-/** Confirms turning the vulnerability scan on or off; turning on spells out the socket mount and the downloads. */
-function ScanDialog({ env, enabled, open, onClose }: { env: HostOverview; enabled: boolean; open: boolean; onClose: () => void }) {
-  const { t } = useTranslation('hosts')
-  const [problem, setProblem] = useState<string | null>(null)
-  const setScan = useSetVulnerabilityScan()
-  const turnOn = !enabled
-
-  return (
-    <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => !next && onClose()}
-      title={turnOn ? t('EnvironmentActions.enableScanTitle') : t('EnvironmentActions.disableScanTitle')}
-      description={turnOn ? t('EnvironmentActions.enableScanBody', { name: env.name }) : t('EnvironmentActions.disableScanBody', { name: env.name })}
-      confirmLabel={turnOn ? t('EnvironmentActions.turnOn') : t('EnvironmentActions.turnOff')}
-      loading={setScan.isPending}
-      onConfirm={() => {
-        setProblem(null)
-        setScan.mutate({ id: env.id, enabled: turnOn }, { onSuccess: onClose, onError: () => setProblem(t('EnvironmentActions.couldNotChangeScanning')) })
-      }}
-    >
-      {problem && (
-        <p role="alert" className="ui-error">
-          {problem}
-        </p>
-      )}
-    </ConfirmDialog>
-  )
-}
-
 /**
- * Overflow menu with Rename, Edit tags, Vulnerability scanning and Delete (ADMIN only; the caller decides). Dialogs stay mounted so
+ * Overflow menu with Rename, Edit tags, Vulnerability scanning (opens the report once turned on) and Delete (ADMIN only; the caller decides). Dialogs stay mounted so
  * they animate out; `session` gives every opening fresh form state.
  */
 export function EnvironmentActions({ env, onDeleted }: { env: HostOverview; onDeleted?: () => void }) {
   const { t } = useTranslation('hosts')
+  const navigate = useNavigate()
   const [dialog, setDialog] = useState<'rename' | 'tags' | 'scan' | 'delete' | null>(null)
   const [session, setSession] = useState(0)
   const scanEnabled = useHosts().data?.find((h) => h.id === env.id)?.vulnerabilityScanEnabled === true
@@ -213,7 +187,14 @@ export function EnvironmentActions({ env, onDeleted }: { env: HostOverview; onDe
       />
       <RenameDialog key={`rename-${session}`} env={env} open={dialog === 'rename'} onClose={close} />
       <EditTagsDialog key={`tags-${session}`} env={env} open={dialog === 'tags'} onClose={close} />
-      <ScanDialog key={`scan-${session}`} env={env} enabled={scanEnabled} open={dialog === 'scan'} onClose={close} />
+      <VulnerabilityScanDialog
+        key={`scan-${session}`}
+        env={env}
+        enabled={scanEnabled}
+        open={dialog === 'scan'}
+        onClose={close}
+        onChanged={(nowEnabled) => nowEnabled && navigate(`/environments/${env.id}/vulnerabilities`)}
+      />
       <DeleteDialog key={`delete-${session}`} env={env} open={dialog === 'delete'} onClose={close} onDeleted={onDeleted} />
     </>
   )

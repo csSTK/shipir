@@ -156,3 +156,20 @@
   font-size: var(--text-caption-size);
   color: var(--color-text-muted);
 }
+
+.vuln__item--target {
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-focus);
+}
+.vuln__item:focus {
+  outline: none;
+}
+.vuln__details {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-caption-size);
+}
+.vuln__details summary {
+  cursor: pointer;
+}

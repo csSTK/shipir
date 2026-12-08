@@ -198,6 +198,14 @@ describe('NotificationsPage', () => {
     expect(screen.getByText('Vulnerabilities found')).toBeInTheDocument()
   })
 
+  it('links a VULNERABILITIES_FOUND row to the report, narrowed to its deployment', async () => {
+    items = [{ ...vulnerabilities, deploymentId: 'd9', deploymentName: 'shop' }, { ...vulnerabilities, id: 'n12' }]
+    renderPage()
+    await screen.findAllByText('Vulnerabilities found')
+    const hrefs = screen.getAllByRole('link', { name: 'View vulnerabilities' }).map((l) => l.getAttribute('href'))
+    expect(hrefs).toEqual(['/environments/h1/vulnerabilities?deployment=d9', '/environments/h1/vulnerabilities'])
+  })
+
   it('has a label for every notification type', () => {
     for (const type of NOTIFICATION_TYPES) expect(NOTIFICATION_TYPE_LABELS[type]).toBeTruthy()
     expect(NOTIFICATION_TYPES).toContain('IMAGE_UPDATE_APPLIED')

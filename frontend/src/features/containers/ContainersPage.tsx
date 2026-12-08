@@ -70,7 +70,7 @@ function baseColumnsFor(
                 <Badge tone="warn">{i18n.t('containers:ContainersPage.updateAvailable')}</Badge>
               </Link>
             )}
-            <SeverityBadge hostId={hostId} entry={vulnerabilities.get(c.id)} subject={c.name} />
+            <SeverityBadge hostId={hostId} entry={vulnerabilities.get(c.id)} subject={c.name} target={{ kind: 'container', id: c.id }} />
           </span>
         </span>
       ),

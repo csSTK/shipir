@@ -65,10 +65,10 @@ function mockApi({ role = 'ADMIN', canOperate = true, report: body, scan }: Setu
   })
 }
 
-function renderPage() {
+function renderPage(url = '/environments/h1/vulnerabilities') {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={['/environments/h1/vulnerabilities']}>
+      <MemoryRouter initialEntries={[url]}>
         <Routes>
           <Route path="/environments/:id/vulnerabilities" element={<VulnerabilitiesPage />} />
         </Routes>
@@ -101,7 +101,7 @@ describe('VulnerabilitiesPage', () => {
     renderPage()
     await expandFirst()
     expect(screen.getByText(/A newer image is available/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Pull & redeploy' })).toHaveAttribute('href', '/environments/h1/deployments/d1')
+    expect(screen.getByRole('link', { name: 'Go to deployment' })).toHaveAttribute('href', '/environments/h1/deployments/d1')
   })
 
   it('says which package version fixes it for a fix-available hint', async () => {
@@ -238,7 +238,10 @@ describe('VulnerabilitiesPage', () => {
     mockApi({ report: report([container({ status: 'FAILED', errorCode: 'CACHE_VOLUME_NOT_OWNED', counts, findings: [], scannedAt: null })]) })
     renderPage()
     expect(await screen.findByText(/volume named shipir-trivy-cache that Shipir did not create blocks scanning/)).toBeInTheDocument()
-    expect(screen.getByText(/CACHE_VOLUME_NOT_OWNED/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open volumes' })).toHaveAttribute('href', '/environments/h1/volumes')
+    const details = screen.getByText('Technical details').closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    expect(within(details).getByText('CACHE_VOLUME_NOT_OWNED')).toBeInTheDocument()
   })
 
   it('names the vulnerability database', async () => {
@@ -355,5 +358,99 @@ describe('VulnerabilitiesPage polling after Scan now', () => {
     const settled = reportCalls()
     await tick(60_000)
     expect(reportCalls()).toBe(settled)
+  })
+
+  it('shows no volumes link to a non-admin and keeps the raw code folded away', async () => {
+    mockApi({ role: 'OPERATOR', report: report([container({ status: 'FAILED', errorCode: 'CACHE_VOLUME_NOT_OWNED', counts, findings: [], scannedAt: null })]) })
+    renderPage()
+    await screen.findByText(/did not create blocks scanning/)
+    expect(screen.queryByRole('link', { name: 'Open volumes' })).toBeNull()
+    expect(screen.getByText('Technical details').closest('details')).not.toHaveAttribute('open')
+  })
+
+  it('links the images hint to the images page when the container has no deployment', async () => {
+    mockApi({ report: report([container({ deploymentId: null, findings: [finding({ hint: { kind: 'NEWER_IMAGE_AVAILABLE', text: 'x' } })] })]) })
+    renderPage()
+    await expandFirst()
+    expect(screen.getByRole('link', { name: 'Go to images' })).toHaveAttribute('href', '/environments/h1/images')
+  })
+
+  it('says no scan has run yet, mentioning Scan now only to those who can scan', async () => {
+    const unscanned = report([container({ status: 'NOT_SCANNED', counts, findings: [], scannedAt: null })])
+    mockApi({ report: unscanned })
+    renderPage()
+    expect(await screen.findByText('No scan has run yet. The first daily scan runs on its own, or use Scan now.')).toBeInTheDocument()
+    cleanup()
+    mockApi({ role: 'VIEWER', report: unscanned })
+    renderPage()
+    expect(await screen.findByText('No scan has run yet. The first daily scan runs on its own.')).toBeInTheDocument()
+  })
+
+  it('does not say no scan has run when something was scanned', async () => {
+    mockApi({ report: report([container()]) })
+    renderPage()
+    await screen.findByText('web')
+    expect(screen.queryByText(/No scan has run yet/)).toBeNull()
+  })
+
+  it('offers an administrator to enable scanning from the empty state, and sends the PUT on confirm', async () => {
+    mockApi({ report: report([], false) })
+    const base = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string, options?: { method?: string; body?: unknown }) =>
+      path === '/hosts/h1/vulnerability-scan' ? Promise.resolve({}) : base(path, options),
+    )
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable scanning' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(/mounts the Docker socket/i)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }))
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/hosts/h1/vulnerability-scan', { method: 'PUT', body: { enabled: true } }))
+  })
+
+  it('offers no enable action to an operator', async () => {
+    mockApi({ role: 'OPERATOR', report: report([], false) })
+    renderPage()
+    expect(await screen.findByText(/An administrator can enable scanning/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Enable scanning' })).toBeNull()
+  })
+
+  describe('deep links', () => {
+    const two = report([
+      container(),
+      container({ containerId: 'c2', name: 'api', imageId: 'sha256:bbb', deploymentId: 'd2', findings: [finding({ cveId: 'CVE-2024-0002' })] }),
+    ])
+
+    it.each([
+      ['container', '?container=c2'],
+      ['image', '?image=sha256%3Abbb'],
+      ['deployment', '?deployment=d2'],
+    ])('opens, marks and focuses the row named by ?%s', async (_kind, query) => {
+      mockApi({ report: two })
+      renderPage(`/environments/h1/vulnerabilities${query}`)
+      expect(await screen.findByRole('link', { name: 'CVE-2024-0002' })).toBeInTheDocument()
+      const row = screen.getByText('api').closest('li')!
+      expect(row).toHaveClass('vuln__item--target')
+      expect(screen.getByRole('button', { name: 'Show findings for api' })).toHaveFocus()
+      expect(screen.getByText('web').closest('li')).not.toHaveClass('vuln__item--target')
+      expect(screen.queryByRole('link', { name: 'CVE-2024-0001' })).toBeNull()
+    })
+
+    it('scrolls the matching row into view with no animation under reduced motion', async () => {
+      const scroll = vi.fn()
+      Element.prototype.scrollIntoView = scroll
+      window.matchMedia = ((q: string) => ({ matches: q.includes('reduce'), media: q }) as MediaQueryList) as typeof window.matchMedia
+      mockApi({ report: two })
+      renderPage('/environments/h1/vulnerabilities?container=c2')
+      await screen.findByRole('link', { name: 'CVE-2024-0002' })
+      expect(scroll).toHaveBeenCalledWith({ block: 'center', behavior: 'auto' })
+      delete (window as { matchMedia?: unknown }).matchMedia
+    })
+
+    it('marks nothing without a deep link', async () => {
+      mockApi({ report: two })
+      renderPage()
+      await screen.findByText('api')
+      expect(document.querySelector('.vuln__item--target')).toBeNull()
+    })
   })
 })

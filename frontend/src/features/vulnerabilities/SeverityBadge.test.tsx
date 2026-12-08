@@ -9,10 +9,10 @@ afterEach(cleanup)
 const none = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }
 const entry = (patch: Partial<SummaryEntry>): SummaryEntry => ({ status: 'OK', errorCode: null, counts: none, ...patch })
 
-function renderBadge(e: SummaryEntry | undefined) {
+function renderBadge(e: SummaryEntry | undefined, target?: { kind: 'container' | 'image' | 'deployment'; id: string }) {
   return render(
     <MemoryRouter>
-      <SeverityBadge hostId="h1" entry={e} subject="web" />
+      <SeverityBadge hostId="h1" entry={e} subject="web" target={target} />
     </MemoryRouter>,
   )
 }
@@ -23,6 +23,11 @@ describe('SeverityBadge', () => {
     const link = screen.getByRole('link', { name: 'Critical 2, 2 vulnerabilities in web, open the vulnerability report' })
     expect(link).toHaveAttribute('href', '/environments/h1/vulnerabilities')
     expect(link).toHaveTextContent('Critical 2')
+  })
+
+  it('deep-links to the container, image or deployment it stands for', () => {
+    renderBadge(entry({ counts: { ...none, high: 1 } }), { kind: 'image', id: 'sha256:abc' })
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/environments/h1/vulnerabilities?image=sha256%3Aabc')
   })
 
   it('uses the singular for one vulnerability', () => {

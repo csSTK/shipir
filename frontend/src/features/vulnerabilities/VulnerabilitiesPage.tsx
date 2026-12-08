@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../shared/api/client.ts'
 import { formatDateTime } from '../../shared/i18n/format.ts'
 import { Badge, Button, EmptyState, PageHeader, Skeleton, type BadgeTone } from '../../shared/ui/index.ts'
 import { useCurrentUser } from '../auth/index.ts'
-import { useHosts } from '../hosts/index.ts'
+import { VulnerabilityScanDialog, useHosts } from '../hosts/index.ts'
 import { describeResourceError } from '../hosts/format.ts'
 import {
   SCAN_WAIT_CAP_MS,
@@ -51,7 +51,8 @@ function Advice({ finding, hostId, container }: { finding: Finding; hostId: stri
         : `/environments/${hostId}/images`
       return (
         <span>
-          {t('VulnerabilitiesPage.newerImage')} <Link to={to}>{t('VulnerabilitiesPage.pullAndRedeploy')}</Link>
+          {t('VulnerabilitiesPage.newerImage')}{' '}
+          <Link to={to}>{container.deploymentId ? t('VulnerabilitiesPage.goToDeployment') : t('VulnerabilitiesPage.goToImages')}</Link>
         </span>
       )
     }
@@ -135,13 +136,51 @@ function StatusBadges({ c }: { c: ContainerVulnerabilities }) {
   return counts.length > 0 ? <>{counts}</> : <Badge tone="ok">{t('VulnerabilitiesPage.noneFound')}</Badge>
 }
 
-function ContainerRow({ c, hostId }: { c: ContainerVulnerabilities; hostId: string }) {
+/** A deep link (`?container=`, `?image=`, `?deployment=`) selects the rows it names. */
+function matchesTarget(c: ContainerVulnerabilities, params: URLSearchParams): boolean {
+  const container = params.get('container')
+  const image = params.get('image')
+  const deployment = params.get('deployment')
+  if (container) return c.containerId === container
+  if (image) return c.imageId === image
+  if (deployment) return c.deploymentId === deployment
+  return false
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function ContainerRow({
+  c,
+  hostId,
+  isAdmin,
+  highlighted,
+  reveal,
+}: {
+  c: ContainerVulnerabilities
+  hostId: string
+  isAdmin: boolean
+  /** Opened by a deep link: expanded and marked. */
+  highlighted: boolean
+  /** The first such row: scrolled to and focused. */
+  reveal: boolean
+}) {
   const { t } = useTranslation('vulnerabilities')
-  const [open, setOpen] = useState(false)
   const expandable = c.findings.length > 0
+  const [open, setOpen] = useState(highlighted && expandable)
   const panelId = `vuln-${c.containerId}`
+  const item = useRef<HTMLLIElement>(null)
+
+  useEffect(() => {
+    if (!reveal || !item.current) return
+    const focusable = item.current.querySelector<HTMLElement>('button') ?? item.current
+    focusable.focus({ preventScroll: true })
+    item.current.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  }, [reveal])
+
   return (
-    <li className="vuln__item">
+    <li ref={item} tabIndex={-1} className={highlighted ? 'vuln__item vuln__item--target' : 'vuln__item'}>
       <div className="vuln__row">
         {expandable ? (
           <button
@@ -173,7 +212,18 @@ function ContainerRow({ c, hostId }: { c: ContainerVulnerabilities; hostId: stri
         <p className="vuln__note vuln__note--bad">
           {c.stale ? t('VulnerabilitiesPage.failedStale') : t('VulnerabilitiesPage.failedNoData')}{' '}
           {describeScanError(c.errorCode, t)}
-          {c.errorCode && <span className="vuln__code"> ({c.errorCode})</span>}
+          {isAdmin && c.errorCode === 'CACHE_VOLUME_NOT_OWNED' && (
+            <>
+              {' '}
+              <Link to={`/environments/${hostId}/volumes`}>{t('VulnerabilitiesPage.openVolumes')}</Link>
+            </>
+          )}
+          {c.errorCode && (
+            <details className="vuln__details">
+              <summary>{t('VulnerabilitiesPage.technicalDetails')}</summary>
+              <span className="vuln__code">{c.errorCode}</span>
+            </details>
+          )}
         </p>
       )}
       {expandable && (
@@ -207,6 +257,9 @@ export function VulnerabilitiesPage() {
   const { t } = useTranslation('vulnerabilities')
   const { id = '' } = useParams()
   const { data: user } = useCurrentUser()
+  const [params] = useSearchParams()
+  const [enabling, setEnabling] = useState(false)
+  const isAdmin = user?.role === 'ADMIN'
   const hosts = useHosts()
   // Scanning needs OPERATE on the host itself (as host-level writes elsewhere): fail closed until the host list says so.
   const canScan =
@@ -231,6 +284,8 @@ export function VulnerabilitiesPage() {
   }
 
   const data = report.data
+  const firstTarget = data?.containers.find((c) => matchesTarget(c, params))?.containerId
+  const nothingScanned = data?.scanEnabled && data.containers.length > 0 && data.containers.every((c) => c.status === 'NOT_SCANNED')
   return (
     <section className="ui-page vuln">
       <PageHeader
@@ -278,19 +333,37 @@ export function VulnerabilitiesPage() {
         <EmptyState
           icon={ShieldCheck}
           title={t('VulnerabilitiesPage.disabledTitle')}
-          description={t('VulnerabilitiesPage.disabledDescription')}
+          description={isAdmin ? t('VulnerabilitiesPage.disabledDescriptionAdmin') : t('VulnerabilitiesPage.disabledDescription')}
+          action={
+            isAdmin ? (
+              <Button variant="primary" onClick={() => setEnabling(true)}>
+                {t('VulnerabilitiesPage.enableScanning')}
+              </Button>
+            ) : undefined
+          }
         />
       )}
       {data?.scanEnabled && data.containers.length === 0 && (
         <EmptyState icon={ShieldCheck} title={t('VulnerabilitiesPage.noContainers')} />
       )}
+      {nothingScanned && !waiting && (
+        <p className="vuln__pending">{canScan ? t('VulnerabilitiesPage.noScanYetCanScan') : t('VulnerabilitiesPage.noScanYet')}</p>
+      )}
       {data?.scanEnabled && data.containers.length > 0 && (
         <ul className="vuln__list" aria-label={t('VulnerabilitiesPage.containers')}>
           {data.containers.map((c) => (
-            <ContainerRow key={c.containerId} c={c} hostId={id} />
+            <ContainerRow
+              key={c.containerId}
+              c={c}
+              hostId={id}
+              isAdmin={isAdmin}
+              highlighted={matchesTarget(c, params)}
+              reveal={c.containerId === firstTarget}
+            />
           ))}
         </ul>
       )}
+      <VulnerabilityScanDialog env={{ id, name: hosts.data?.find((h) => h.id === id)?.name ?? '' }} enabled={false} open={enabling} onClose={() => setEnabling(false)} />
     </section>
   )
 }

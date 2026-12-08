@@ -102,6 +102,15 @@ function Row({ item, onRead }: { item: AppNotification; onRead: (id: string) => 
       <div className="notif__body">
         <p className="notif__message">{t(`NotificationsPage.message.${item.type}`, { host: item.hostName, target: target?.label ?? item.hostName })}</p>
         {item.type === 'IMAGE_UPDATE_FAILED' && item.errorCode && <ImageFailureDetail code={item.errorCode} />}
+        {item.type === 'VULNERABILITIES_FOUND' && item.hostId && (
+          <p className="notif__detail">
+            <Link
+              to={`/environments/${item.hostId}/vulnerabilities${item.deploymentId ? `?deployment=${encodeURIComponent(item.deploymentId)}` : ''}`}
+            >
+              {t('NotificationsPage.viewVulnerabilities')}
+            </Link>
+          </p>
+        )}
         <p className="notif__meta">
           {item.hostId ? (
             <Link to={`/environments/${item.hostId}`}>{item.hostName}</Link>

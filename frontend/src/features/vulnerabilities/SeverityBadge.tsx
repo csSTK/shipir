@@ -16,10 +16,21 @@ const ORDER: { severity: Severity; key: keyof SeverityCounts; tone: 'bad' | 'war
  * The worst severity of a container, image or deployment with its count, linking to the Vulnerabilities page.
  * A failed scan shows a neutral "scan failed" badge; nothing for what is unscanned or has no findings.
  */
-export function SeverityBadge({ hostId, entry, subject }: { hostId: string; entry: SummaryEntry | undefined; subject: string }) {
+export function SeverityBadge({
+  hostId,
+  entry,
+  subject,
+  target,
+}: {
+  hostId: string
+  entry: SummaryEntry | undefined
+  subject: string
+  /** What the page should open and highlight: `?container=`, `?image=` or `?deployment=` with this id. */
+  target?: { kind: 'container' | 'image' | 'deployment'; id: string }
+}) {
   const { t } = useTranslation('vulnerabilities')
   if (!entry || entry.status === 'NOT_SCANNED') return null
-  const to = `/environments/${hostId}/vulnerabilities`
+  const to = `/environments/${hostId}/vulnerabilities${target ? `?${target.kind}=${encodeURIComponent(target.id)}` : ''}`
 
   if (entry.status === 'FAILED') {
     return (

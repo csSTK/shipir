@@ -97,7 +97,7 @@ function vulnerabilityColumn(hostId: string, byImage: Map<string, SummaryEntry>)
     id: 'vulnerabilities',
     header: i18n.t('images:ImagesPage.vulnerabilities'),
     isEmpty: (i) => !byImage.has(i.id),
-    render: (i) => <SeverityBadge hostId={hostId} entry={byImage.get(i.id)} subject={i.repoTags[0] ?? shortId(i.id)} />,
+    render: (i) => <SeverityBadge hostId={hostId} entry={byImage.get(i.id)} subject={i.repoTags[0] ?? shortId(i.id)} target={{ kind: 'image', id: i.id }} />,
   }
 }
 

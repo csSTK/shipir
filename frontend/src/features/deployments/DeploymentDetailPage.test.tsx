@@ -625,6 +625,6 @@ describe('DeploymentDetailPage', () => {
       return base(path, init)
     })
     renderPage()
-    expect(await screen.findByRole('link', { name: 'Critical 2, 2 vulnerabilities in shop, open the vulnerability report' })).toHaveAttribute('href', '/environments/h1/vulnerabilities')
+    expect(await screen.findByRole('link', { name: 'Critical 2, 2 vulnerabilities in shop, open the vulnerability report' })).toHaveAttribute('href', '/environments/h1/vulnerabilities?deployment=s1')
   })
 })
