@@ -49,6 +49,16 @@ shipir:
     # uploaded or cloned build context (tar or tar.gz), enforced while streaming; spring.servlet.multipart.* must allow it too
     max-build-context: 200MB
     build-timeout: 30m
+  vulnerability:
+    # trivy runs as a one-shot container with the host's Docker socket (read-only), so it must be pinned by digest;
+    # a tag is refused at startup. This is aquasec/trivy 0.58.1 (multi-arch index digest).
+    scanner-image: aquasec/trivy@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+    timeout: 10m
+    memory: 1GB
+    pids-limit: 512
+    max-output: 32MB
+    max-findings: 5000
+    max-field-length: 500
   uptime:
     # HTTP uptime checks of managed deployments. Targets go through the egress policy (shipir.egress.*): private
     # ranges are refused unless shipir.egress.allow-private-ranges is on; link-local and metadata always.
