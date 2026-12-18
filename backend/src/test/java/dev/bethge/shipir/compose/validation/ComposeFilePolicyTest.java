@@ -276,4 +276,38 @@ class ComposeFilePolicyTest {
         Files.writeString(compose, "include:\n  - inc.d\nservices: {}\n");
         assertThat(ComposeFilePolicy.violations(compose, dir, false)).anyMatch(v -> v.contains("cannot be analysed"));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "x-p: &p {type: /bin/echo}\nservices:\n  a:\n    provider: *p\n",
+            "x-svc: &svc\n  provider: {type: /bin/echo}\nservices:\n  a:\n    <<: *svc\n",
+            "x-p: &p {type: /bin/echo}\nx-svc: &svc\n  provider: *p\nservices:\n  a:\n    <<: *svc\n",
+            "x-a: &a {image: x}\nx-b: &b\n  provider: {type: /bin/echo}\nservices:\n  a:\n    <<: [*a, *b]\n",
+            "x-p: &p {type: /bin/echo}\nx-q: &q\n  <<: *p\nservices:\n  a:\n    provider: *q\n",
+            "x-p: &p {type: /bin/echo}\nx-q: &q [*p]\nx-r: &r\n  provider: *q\nservices:\n  a:\n    <<: *r\n"})
+    void rejectsProviderServiceHiddenBehindAliasesAndMergeKeys(String yaml) throws IOException {
+        assertThat(check(yaml)).isNotEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "x-img: &img alpine\nx-svc: &svc {restart: always}\nservices:\n  a:\n    image: *img\n    <<: *svc\n",
+            "x-provider: {a: b}\nservices:\n  a:\n    image: x\n    labels:\n      org.example: provider\n",
+            "services:\n  a:\n    image: x\n    labels: [provider=x]\n"})
+    void allowsAnchorsMergeKeysAndProviderLookalikesWithoutAProviderService(String yaml) throws IOException {
+        assertThat(check(yaml)).isEmpty();
+    }
+
+    @Test
+    void endsQuicklyOnAnAliasBombAndStillFlagsAProviderInIt() throws IOException {
+        StringBuilder yaml = new StringBuilder("x-a0: &a0 [x, x, x, x, x, x, x, x, x]\n");
+        for (int i = 1; i < 10; i++) {
+            String prev = "*a" + (i - 1);
+            yaml.append("x-a").append(i).append(": &a").append(i).append(" [")
+                    .append((prev + ", ").repeat(8)).append(prev).append("]\n");
+        }
+        yaml.append("services:\n  a:\n    image: x\n    provider: *a9\n");
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> assertThat(check(yaml.toString())).isNotEmpty());
+    }
 }

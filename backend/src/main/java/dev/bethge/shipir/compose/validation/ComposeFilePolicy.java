@@ -40,7 +40,7 @@ import java.util.Set;
  * entry (conservative: an {@code env_file} key anywhere counts). Jackson does not expand aliases used as values (it
  * yields the anchor name), so {@link #aliasViolations} rejects, at YAML event level, every alias used as a value inside
  * or under {@code env_file}/{@code include}/{@code extends}/{@code secrets}/{@code configs}/{@code file}/{@code path}/
- * {@code project_directory}, and any merge key in such a context or at the document root. Aliases elsewhere
+ * {@code project_directory}/{@code provider} (a provider service runs an executable on the Shipir host), and any merge key in such a context or at the document root. Aliases elsewhere
  * ({@code image: *img}, {@code <<: *defaults} in a service) stay allowed.
  *
  * <p>Graph hash interaction (shipr-kqbc.53, shipr-kqbc.56): {@code unhashedReferences} returns every violation, so a
@@ -163,7 +163,7 @@ final class ComposeFilePolicy {
     }
 
     private static final Set<String> PATH_KEYS = Set.of("env_file", "label_file", "include", "extends", "secrets",
-            "configs", "file", "path", "project_directory");
+            "configs", "file", "path", "project_directory", "provider");
 
     private static final String MERGE_TAG = "tag:yaml.org,2002:merge";
 

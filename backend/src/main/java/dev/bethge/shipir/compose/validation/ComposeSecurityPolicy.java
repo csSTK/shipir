@@ -259,6 +259,9 @@ public class ComposeSecurityPolicy {
                     violations.add(service + ": " + key);
                 }
             }
+            if (nonEmpty(s.path("provider"))) { // resolved config: aliases and merge keys are expanded, runs an executable on the Shipir host
+                violations.add(service + ": provider");
+            }
             if (s.path("use_api_socket").asBoolean(false)) {
                 violations.add(service + ": use_api_socket");
             }
