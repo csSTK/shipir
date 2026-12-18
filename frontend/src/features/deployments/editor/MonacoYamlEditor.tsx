@@ -1,7 +1,7 @@
 import Editor from '@monaco-editor/react'
 import { configureMonacoYaml } from 'monaco-yaml'
 import type { editor as MonacoEditor } from 'monaco-editor'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
 import composeSchema from './compose-spec.json'
 import { useTranslation } from 'react-i18next'
 import { editorFontSize } from './editorFontSize.ts'
@@ -37,12 +37,15 @@ export interface MonacoYamlEditorProps {
   height: string
   /** Monaco language id; default `yaml` (with the Compose schema). */
   language?: string
-  /** Model path; default `compose.yaml`. */
+  /** File name of the model (made unique per editor instance); default `compose.yaml`. */
   path?: string
 }
 
 export default function MonacoYamlEditor({ value, onChange, readOnly, label, height, language = 'yaml', path = 'compose.yaml' }: MonacoYamlEditorProps) {
   const { t } = useTranslation('deployments')
+  // One Monaco model per editor instance: models are looked up by path, so a shared path would make two mounted
+  // editors share (and, on unmount, dispose) one model. The file name stays last so the schema globs still match.
+  const modelPath = `inmemory://shipir/${useId().replace(/[^a-zA-Z0-9]/g, '')}/${path}`
   const dark = useSyncExternalStore(subscribeDark, () => darkQuery?.matches ?? false)
   const reducedMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   // @monaco-editor/react rewrites the whole model whenever its controlled `value` differs from the model. That
@@ -52,6 +55,8 @@ export default function MonacoYamlEditor({ value, onChange, readOnly, label, hei
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
   const pending = useRef<string[]>([]) // values we emitted and the parent has not echoed back yet
   const applying = useRef(false)
+  const latestValue = useRef(value)
+  latestValue.current = value
   useEffect(() => {
     const i = pending.current.indexOf(value)
     if (i >= 0) {
@@ -66,7 +71,9 @@ export default function MonacoYamlEditor({ value, onChange, readOnly, label, hei
       if (readOnly) editor.setValue(value)
       else {
         // An edit (not setValue) so Ctrl+Z can undo a reset.
-        editor.executeEdits('', [{ range: editor.getModel()!.getFullModelRange(), text: value, forceMoveMarkers: true }])
+        const model = editor.getModel()
+        if (!model) return
+        editor.executeEdits('', [{ range: model.getFullModelRange(), text: value, forceMoveMarkers: true }])
         editor.pushUndoStop()
       }
     } finally {
@@ -77,11 +84,20 @@ export default function MonacoYamlEditor({ value, onChange, readOnly, label, hei
     <Editor
       height={height}
       language={language}
-      path={path}
+      path={modelPath}
       theme={dark ? 'vs-dark' : 'light'}
       defaultValue={value}
       onMount={(editor) => {
         editorRef.current = editor
+        // The sync effect may have run before the editor existed: catch up with the parent's current value.
+        if (editor.getValue() !== latestValue.current) {
+          applying.current = true
+          try {
+            editor.setValue(latestValue.current)
+          } finally {
+            applying.current = false
+          }
+        }
       }}
       beforeMount={configureOnce}
       onChange={(v) => {

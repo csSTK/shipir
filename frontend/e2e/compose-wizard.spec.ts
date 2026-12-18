@@ -160,3 +160,37 @@ test('at 375px each stacked row input shows a visible label and keeps its access
   const cell = page.getByLabel('Service 1 port 1 host').locator('xpath=ancestor::*[contains(@class,"wz-cell")]')
   expect(await cell.evaluate((el) => getComputedStyle(el, '::before').content)).toContain('/')
 })
+
+test('previewing twice and continuing shows the generated YAML in the editor and creates it', async ({ page, api }) => {
+  mockCommon(api)
+  api.mock('POST', '/api/compose/generate', { body: { yaml } })
+  api.mock('POST', BASE, { status: 201, body: created })
+  api.mock('GET', `${BASE}/s1`, { body: created })
+  mockDeploymentCards(api, `${BASE}/s1`)
+
+  await page.goto('/environments/a/deployments')
+  await page.getByRole('button', { name: 'Add deployment' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('shop')
+  await page.getByRole('radio', { name: 'Form wizard' }).check()
+  await page.getByLabel('Service 1 name').fill('web')
+  await page.getByLabel('Service 1 image').fill('nginx:1.27')
+
+  // The preview editor must show the generated text, not the (empty) main editor it used to share a model with.
+  const preview = page.getByRole('region', { name: 'Generated Compose file' })
+  await page.getByRole('button', { name: 'Preview YAML' }).click()
+  await expect(preview.locator('.view-lines')).toContainText('nginx:1.27')
+
+  // Changing the form closes the preview; opening it again must not break the main editor.
+  await page.getByLabel('Service 1 image').fill('nginx:1.27 ')
+  await page.getByLabel('Service 1 image').fill('nginx:1.27')
+  await expect(preview).toBeHidden()
+  await page.getByRole('button', { name: 'Preview YAML' }).click()
+  await expect(preview.locator('.view-lines')).toContainText('nginx:1.27')
+  await page.getByRole('button', { name: 'Continue in editor' }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('.view-lines:visible')).toContainText('nginx:1.27')
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(BASE))
+  await page.getByRole('button', { name: 'Create deployment' }).click()
+  expect((await request).postDataJSON()).toMatchObject({ name: 'shop', yaml })
+})
