@@ -6,7 +6,8 @@
 - frontend/{vite.config.ts,tsconfig.json,tsconfig.app.json,tsconfig.node.json,tsconfig.e2e.json,.oxlintrc.json}: Vite dev proxy, Monaco worker alias and Vitest config, TypeScript projects, oxlint rules
 - frontend/{index.html,public/favicon.svg,.gitignore,.dockerignore}: HTML entry, favicon, ignore files
 - frontend/Dockerfile: multi-stage image: pnpm build, then nginx-unprivileged on :8080
-- frontend/nginx/{default.conf.template,security-headers.inc.template,check-headers.sh}: nginx config: SPA fallback, `/api` and `/ws` proxy, security headers (`/api` and `/ws` forward the client Host with port) and their check
+- frontend/nginx/{default.conf.template,security-headers.inc.template}: nginx config: SPA fallback, `/api` (limit SHIPIR_MAX_UPLOAD_SIZE) and `/ws` proxy with client Host, security headers
+- frontend/nginx/{check-headers.sh,check-upload-limit.sh,upload-stub.conf}: checks: headers, forwarded Host, 5 MB upload (Docker); upload limit parity with backend (no Docker); stub
 - frontend/{playwright.config.ts,playwright.visual.config.ts,playwright.csp.config.ts}: Playwright configs: e2e, pixel regression, CSP run; each takes its own free port
 - frontend/e2e-config/{port.ts,port.test.ts,system-probe.ts,warm-up.ts}: free-port resolution per Playwright run and warm-up of the dev server
 - frontend/e2e-csp/csp.spec.ts: browser check that the production CSP blocks inline script and allows the app

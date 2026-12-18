@@ -16,6 +16,8 @@ FROM nginxinc/nginx-unprivileged:1.30.6-alpine
 ENV BACKEND_URL=http://backend:8080
 # Docker's embedded DNS; override outside Docker
 ENV NGINX_RESOLVER=127.0.0.11
+# Largest request body /api accepts; keep at least spring.servlet.multipart.max-request-size (checked by check-upload-limit.sh)
+ENV SHIPIR_MAX_UPLOAD_SIZE=201m
 # "true" when users reach Shipir over HTTPS (reverse proxy): sends Strict-Transport-Security
 ENV SHIPIR_HTTPS=false
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template

@@ -84,9 +84,11 @@ jobs:
               - 'frontend/**'
               - '.github/workflows/tests.yml'
               - '.github/workflows/ci.yml'
-            # CSP and nginx header checks (tests.yml csp job) on dev and PR runs
+            # CSP and nginx header/upload-limit checks (tests.yml csp job) on dev and PR runs
             csp:
               - 'frontend/nginx/**'
+              - 'frontend/Dockerfile'
+              - 'backend/src/main/resources/application.yml'
               - 'frontend/index.html'
               - 'frontend/vite.config.ts'
               - 'frontend/playwright.csp.config.ts'
