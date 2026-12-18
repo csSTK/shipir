@@ -18,6 +18,8 @@ export interface LogLine {
 
 export interface Frame {
   seq: number
+  /** Identity of the server-side stream; `seq` restarts at 1 when it changes. Absent on servers that predate it. */
+  epoch?: string
   type: 'LINE' | 'STATUS'
   stream?: 'STDOUT' | 'STDERR'
   line?: string
@@ -122,7 +124,7 @@ const FLUSH_FALLBACK_MS = 250
 
 /**
  * Live log over one STOMP topic. Options are fixed per subscription, so changing them resubscribes and starts with an
- * empty view. Frames are de-duplicated by `seq` (the server replays). `combined` selects the multi-container
+ * empty view. Frames are de-duplicated by `seq` within one server stream (`epoch`); a new epoch, e.g. after a reconnect, starts the view over. `combined` selects the multi-container
  * semantics (per-service status, project-level notices) instead of "a STATUS ends the stream".
  */
 export function useLogStream(topic: string, tail: TailOption, timestamps: boolean, combined: boolean) {
@@ -132,6 +134,7 @@ export function useLogStream(topic: string, tail: TailOption, timestamps: boolea
 
   useEffect(() => {
     let lastSeq = -1
+    let epoch: string | undefined
     let done = false
     let pending: Frame[] = []
     let scheduled = false
@@ -166,7 +169,19 @@ export function useLogStream(topic: string, tail: TailOption, timestamps: boolea
         },
         onMessage: (body) => {
           const frame = parseFrame(body)
-          if (!frame || done || frame.seq <= lastSeq) return
+          if (!frame || done) return
+          if (frame.epoch !== epoch) {
+            // A new server stream (the old one was released, e.g. after a reconnect) replays its tail from seq 1:
+            // show it instead of the old view, and de-duplicate against its own seq.
+            if (epoch !== undefined) {
+              cancelScheduled()
+              pending = []
+              update(() => fresh(key))
+              lastSeq = -1
+            }
+            epoch = frame.epoch
+          }
+          if (frame.seq <= lastSeq) return
           lastSeq = frame.seq
           pending.push(frame)
           if (!combined && frame.type === 'STATUS' && (frame.status === 'ENDED' || frame.status === 'ERROR')) {
