@@ -233,6 +233,8 @@ docker compose -f docker-compose.demo.yml down -v      # stops the stack and del
 
 `DOCKER_GID` is required as in the hosting stack (see the Docker socket note above); set it in `.env` or inline. The demo uses the same socket mount, so it has the same root-equivalent access to the host.
 
+**Keep the demo on your own machine.** The frontend port is published on `127.0.0.1` only, so it is reachable from this machine and not from your LAN or Wi-Fi. Do not change that to reach it from other devices: anyone who can reach the port can sign in as `demo-admin` with the public password, and from there gain root on the host through the socket. Docker-published ports bypass host firewalls such as ufw, so the loopback bind is the protection. Exposing the demo on the network is a deliberate choice, not a setting to copy: set `SHIPIR_BIND` (for example `SHIPIR_BIND=0.0.0.0` in `.env`) only if you accept that risk. `SHIPIR_PORT` still picks the port. `scripts/demo-compose.test.sh` checks the default bind.
+
 ### Locked out of 2FA
 
 Lost authenticator device: log in with a recovery code, or ask another ADMIN to reset your 2FA (Settings > Users).

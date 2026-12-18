@@ -97,6 +97,7 @@ jobs:
               - '.github/workflows/ci.yml'
             scripts:
               - 'scripts/**'
+              - 'docker-compose.demo.yml'
               - '.github/workflows/ci.yml'
             # the code map check verifies that every mapped path exists, so any source, tooling or root file counts
             codemap:
@@ -114,6 +115,12 @@ jobs:
       - name: Backup and restore script test
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: scripts/backup-restore.test.sh
+
+      # Demo compose file: every published port binds to 127.0.0.1 unless SHIPIR_BIND is set. Uses docker compose
+      # config when the runner has it (no container starts), else parses the file.
+      - name: Demo compose loopback test
+        if: ${{ steps.filter.outputs.scripts == 'true' }}
+        run: scripts/demo-compose.test.sh
 
       - name: Affected backend tests selection test
         if: ${{ steps.filter.outputs.scripts == 'true' }}
