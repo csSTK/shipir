@@ -107,6 +107,34 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
     }
 
+    private static final String ALIAS_PROVIDER = "x-p: &p\n  type: /bin/echo\nservices:\n  a:\n    provider: *p\n";
+
+    @Test
+    void operatorCannotHideAProviderServiceBehindAYamlAlias() throws Exception {
+        mvc.perform(login("operator").write(post(url()).contentType(APPLICATION_JSON).content(body("prov", ALIAS_PROVIDER))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
+    }
+
+    @Test
+    void operatorCannotSaveAnAliasHiddenProviderAndAdminMay() throws Exception {
+        Login op = login("operator");
+        UUID id = create(op, "plain", "services:\n  x:\n    image: alpine\n");
+        mvc.perform(op.write(put(url() + "/" + id).contentType(APPLICATION_JSON).content(body(null, ALIAS_PROVIDER))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
+        create(login("admin"), "admin-prov", ALIAS_PROVIDER);
+    }
+
+    @Test
+    void operatorCannotDeployAnAdminStoredAliasHiddenProvider() throws Exception {
+        UUID id = create(login("admin"), "admin-prov-deploy", ALIAS_PROVIDER);
+        mvc.perform(login("operator").write(post(url() + "/" + id + "/deploy")))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
+    }
+
     @Test
     void operatorMayUseEnvFileInsideTheDeploymentDirectory() throws Exception {
         create(login("operator"), "local-env", "services:\n  x:\n    image: alpine\n    env_file: [app.env]\n");
