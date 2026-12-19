@@ -468,4 +468,121 @@ class ComposeExecutionServiceTest {
             return s.toList();
         }
     }
+
+    @Test
+    void fileDeploymentPassesItsDotEnvAsEnvFileSoComposeEnvFilesCannotRedirectIt() throws IOException {
+        files.write(hostId, "web", "services: {}\n", "A=1\n");
+        Path envFile = files.deploymentDir(hostId, "web").resolve(".env");
+        List<String> lines = new ArrayList<>();
+
+        run(ComposeCommand.UP, local(), lines);
+
+        assertThat(line(lines, "ARGS:")).contains("--env-file " + envFile + " ");
+    }
+
+    @Test
+    void fileDeploymentWithoutDotEnvPassesNoEnvFile() {
+        List<String> lines = new ArrayList<>();
+
+        run(ComposeCommand.UP, local(), lines);
+
+        assertThat(line(lines, "ARGS:")).doesNotContain("--env-file");
+    }
+
+    @Test
+    void dotEnvWithComposeKeyIsRefusedBeforeComposeStarts() throws IOException {
+        files.write(hostId, "web", "services: {}\n", "A=1\ncompose_env_files=/data/other/.env\n");
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> run(ComposeCommand.UP, local(), lines))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class, e -> {
+                    assertThat(e.code()).isEqualTo("INVALID_ENV");
+                    assertThat(e.getMessage()).contains("compose_env_files").doesNotContain("/data/other");
+                });
+        assertThat(lines).isEmpty();
+    }
+
+    @Test
+    void gitCheckoutDotEnvWithComposeKeyIsRefusedWhenNoShipirEnvExists() throws IOException {
+        Files.createDirectories(files.repoDir(hostId, "web"));
+        Path file = files.repoComposeFile(hostId, "web", "compose.yaml");
+        Files.writeString(file, "services: {}\n");
+        Files.writeString(file.resolveSibling(".env"), "COMPOSE_ENV_FILES=/data/other/.env\n");
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> service(Duration.ofSeconds(20)).execute(hostId, "web", ComposeCommand.UP, local(), lines::add, file))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class,
+                        e -> assertThat(e.code()).isEqualTo("INVALID_ENV"));
+        assertThat(lines).isEmpty();
+    }
+
+    @Test
+    void symlinkedShipirDotEnvIsRefusedWithoutNamingPathOrValue() throws IOException {
+        Path target = Files.writeString(tmp.resolve("evil.env"), "COMPOSE_ENV_FILES=/data/other/.env\n");
+        Path dir = files.deploymentDir(hostId, "web");
+        Files.createSymbolicLink(dir.resolve(".env"), target);
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> run(ComposeCommand.UP, local(), lines))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class, e -> {
+                    assertThat(e.code()).isEqualTo("INVALID_ENV");
+                    assertThat(e.getMessage()).doesNotContain("evil.env").doesNotContain("/data/other");
+                });
+        assertThat(lines).isEmpty();
+    }
+
+    @Test
+    void checkoutDotEnvSymlinkedToAnotherDeploymentsEnvIsRefused() throws IOException {
+        files.write(hostId, "victim", "services: {}\n", "CF_API_TOKEN=secret\n");
+        Files.createDirectories(files.repoDir(hostId, "web"));
+        Path file = files.repoComposeFile(hostId, "web", "compose.yaml");
+        Files.writeString(file, "services: {}\n");
+        Files.createSymbolicLink(file.resolveSibling(".env"), files.deploymentDir(hostId, "victim").resolve(".env"));
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> service(Duration.ofSeconds(20)).execute(hostId, "web", ComposeCommand.UP, local(), lines::add, file))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class, e -> {
+                    assertThat(e.code()).isEqualTo("INVALID_ENV");
+                    assertThat(e.getMessage()).doesNotContain("victim").doesNotContain("secret");
+                });
+        assertThat(lines).isEmpty();
+    }
+
+    @Test
+    void checkoutDotEnvSymlinkedToFileWithComposeKeyIsRefused() throws IOException {
+        Path target = Files.writeString(tmp.resolve("evil.env"), "COMPOSE_ENV_FILES=/x\n");
+        Files.createDirectories(files.repoDir(hostId, "web"));
+        Path file = files.repoComposeFile(hostId, "web", "compose.yaml");
+        Files.writeString(file, "services: {}\n");
+        Files.createSymbolicLink(file.resolveSibling(".env"), target);
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> service(Duration.ofSeconds(20)).execute(hostId, "web", ComposeCommand.UP, local(), lines::add, file))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class,
+                        e -> assertThat(e.code()).isEqualTo("INVALID_ENV"));
+        assertThat(lines).isEmpty();
+    }
+
+    @Test
+    void loneCarriageReturnDoesNotHideAReservedKey() throws IOException {
+        files.write(hostId, "web", "services: {}\n", "A=1\rCOMPOSE_ENV_FILES=/x\n");
+        List<String> lines = new ArrayList<>();
+
+        assertThatThrownBy(() -> run(ComposeCommand.UP, local(), lines))
+                .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class,
+                        e -> assertThat(e.code()).isEqualTo("INVALID_ENV"));
+    }
+
+    @Test
+    void colonSeparatedAndBomPrefixedReservedKeysInDotEnvAreRefused() throws IOException {
+        for (String env : List.of("COMPOSE_FILE: /x\n", "\uFEFF\"DOCKER_HOST\"=tcp://h\n")) {
+            files.write(hostId, "web", "services: {}\n", env);
+            List<String> lines = new ArrayList<>();
+
+            assertThatThrownBy(() -> run(ComposeCommand.UP, local(), lines))
+                    .isInstanceOfSatisfying(dev.bethge.shipir.compose.DeploymentException.class,
+                            e -> assertThat(e.code()).isEqualTo("INVALID_ENV"));
+            assertThat(lines).isEmpty();
+        }
+    }
 }

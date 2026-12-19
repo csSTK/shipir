@@ -167,7 +167,7 @@ public class DeploymentRunService {
                 throw new DeploymentException(HttpStatus.BAD_REQUEST, "NOT_A_GIT_DEPLOYMENT", "This deployment is not sourced from Git");
             }
             DeploymentVersion current = deploymentService.currentVersion(deployment);
-            String envText = decryptEnv(current);
+            String envText = decryptRunEnv(current);
             String name = deployment.getName();
             files.discardStaging(hostId, name);
             try {
@@ -285,7 +285,7 @@ public class DeploymentRunService {
                     .filter(DeploymentVersion::isDeploySucceeded).findFirst().orElseThrow(
                             () -> new DeploymentException(HttpStatus.BAD_REQUEST, "NOT_DEPLOYED",
                                     "The deployment has not been deployed yet"));
-            String envText = decryptEnv(version);
+            String envText = decryptRunEnv(version);
             alignCheckout(deployment, version);
             DiskState before = DiskState.of(files, deployment);
             List<String> services = null;
@@ -676,7 +676,7 @@ public class DeploymentRunService {
         DiskState diskBefore = DiskState.of(files, deployment);
         try {
             DeploymentVersion source = rollbackTo == null ? deploymentService.currentVersion(deployment) : versionOf(deployment, rollbackTo);
-            String envText = decryptEnv(source);
+            String envText = decryptRunEnv(source);
             restoreSource = source;
             restoreEnv = envText;
             GitCheckout checkout = !pullGit ? null
@@ -1062,6 +1062,13 @@ public class DeploymentRunService {
     private DeploymentVersion versionOf(Deployment deployment, UUID versionId) {
         return versions.findById(versionId).filter(v -> v.getDeploymentId().equals(deployment.getId())).orElseThrow(
                 () -> new DeploymentException(HttpStatus.NOT_FOUND, "VERSION_NOT_FOUND", "Version not found"));
+    }
+
+    /** The .env a run writes to disk: a stored version that still holds COMPOSE_* or DOCKER_* keys fails before compose starts. */
+    private String decryptRunEnv(DeploymentVersion version) {
+        String text = decryptEnv(version);
+        EnvFile.requireNoReservedKeys(text);
+        return text;
     }
 
     private String decryptEnv(DeploymentVersion version) {
