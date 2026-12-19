@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryClient } from '../../app/queryClient.ts'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { LoginPage } from './LoginPage.tsx'
+import { PasswordResetPage } from './PasswordResetPage.tsx'
 
 vi.mock('../../shared/api/client.ts', async (importActual) => ({
   ...(await importActual<typeof import('../../shared/api/client.ts')>()),
@@ -166,5 +167,45 @@ describe('password reset throttling', () => {
     apiFetchMock.mockRejectedValueOnce(new ApiError(429, 'x', 'TOO_MANY_ATTEMPTS', undefined, undefined, 60))
     fireEvent.click(confirm())
     expect(await screen.findByText('Too many attempts, try again in 60 seconds.')).toBeInTheDocument()
+  })
+})
+
+describe('password reset unavailable', () => {
+  const ADMIN_NOTICE = /ask an administrator/i
+
+  it('shows the ask-an-administrator message and no form when the server reports it unavailable', async () => {
+    apiFetchMock.mockImplementation((path: string) =>
+      path === '/auth/password-reset' ? Promise.resolve({ available: false }) : Promise.reject(new ApiError(401, 'no')),
+    )
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PasswordResetPage onBack={() => {}} onDone={() => {}} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(ADMIN_NOTICE)).toHaveTextContent(/under users/i)
+    expect(screen.queryByLabelText('Username')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /request code/i })).not.toBeInTheDocument()
+  })
+
+  it('shows the same message instead of a generic error when requesting a code answers 404', async () => {
+    renderLogin()
+    fireEvent.click(await screen.findByRole('button', { name: /forgot password/i }))
+    type('Username', 'admin')
+    apiFetchMock.mockRejectedValueOnce(new ApiError(404, 'not found'))
+    fireEvent.click(screen.getByRole('button', { name: /request code/i }))
+    expect(await screen.findByText(ADMIN_NOTICE)).toBeInTheDocument()
+    expect(screen.queryByText(/could not request a code/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /reset your password/i })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: /back to sign in/i }))
+    expect(screen.getByRole('heading', { name: /sign in to shipir/i })).toBeInTheDocument()
+  })
+
+  it('shows the same message instead of a generic error when confirming answers 404', async () => {
+    await openStepTwo()
+    fillStepTwo()
+    apiFetchMock.mockRejectedValueOnce(new ApiError(404, 'not found'))
+    fireEvent.click(confirm())
+    expect(await screen.findByText(ADMIN_NOTICE)).toBeInTheDocument()
+    expect(screen.queryByText(/could not reset the password/i)).not.toBeInTheDocument()
   })
 })

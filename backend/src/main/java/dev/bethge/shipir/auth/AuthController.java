@@ -7,6 +7,7 @@ import dev.bethge.shipir.auth.dto.LoginRequest;
 import dev.bethge.shipir.auth.dto.PasswordChangeRequest;
 import dev.bethge.shipir.auth.dto.PasswordPolicyErrorResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetConfirmRequest;
+import dev.bethge.shipir.auth.dto.PasswordResetAvailabilityResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetRequest;
 import dev.bethge.shipir.auth.stepup.StepUpSession;
 import dev.bethge.shipir.auth.token.ApiTokenAuthentication;
@@ -188,6 +189,12 @@ class AuthController {
             sessionAuthenticationStrategy.onAuthentication(authentication, request, response);
         }
         return ResponseEntity.noContent().build();
+    }
+
+    /** Public: lets the login page hide a reset flow that would only answer 404. */
+    @GetMapping("/password-reset")
+    PasswordResetAvailabilityResponse passwordResetAvailability() {
+        return new PasswordResetAvailabilityResponse(passwordResetService.isAvailable());
     }
 
     /** 404 without a delivering sender (nothing stored, throttle untouched). Otherwise always 202, whether or not the user exists, so the response never reveals accounts. */

@@ -245,3 +245,22 @@ export function useOidcConfig() {
     retry: false,
   });
 }
+
+/**
+ * Public. Whether self-service reset works (the server has a mailer). Only an explicit `false` hides it:
+ * if the answer is unknown, the reset page still shows the same message on a 404.
+ */
+export function usePasswordResetAvailable() {
+  return useQuery({
+    queryKey: ["auth", "password-reset-available"],
+    queryFn: async () => {
+      try {
+        const body = await apiFetch<{ available: boolean }>("/auth/password-reset");
+        return body?.available !== false;
+      } catch {
+        return true;
+      }
+    },
+    retry: false,
+  });
+}

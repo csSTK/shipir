@@ -140,7 +140,7 @@ class SecurityConfig {
                         // WebSocket channels carry exec and ADMIN streams whose checks read the stored role: session only (as does /api/ai below)
                         .requestMatchers("/ws", "/ws/**").access((supplier, context) ->
                                 new AuthorizationDecision(sessionAuthenticated(supplier.get())))
-                        .requestMatchers(HttpMethod.GET, "/api/auth/oidc/config", "/api/auth/oidc/authorize",
+                        .requestMatchers(HttpMethod.GET, "/api/auth/password-reset", "/api/auth/oidc/config", "/api/auth/oidc/authorize",
                                 "/api/auth/oidc/callback").permitAll()
                         // managed deployments: every role reads (env values only ADMIN/OPERATOR), ADMIN/OPERATOR write
                         .requestMatchers(HttpMethod.GET, "/api/hosts/*/managed-deployments/*/env").hasAnyRole("ADMIN", "OPERATOR")

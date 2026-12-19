@@ -73,6 +73,7 @@ export const test = base.extend<{ api: ApiMock }>({
         [key('GET', '/api/ai/sessions/pending-count'), { body: { count: 0 } }],
         // The login page asks for it; default to single sign-on off, specs override.
         [key('GET', '/api/auth/oidc/config'), { body: { enabled: false, displayName: null, localLoginEnabled: true } }],
+        [key('GET', '/api/auth/password-reset'), { body: { available: true } }],
         // OPERATOR logins ask whether operator exec is enabled; default to off, specs override.
         [key('GET', '/api/exec/capabilities'), { body: { operatorEnabled: false } }],
         // Where an OPERATOR may open consoles on the host (query hostId); default none, specs override.
