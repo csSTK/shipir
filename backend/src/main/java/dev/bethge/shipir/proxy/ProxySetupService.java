@@ -440,6 +440,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
                     log.warn("Proxy deployment {} ended as {}; configuration not synced", deploymentId, status);
                     return;
                 }
+                sync.recordProxyContainer(hostId);
                 sync.sync(hostId);
             } catch (RuntimeException e) {
                 log.warn("Proxy configuration of host {} could not be synced after the deploy: {}", hostId, e.toString());

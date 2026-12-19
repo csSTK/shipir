@@ -123,6 +123,7 @@
   "RoutesList.status.PENDING": "Warten auf Zertifikat",
   "RoutesList.status.FAILED": "Zertifikat fehlgeschlagen",
   "RoutesList.status.INTERNAL": "Lokales Zertifikat",
+  "RoutesList.status.UNIDENTIFIED": "Proxy nicht erkannt",
   "RoutesList.status.CUSTOM": "Dein Zertifikat",
   "PublishDialog.title": "Container veröffentlichen",
   "PublishDialog.editTitle": "Domain bearbeiten",

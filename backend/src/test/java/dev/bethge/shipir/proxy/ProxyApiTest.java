@@ -152,6 +152,12 @@ class ProxyApiTest {
         networkList = List.of(new NetworkDto("n0", "bridge", "bridge", "local", null, false, 0));
         org.mockito.Mockito.reset(containers, networks, fileService, exec, volumes, runs);
         when(containers.listContainers(any(), any())).thenAnswer(inv -> containerList);
+        when(containers.inspect(any(), any(), any())).thenAnswer(inv -> new ContainerDetailsDto(inv.getArgument(2), "p", "img",
+                "running", Instant.now(), null, 0, null, List.of(), List.of(), false, false, List.of(),
+                List.of(new ContainerDetailsDto.Mount("volume", "shipir-proxy_shipir-proxy-config", "/v", "/etc/shipir-proxy", false)),
+                java.util.Map.of(), List.of(), List.of(), null, null, null));
+        when(volumes.list(any(), any())).thenReturn(List.of(new dev.bethge.shipir.docker.dto.VolumeDto(
+                "shipir-proxy_shipir-proxy-config", "local", "/x", null, true, "shipir-proxy")));
         when(networks.list(any(), any())).thenAnswer(inv -> networkList);
         when(networks.createNetwork(any(), any(), any())).thenReturn(new CreatedResourceDto("n1", "shipir-proxy"));
         org.mockito.stubbing.Answer<ComposeProcessResult> fake = inv -> {
@@ -247,6 +253,8 @@ class ProxyApiTest {
         String env = composeFiles.readEnv(hostId, "shipir-proxy").orElseThrow();
         assertThat(env).contains("ACME_EMAIL=ops@example.com").contains("DNS_PROVIDER=manual");
         assertThat(jdbc.queryForObject("SELECT deployment_id IS NOT NULL FROM proxy_instances", Boolean.class)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT container_id FROM proxy_instances", String.class))
+                .as("the id of the container Shipir's own run created is recorded").isEqualTo("proxy1");
         assertThat(jdbc.queryForObject("SELECT system_managed FROM deployments WHERE name = 'shipir-proxy'", Boolean.class))
                 .as("the proxy deployment is flagged system-managed").isTrue();
         assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE action = 'PROXY_SETUP'", String.class)).hasSize(1);

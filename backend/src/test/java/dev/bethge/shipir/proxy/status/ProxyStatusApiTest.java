@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -304,6 +305,19 @@ class ProxyStatusApiTest {
         mvc.perform(get(url()).session(login("admin")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.hostname=='shop.example.com')].status").value("PENDING"));
+    }
+
+    @Test
+    void aProxyContainerThatCannotBeIdentifiedIsReportedNotShownAsPending() throws Exception {
+        org.mockito.Mockito.doThrow(new dev.bethge.shipir.proxy.ProxyContainerUnidentifiedException("More than one container"))
+                .when(sync).proxyContainerId(any(), any());
+
+        mvc.perform(get(url()).session(login("admin")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.hostname=='shop.example.com')].status").value("UNIDENTIFIED"))
+                .andExpect(jsonPath("$[?(@.hostname=='shop.example.com')].lastError")
+                        .value(ProxyStatusService.UNIDENTIFIED_MESSAGE));
+        verify(files, never()).readFile(any(), any(), any(), any(), anyLong());
     }
 
     @Test

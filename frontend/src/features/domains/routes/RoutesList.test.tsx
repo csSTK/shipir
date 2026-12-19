@@ -103,6 +103,14 @@ describe('RoutesList', () => {
     expect(document.querySelector('img')).toBeNull()
   })
 
+  it('shows unidentified proxy container as an error with its hint', async () => {
+    statuses = [{ hostname: 'app.example.com', status: 'UNIDENTIFIED', notAfter: null, lastError: 'The proxy container could not be identified; deploy or update the proxy again' }]
+    renderList()
+    expect(await screen.findByText('Proxy not identified')).toBeInTheDocument()
+    expect(screen.getByText('The proxy container could not be identified; deploy or update the proxy again')).toBeInTheDocument()
+    expect(screen.queryByText('RoutesList.status.UNIDENTIFIED')).toBeNull()
+  })
+
   it('flags routes with advanced settings and containers that are gone', async () => {
     routes = [route({ advancedActive: true, containerState: null })]
     renderList()

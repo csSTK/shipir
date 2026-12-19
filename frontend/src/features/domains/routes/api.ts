@@ -35,13 +35,13 @@ export interface RouteCandidate {
   published: boolean
 }
 
-export type CertificateStatusName = 'ISSUED' | 'PENDING' | 'FAILED' | 'INTERNAL' | 'CUSTOM'
+export type CertificateStatusName = 'ISSUED' | 'PENDING' | 'FAILED' | 'INTERNAL' | 'CUSTOM' | 'UNIDENTIFIED'
 
 export interface RouteCertificateStatus {
   hostname: string
   status: CertificateStatusName
   notAfter: string | null
-  /** Short sanitized log line, only for FAILED. Render as plain text. */
+  /** Short sanitized log line, only for FAILED and UNIDENTIFIED. Render as plain text. */
   lastError: string | null
 }
 

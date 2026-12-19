@@ -7,12 +7,15 @@ import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.compose.generator.model.ProxyType;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
+import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.ViewerErrorCodes;
 import dev.bethge.shipir.docker.client.ContainerFileService;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.ExecHandle;
 import dev.bethge.shipir.docker.client.ExecResult;
 import dev.bethge.shipir.docker.client.ExecService;
+import dev.bethge.shipir.docker.client.VolumeService;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.ContainerFileWrite;
 import dev.bethge.shipir.proxy.render.ProxyConfigRenderer;
@@ -74,6 +77,7 @@ public class ProxySyncService {
     private final Map<ProxyType, ProxyConfigRenderer> renderers = new EnumMap<>(ProxyType.class);
     private final SecretCipher cipher;
     private final ContainerService containers;
+    private final VolumeService volumes;
     private final ContainerFileService files;
     private final ExecService exec;
     private final ProxyHostAccess access;
@@ -83,13 +87,14 @@ public class ProxySyncService {
 
     ProxySyncService(ProxyInstanceRepository instances, ProxyRouteRepository routes, ProxyCertificateRepository certificates,
                      List<ProxyConfigRenderer> renderers, SecretCipher cipher, ContainerService containers,
-                     ContainerFileService files, ExecService exec, ProxyHostAccess access) {
+                     VolumeService volumes, ContainerFileService files, ExecService exec, ProxyHostAccess access) {
         this.instances = instances;
         this.routes = routes;
         this.certificates = certificates;
         renderers.forEach(r -> this.renderers.put(r.type(), r));
         this.cipher = cipher;
         this.containers = containers;
+        this.volumes = volumes;
         this.files = files;
         this.exec = exec;
         this.access = access;
@@ -121,7 +126,7 @@ public class ProxySyncService {
             }
             DockerEndpoint endpoint = access.endpoint(hostId);
             try {
-                Optional<ContainerDto> located = locateContainer(hostId, endpoint, instance.get().getType());
+                Optional<ContainerDto> located = locateContainer(hostId, endpoint, instance.get());
                 if (located.isEmpty()) {
                     return null; // no proxy container, so no key files on a volume we can reach
                 }
@@ -225,7 +230,7 @@ public class ProxySyncService {
                 certificates.findByHostId(hostId));
         DockerEndpoint endpoint = access.endpoint(hostId);
         try {
-            ContainerDto proxy = findContainer(hostId, endpoint, instance.getType());
+            ContainerDto proxy = findContainer(hostId, endpoint, instance);
             boolean running = "running".equals(proxy.state());
             boolean stoppedByUs = stoppedByShipir.contains(hostId) && !running;
             if ("restarting".equals(proxy.state())) {
@@ -311,18 +316,93 @@ public class ProxySyncService {
         }
     }
 
-    private ContainerDto findContainer(UUID hostId, DockerEndpoint endpoint, ProxyType type) {
-        return locateContainer(hostId, endpoint, type)
-                .orElseThrow(() -> failed("The proxy container does not exist; deploy the proxy again"));
+    private ContainerDto findContainer(UUID hostId, DockerEndpoint endpoint, ProxyInstance instance) {
+        return locateContainer(hostId, endpoint, instance)
+                .orElseThrow(() -> new ProxyContainerUnidentifiedException("The proxy container does not exist; deploy the proxy again"));
     }
 
-    private Optional<ContainerDto> locateContainer(UUID hostId, DockerEndpoint endpoint, ProxyType type) {
-        String service = type == ProxyType.CADDY ? "caddy" : "traefik";
-        List<ContainerDto> matching = containers.listContainers(hostId, endpoint).stream()
+    /**
+     * The proxy container, found by Shipir's own record and never by labels alone (an image can carry any label). The
+     * recorded id wins while that container exists. Otherwise (never recorded, or stale) the one container that mounts
+     * the proxy's config volume is taken and recorded; a non-ADMIN cannot mount that volume. More than one such
+     * container, or a config volume that does not carry the proxy deployment's project label, is a 502
+     * {@code PROXY_SYNC_FAILED}: nothing is written to or run in any container. Empty when no candidate exists.
+     */
+    private Optional<ContainerDto> locateContainer(UUID hostId, DockerEndpoint endpoint, ProxyInstance instance) {
+        List<ContainerDto> all = containers.listContainers(hostId, endpoint);
+        String recorded = instance.getContainerId();
+        if (recorded != null) {
+            Optional<ContainerDto> known = all.stream().filter(c -> recorded.equals(c.id())).findFirst();
+            if (known.isPresent()) {
+                return known;
+            }
+        }
+        String service = instance.getType() == ProxyType.CADDY ? "caddy" : "traefik";
+        // the labels only narrow the inspect calls; they prove nothing
+        List<ContainerDto> candidates = all.stream()
                 .filter(c -> PROXY_DEPLOYMENT.equals(c.composeProject()) && service.equals(c.composeService()))
                 .toList();
-        return matching.stream().filter(c -> "running".equals(c.state())).findFirst()
-                .or(() -> matching.stream().findFirst());
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!configVolumeIsTheProxys(hostId, endpoint)) {
+            log.warn("The config volume of the proxy on host {} is missing or not labelled as the proxy's; no container is trusted", hostId);
+            throw new ProxyContainerUnidentifiedException("The proxy container could not be verified; deploy the proxy again");
+        }
+        List<ContainerDto> mounting = candidates.stream().filter(c -> mountsConfigVolume(hostId, endpoint, c.id())).toList();
+        if (mounting.size() > 1) {
+            log.warn("{} containers mount the proxy config volume on host {}; refusing to pick one", mounting.size(), hostId);
+            throw new ProxyContainerUnidentifiedException("More than one container uses the proxy configuration volume; the proxy cannot be identified");
+        }
+        if (mounting.isEmpty()) {
+            return Optional.empty();
+        }
+        ContainerDto found = mounting.get(0);
+        instance.setContainerId(found.id());
+        instances.save(instance);
+        return Optional.of(found);
+    }
+
+    /** The volume exists and carries the proxy deployment's Compose project label (a manually created volume has none). */
+    private boolean configVolumeIsTheProxys(UUID hostId, DockerEndpoint endpoint) {
+        return volumes.list(hostId, endpoint).stream()
+                .anyMatch(v -> ProxySetupService.CONFIG_VOLUME.equals(v.name()) && PROXY_DEPLOYMENT.equals(v.composeProject()));
+    }
+
+    private boolean mountsConfigVolume(UUID hostId, DockerEndpoint endpoint, String containerId) {
+        try {
+            ContainerDetailsDto details = containers.inspect(hostId, endpoint, containerId);
+            return details != null && details.mounts() != null && details.mounts().stream()
+                    .anyMatch(m -> "volume".equals(m.type()) && ProxySetupService.CONFIG_VOLUME.equals(m.name()));
+        } catch (DockerConnectionException e) {
+            if (e.getCode() == DockerErrorCode.NOT_FOUND) {
+                return false; // removed since the listing
+            }
+            throw e;
+        }
+    }
+
+    private ProxyInstance instanceOf(UUID hostId) {
+        return instances.findByHostId(hostId).orElseThrow(
+                () -> new ProxyException(HttpStatus.NOT_FOUND, "PROXY_NOT_FOUND", "No managed proxy on this environment"));
+    }
+
+    /**
+     * Records the container of the proxy deployment Shipir just ran: the old record is dropped and the container that
+     * mounts the config volume is recorded. Fails closed like a sync (502 {@code PROXY_SYNC_FAILED}) when it cannot be
+     * identified. Call after Shipir's own deploy or update of the proxy deployment finished.
+     */
+    public void recordProxyContainer(UUID hostId) {
+        exclusive(hostId, () -> {
+            ProxyInstance instance = instanceOf(hostId);
+            instance.setContainerId(null);
+            try {
+                findContainer(hostId, access.endpoint(hostId), instance);
+            } catch (DockerConnectionException e) {
+                throw failed("The proxy could not be reached (" + ViewerErrorCodes.forViewer(e.getCode(), access.isAdmin()) + ")");
+            }
+            return null;
+        });
     }
 
     private void reloadCaddy(UUID hostId, DockerEndpoint endpoint, String containerId) {
@@ -343,7 +423,7 @@ public class ProxySyncService {
     public ExecOutcome execInProxy(UUID hostId, ProxyType type, List<String> args) {
         DockerEndpoint endpoint = access.endpoint(hostId);
         try {
-            ContainerDto proxy = findContainer(hostId, endpoint, type);
+            ContainerDto proxy = findContainer(hostId, endpoint, instanceOf(hostId));
             if (!"running".equals(proxy.state())) {
                 throw failed("The proxy container is not running");
             }
@@ -356,7 +436,7 @@ public class ProxySyncService {
     /** Id of the proxy container of the host (a running one preferred); 502 {@code PROXY_SYNC_FAILED} when there is none. */
     public String proxyContainerId(UUID hostId, ProxyType type) {
         try {
-            return findContainer(hostId, access.endpoint(hostId), type).id();
+            return findContainer(hostId, access.endpoint(hostId), instanceOf(hostId)).id();
         } catch (DockerConnectionException e) {
             throw failed("The proxy could not be reached (" + ViewerErrorCodes.forViewer(e.getCode(), access.isAdmin()) + ")");
         }

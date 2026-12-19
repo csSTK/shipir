@@ -45,6 +45,7 @@ import java.util.Comparator;
 import java.util.Collections;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -76,6 +77,13 @@ public class ContainerServiceImpl implements ContainerService {
     static final String PROJECT_LABEL = "com.docker.compose.project";
     static final String SERVICE_LABEL = "com.docker.compose.service";
     static final String WORKING_DIR_LABEL = "com.docker.compose.project.working_dir";
+    /**
+     * Set (blank) on every container created or recreated here. Docker merges container labels over image labels, so
+     * this hides identity labels an image carries; {@link #label} reads a blank as absent. Compose containers are
+     * created by {@code docker compose}, not here.
+     */
+    private static final Map<String, String> BLANKED_COMPOSE_LABELS = Map.of(PROJECT_LABEL, "", SERVICE_LABEL, "",
+            WORKING_DIR_LABEL, "");
 
     private final DockerCallSupport calls;
     /** Old-container names of recreates running in this process; the leftover reconciliation must not touch them. */
@@ -151,8 +159,8 @@ public class ContainerServiceImpl implements ContainerService {
             new TreeMap<>(settings.getNetworks()).forEach((name, n) -> networks.add(network(name, n)));
         }
         String name = stripSlash(r.getName());
-        String project = labels.get(PROJECT_LABEL);
-        String service = labels.get(SERVICE_LABEL);
+        String project = blankToNull(labels.get(PROJECT_LABEL));
+        String service = blankToNull(labels.get(SERVICE_LABEL));
         List<String> cmd = config == null || config.getCmd() == null ? List.of() : List.of(config.getCmd());
         boolean privileged = r.getHostConfig() != null && Boolean.TRUE.equals(r.getHostConfig().getPrivileged());
         boolean hostNetwork = r.getHostConfig() != null && "host".equals(r.getHostConfig().getNetworkMode());
@@ -365,10 +373,14 @@ public class ContainerServiceImpl implements ContainerService {
         if (name != null) {
             cmd.withName(name);
         }
+        // a manually created container is never a Compose container, whatever labels its image carries
+        Map<String, String> labels = new HashMap<>();
+        if (old != null && old.getLabels() != null) {
+            labels.putAll(old.getLabels());
+        }
+        labels.putAll(BLANKED_COMPOSE_LABELS);
+        cmd.withLabels(labels);
         if (old != null) {
-            if (old.getLabels() != null) {
-                cmd.withLabels(old.getLabels());
-            }
             if (old.getHostName() != null && oldId != null && !oldId.startsWith(old.getHostName())) {
                 cmd.withHostName(old.getHostName());
             }

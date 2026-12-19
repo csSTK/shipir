@@ -124,6 +124,7 @@
   "RoutesList.status.FAILED": "Certificate failed",
   "RoutesList.status.INTERNAL": "Local certificate",
   "RoutesList.status.CUSTOM": "Your certificate",
+  "RoutesList.status.UNIDENTIFIED": "Proxy not identified",
   "PublishDialog.title": "Publish a container",
   "PublishDialog.editTitle": "Edit domain",
   "PublishDialog.intro": "Choose a container and the domain it should answer to. Shipir sets up the rest.",

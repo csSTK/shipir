@@ -11,6 +11,7 @@ import dev.bethge.shipir.proxy.CertMode;
 import dev.bethge.shipir.proxy.ProxyCertificate;
 import dev.bethge.shipir.proxy.ProxyCertificateRepository;
 import dev.bethge.shipir.proxy.ProxyHostAccess;
+import dev.bethge.shipir.proxy.ProxyContainerUnidentifiedException;
 import dev.bethge.shipir.proxy.ProxyInstance;
 import dev.bethge.shipir.proxy.ProxyInstanceRepository;
 import dev.bethge.shipir.proxy.ProxyRoute;
@@ -60,6 +61,7 @@ public class ProxyStatusService {
     /** Last good facts are served during an outage for at most this many cache TTLs. */
     static final int STALE_FACTOR = 10;
     static final int LOG_TAIL = 500;
+    static final String UNIDENTIFIED_MESSAGE = "The proxy container could not be identified; deploy or update the proxy again";
     static final int MAX_LOG_LINE = 2000;
 
     private final ProxyInstanceRepository instances;
@@ -134,6 +136,9 @@ public class ProxyStatusService {
         if (route.certMode() == CertMode.CUSTOM) {
             return new CertificateStatusView(host, CertificateStatus.CUSTOM, custom.get(route.certificateId()), null);
         }
+        if (facts.unidentified()) {
+            return new CertificateStatusView(host, CertificateStatus.UNIDENTIFIED, null, UNIDENTIFIED_MESSAGE);
+        }
         List<IssuedCert> issued = type == ProxyType.CADDY ? facts.caddy()
                 : route.certMode() == CertMode.ACME_DNS ? facts.acmeDns() : facts.acmeHttp();
         IssuedCert best = CertificateMatcher.best(issued, host).orElse(null);
@@ -153,7 +158,13 @@ public class ProxyStatusService {
 
     private ProxyFacts load(UUID hostId, ProxyType type) {
         DockerEndpoint endpoint = access.endpoint(hostId);
-        String containerId = sync.proxyContainerId(hostId, type);
+        String containerId;
+        try {
+            containerId = sync.proxyContainerId(hostId, type);
+        } catch (ProxyContainerUnidentifiedException e) {
+            log.warn("The proxy container of host {} could not be identified; nothing is read", hostId);
+            return ProxyFacts.UNIDENTIFIED;
+        }
         List<IssuedCert> http = List.of();
         List<IssuedCert> dns = List.of();
         List<IssuedCert> caddyCerts = List.of();

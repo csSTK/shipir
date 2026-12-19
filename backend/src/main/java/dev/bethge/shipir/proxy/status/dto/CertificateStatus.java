@@ -6,5 +6,7 @@ public enum CertificateStatus {
     PENDING,
     FAILED,
     INTERNAL,
-    CUSTOM
+    CUSTOM,
+    /** The proxy container could not be identified from Shipir's records, so the certificate state is unknown. */
+    UNIDENTIFIED
 }
