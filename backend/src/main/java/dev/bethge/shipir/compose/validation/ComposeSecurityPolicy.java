@@ -335,6 +335,17 @@ public class ComposeSecurityPolicy {
      */
     public static final String REMOTE_BIND_MARKER = "bind mount not allowed on remote hosts";
 
+    /** True for boolean {@code true} and for the strings an interpolated value can leave behind ("true", "1", "yes", "on"). */
+    private static boolean isTrue(JsonNode node) {
+        if (node.isBoolean()) {
+            return node.asBoolean(false);
+        }
+        if (node.isString()) {
+            return Set.of("true", "1", "yes", "on", "y").contains(node.asString("").trim().toLowerCase(Locale.ROOT));
+        }
+        return node.isNumber() && node.asInt(0) != 0;
+    }
+
     /** Evaluation for a LOCAL host. */
     static List<String> violationsOf(JsonNode config, Path allowedDir) {
         return violationsOf(config, allowedDir, false);
@@ -358,6 +369,14 @@ public class ComposeSecurityPolicy {
             }
             if (nonEmpty(s.path("cap_add"))) {
                 violations.add(service + ": cap_add");
+            }
+            for (String hooks : List.of("post_start", "pre_stop")) { // hooks run as docker exec; privileged: true grants all capabilities (shipr-miho.6)
+                for (JsonNode hook : s.path(hooks)) {
+                    if (isTrue(hook.path("privileged"))) {
+                        violations.add(service + ": " + hooks + " privileged");
+                        break;
+                    }
+                }
             }
             for (String key : List.of("pid", "ipc", "uts", "cgroup", "network_mode")) {
                 String mode = s.path(key).asString("");
