@@ -141,6 +141,21 @@ class HostCreateResourcesTest extends HostApiTestBase {
         assertThat(audit("CONTAINER_CREATE")).containsExactly("FAILURE:web", "FAILURE:web", "FAILURE:web");
     }
 
+
+    @Test
+    void onlyAnAdminCreatedNetworkGetsTheRoleLabel() throws Exception {
+        String host = localHostId();
+        when(networks.createNetwork(any(), any(), any())).thenReturn(new CreatedResourceDto("net1", "backend"));
+        // the request has no label field; extra properties a caller sends are not passed on
+        mvc.perform(create(login("operator"), host, "networks",
+                        "{'name':'a','labels':{'dev.bethge.shipir.role':'admin-created'},'role':'admin-created'}"));
+        mvc.perform(create(login("admin"), host, "networks", "{'name':'b'}"));
+        org.mockito.ArgumentCaptor<dev.bethge.shipir.docker.dto.NetworkCreateSpec> spec =
+                org.mockito.ArgumentCaptor.forClass(dev.bethge.shipir.docker.dto.NetworkCreateSpec.class);
+        org.mockito.Mockito.verify(networks, org.mockito.Mockito.times(2)).createNetwork(any(), any(), spec.capture());
+        assertThat(spec.getAllValues().get(0).role()).isNull();
+        assertThat(spec.getAllValues().get(1).role()).isEqualTo(dev.bethge.shipir.docker.dto.NetworkCreateSpec.ADMIN_CREATED_ROLE);
+    }
     @Test
     void networkCreateValidatesAndRestrictsDrivers() throws Exception {
         String host = localHostId();

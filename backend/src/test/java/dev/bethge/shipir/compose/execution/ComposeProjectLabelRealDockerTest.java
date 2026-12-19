@@ -88,7 +88,7 @@ class ComposeProjectLabelRealDockerTest {
                 "com.docker.compose.project=victim\n");
         var endpoint = new DockerEndpoint.Local(DockerSupport.socket());
 
-        List<String> violations = new ComposeSecurityPolicy(service, files, org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.VolumeService.class)).violations(hostId, name, endpoint, null);
+        List<String> violations = new ComposeSecurityPolicy(service, files, org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.VolumeService.class), org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.NetworkService.class)).violations(hostId, name, endpoint, null);
 
         assertThat(violations).contains("a: labels com.docker.compose.project");
     }

@@ -10,7 +10,10 @@ import dev.bethge.shipir.compose.file.ComposeGraphHasher;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.dto.VolumeDto;
+import dev.bethge.shipir.docker.client.NetworkService;
 import dev.bethge.shipir.docker.client.VolumeService;
+import dev.bethge.shipir.docker.dto.NetworkDto;
+import dev.bethge.shipir.docker.dto.NetworkCreateSpec;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +35,7 @@ import java.util.UUID;
  * The central gate that keeps non-ADMIN users from reaching host root through Compose. It mirrors the rules of manual
  * container creation (privileged, host networking, bind mounts need ADMIN) and evaluates the parsed output of
  * {@code docker compose config --format json}, never the raw text, so anchors, {@code extends} and {@code include} cannot
- * hide a setting. Denied for non-ADMIN: {@code privileged}, {@code cap_add}, {@code pid}/{@code ipc}/{@code network_mode}
+ * hide a setting. Networks: no predefined {@code host}/{@code none}, driver bridge only, external or named networks must belong to this project (shipr-miho.5). Denied for non-ADMIN: {@code privileged}, {@code cap_add}, {@code pid}/{@code ipc}/{@code network_mode}
  * {@code host}, {@code devices}, {@code security_opt}, {@code userns_mode}, bind mounts outside the deployment directory
  * (including the Docker socket), {@code use_api_socket}, {@code uts}/{@code cgroup} host, {@code cgroup_parent},
  * {@code device_cgroup_rules}, {@code gpus}, device reservations, {@code container:} namespaces, {@code volumes_from}, build
@@ -49,11 +52,14 @@ public class ComposeSecurityPolicy {
     private final ComposeExecutionService execution;
     private final ComposeFileRepository files;
     private final VolumeService volumeService;
+    private final NetworkService networkService;
 
-    public ComposeSecurityPolicy(ComposeExecutionService execution, ComposeFileRepository files, VolumeService volumeService) {
+    public ComposeSecurityPolicy(ComposeExecutionService execution, ComposeFileRepository files, VolumeService volumeService,
+                                 NetworkService networkService) {
         this.execution = execution;
         this.files = files;
         this.volumeService = volumeService;
+        this.networkService = networkService;
     }
 
     /**
@@ -74,6 +80,7 @@ public class ComposeSecurityPolicy {
         boolean remote = !(endpoint instanceof DockerEndpoint.Local);
         List<String> violations = new ArrayList<>(violationsOf(parse(result.output()), allowedDir, remote));
         violations.addAll(volumeOwnershipViolations(hostId, deploymentName, endpoint, namedVolumes(parse(result.output()))));
+        violations.addAll(networkOwnershipViolations(hostId, deploymentName, endpoint, namedNetworks(parse(result.output())), networkModeNames(parse(result.output()))));
         violations.addAll(ComposeFilePolicy.violations(composeFileOf(allowedDir, composeFile), allowedDir, true));
         return violations;
     }
@@ -172,10 +179,116 @@ public class ComposeSecurityPolicy {
         return violations;
     }
 
+    /** A top-level network: the resolved Docker network name (compose's {@code name}, else the key) and whether it is {@code external}. */
+    record NamedNetwork(String name, boolean external) { }
+
+    /** All top-level networks: key in the compose file -> resolved name and external flag. */
+    static Map<String, NamedNetwork> namedNetworks(JsonNode config) {
+        Map<String, NamedNetwork> result = new LinkedHashMap<>();
+        config.path("networks").propertyStream().forEach(entry -> result.put(entry.getKey(),
+                new NamedNetwork(entry.getValue().path("name").asString(entry.getKey()), entry.getValue().path("external").asBoolean(false))));
+        return result;
+    }
+
+    /**
+     * Same ownership rule as {@link #volumeOwnershipViolations} for networks (shipr-miho.5): an {@code external: true} network
+     * (or one with an explicit {@code name:} that already exists) must carry this project's {@code com.docker.compose.project}
+     * label or Shipir's role label (set only on networks an ADMIN created through Shipir), so non-ADMIN cannot attach to another deployment's or a hand-made network by name (manual container
+     * creation needs ADMIN for that). Networks an ADMIN created before the role label existed need ADMIN. {@link #NETWORK_OWNERSHIP_EXEMPT} skips the check. Fails closed if the host cannot be
+     * asked. Same time-of-check/time-of-use residual risk as the volume check (shipr-kqbc.52).
+     */
+    private List<String> networkOwnershipViolations(UUID hostId, String deploymentName, DockerEndpoint endpoint, Map<String, NamedNetwork> declared,
+                                                    Map<String, String> modes) {
+        Map<String, NamedNetwork> checked = new LinkedHashMap<>();
+        declared.forEach((key, network) -> {
+            if (!NETWORK_OWNERSHIP_EXEMPT.contains(network.name())) {
+                checked.put(key, network);
+            }
+        });
+        if (checked.isEmpty() && modes.isEmpty()) {
+            return List.of();
+        }
+        List<NetworkDto> existing;
+        try {
+            existing = networkService.list(hostId, endpoint);
+        } catch (DockerConnectionException e) {
+            throw new ComposeExecutionException("Networks cannot be checked: host unreachable", e);
+        }
+        List<String> violations = new ArrayList<>();
+        checked.forEach((key, network) -> {
+            NetworkDto found = existing.stream().filter(n -> network.name().equals(n.name())).findFirst().orElse(null);
+            boolean own = found != null && ownedBy(found, deploymentName);
+            if (network.external() && !own) {
+                violations.add("network " + key + ": external network " + network.name() + " does not belong to this deployment");
+            } else if (!network.external() && found != null && !own) {
+                violations.add("network " + key + ": network " + network.name() + " belongs to another deployment or is not managed by Compose");
+            }
+        });
+        modes.forEach((service, name) -> {
+            NetworkDto found = existing.stream().filter(n -> name.equals(n.name())).findFirst().orElse(null);
+            if (found == null || !ownedBy(found, deploymentName)) {
+                violations.add(service + ": network_mode " + name + " does not belong to this deployment");
+            } else if (!"bridge".equals(found.driver()) && !NetworkCreateSpec.ADMIN_CREATED_ROLE.equals(found.role())) {
+                violations.add(service + ": network_mode " + name + " uses driver " + found.driver() + " (only bridge)");
+            }
+        });
+        return violations;
+    }
+
+    /** The network carries this project's Compose label or the role label Shipir sets on networks an ADMIN created. */
+    private static boolean ownedBy(NetworkDto network, String deploymentName) {
+        return network != null && (deploymentName.equals(network.composeProject())
+                || NetworkCreateSpec.ADMIN_CREATED_ROLE.equals(network.role()));
+    }
+
+    /**
+     * {@code network_mode} values that are a plain Docker network name (service name -> network name): everything except
+     * {@code host}/{@code container:} (denied elsewhere), {@code service:<name>}, {@code none}, the exempt networks, and no value.
+     */
+    static Map<String, String> networkModeNames(JsonNode config) {
+        Map<String, String> result = new LinkedHashMap<>();
+        config.path("services").propertyStream().forEach(entry -> {
+            String mode = entry.getValue().path("network_mode").asString("");
+            if (!mode.isEmpty() && !"host".equals(mode) && !"none".equals(mode) && !mode.startsWith("container:")
+                    && !mode.startsWith("service:") && !NETWORK_OWNERSHIP_EXEMPT.contains(mode)) {
+                result.put(entry.getKey(), mode);
+            }
+        });
+        return result;
+    }
+
+    /**
+     * Networks that skip the ownership check. {@code shipir-proxy} is the external network of the managed proxy that routed
+     * deployments join; whether non-ADMIN deployments may keep joining it is an open decision (shipr-kqbc.90), so its
+     * behavior stays unchanged. {@code bridge} is Docker's default network, which containers without network settings are on
+     * anyway. {@code host}/{@code none} are denied outright (see {@link #networkViolations}), so they need no lookup.
+     */
+    private static final Set<String> NETWORK_OWNERSHIP_EXEMPT = Set.of("shipir-proxy", "bridge", "host", "none");
+
+    /** Predefined networks that put a container in the host network namespace or none at all; denied for non-ADMIN (same effect as {@code network_mode: host}). */
+    private static final Set<String> PREDEFINED_NETWORKS = Set.of("host", "none");
+
+    /**
+     * Allowlist for a top-level network (shipr-miho.5), mirroring manual network creation (only {@code bridge} without ADMIN):
+     * the resolved name must not be the predefined {@code host} or {@code none} network, and the driver must be unset or
+     * {@code bridge} (macvlan, ipvlan and overlay need ADMIN).
+     */
+    private static void networkViolations(String key, JsonNode network, List<String> violations) {
+        String prefix = "network " + key + ": ";
+        String name = network.path("name").asString(key);
+        if (PREDEFINED_NETWORKS.contains(name)) {
+            violations.add(prefix + "predefined network " + name + " not allowed");
+        }
+        String driver = network.path("driver").asString("");
+        if (!driver.isEmpty() && !"bridge".equals(driver)) {
+            violations.add(prefix + "driver " + driver + " not allowed (only bridge)");
+        }
+    }
+
     /**
      * Cheap check of the raw compose YAML (and the local files it includes) for paths outside the deployment directory.
-     * Runs before any {@code docker compose} call so compose never opens such a file for a non-ADMIN author. Unparsable
-     * YAML is skipped here (compose rejects it itself); {@link #violations} re-checks strictly after compose accepted it.
+     * Runs before any {@code docker compose} call so compose never opens such a file for a non-ADMIN author. A file Shipir
+     * cannot parse is reported ("compose file X cannot be parsed", answered as 400 INVALID_COMPOSE); {@link #violations} re-checks strictly after compose accepted it.
      */
     public List<String> fileViolations(UUID hostId, String deploymentName, Path composeFile) {
         Path allowedDir = files.deploymentDir(hostId, deploymentName);
@@ -303,8 +416,10 @@ public class ComposeSecurityPolicy {
                 }
             });
         }
-        config.path("networks").propertyStream().forEach(entry ->
-                composeLabelViolations("network " + entry.getKey(), "labels", entry.getValue().path("labels"), violations));
+        config.path("networks").propertyStream().forEach(entry -> {
+            composeLabelViolations("network " + entry.getKey(), "labels", entry.getValue().path("labels"), violations);
+            networkViolations(entry.getKey(), entry.getValue(), violations);
+        });
         config.path("volumes").propertyStream().forEach(entry -> {
             composeLabelViolations("volume " + entry.getKey(), "labels", entry.getValue().path("labels"), violations);
             volumeViolations(entry.getKey(), entry.getValue(), allowed, remote, violations);

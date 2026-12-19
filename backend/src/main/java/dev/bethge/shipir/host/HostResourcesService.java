@@ -732,7 +732,9 @@ public class HostResourcesService {
             throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED", "Only ADMIN may use the " + driver + " driver");
         }
         systemManaged.requireNotSystemManagedNetworkName(hostId, name);
-        NetworkCreateSpec spec = new NetworkCreateSpec(name, driver, Boolean.TRUE.equals(request.internal()), subnet);
+        // only an ADMIN-created network gets the role label that lets non-ADMIN Compose deployments attach to it; the request carries no labels
+        NetworkCreateSpec spec = new NetworkCreateSpec(name, driver, Boolean.TRUE.equals(request.internal()), subnet,
+                access.isAdmin() ? NetworkCreateSpec.ADMIN_CREATED_ROLE : null);
         return call(hostId, (id, endpoint) -> networks.createNetwork(id, endpoint, spec));
     }
 
