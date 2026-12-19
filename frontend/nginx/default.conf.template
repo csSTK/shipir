@@ -1,5 +1,5 @@
 # Rendered by the nginx image's envsubst entrypoint. Only the container's environment variables
-# (${BACKEND_URL}, ${NGINX_RESOLVER}, ${SHIPIR_HTTPS}) are substituted; nginx's own $variables stay untouched.
+# (${BACKEND_URL}, ${NGINX_RESOLVER}, ${SHIPIR_HTTPS}, ${SHIPIR_MAX_UPLOAD_SIZE}) are substituted; nginx's own $variables stay untouched.
 # Mirrors the dev proxy in vite.config.ts (/api and /ws -> backend).
 
 map $http_upgrade $connection_upgrade {
@@ -37,6 +37,8 @@ server {
     gzip_types text/css application/javascript application/json image/svg+xml;
 
     location ~ ^/api(/|$) {
+        # Largest upload the backend accepts (spring.servlet.multipart.max-request-size); nginx's 1m default would 413 it.
+        client_max_body_size ${SHIPIR_MAX_UPLOAD_SIZE};
         proxy_pass $backend;
         proxy_set_header Host $forwarded_host;
         proxy_set_header X-Real-IP $remote_addr;

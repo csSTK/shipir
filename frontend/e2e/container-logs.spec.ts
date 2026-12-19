@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/api.ts'
-import { mockBroker } from './fixtures/stomp.ts'
+import { mockBroker, type BrokerConnection } from './fixtures/stomp.ts'
 
 const host = {
   id: 'a',
@@ -149,4 +149,28 @@ test('explains a refused log stream', async ({ page }) => {
   await mockBroker(page, () => {}, { refuse: true })
   await page.goto('/environments/a/containers/c1/logs')
   await expect(page.getByRole('alert')).toContainText('not allowed')
+})
+
+test('after a reconnect the new stream is shown, every line exactly once', async ({ page }) => {
+  const connection: BrokerConnection = { drop: () => {} }
+  let streams = 0
+  const subs = await mockBroker(
+    page,
+    (send) => {
+      streams++
+      // The first stream has produced many lines; the server restarted, so the second restarts at seq 1 with a new epoch.
+      if (streams === 1) for (let i = 1; i <= 30; i++) send({ seq: i, epoch: 'e1', type: 'LINE', stream: 'STDOUT', line: `old ${i}` })
+      else for (let i = 1; i <= 3; i++) send({ seq: i, epoch: 'e2', type: 'LINE', stream: 'STDOUT', line: `new ${i}` })
+    },
+    { connection },
+  )
+  await page.goto('/environments/a/containers/c1/logs')
+  const log = page.getByRole('log', { name: 'Container log' })
+  await expect(log).toContainText('old 30')
+
+  connection.drop()
+  await expect.poll(() => subs.length, { timeout: 15_000 }).toBe(2)
+  await expect(log).toContainText('new 3')
+  await expect(log).not.toContainText('old 30')
+  for (const n of [1, 2, 3]) await expect(log.getByText(`new ${n}`, { exact: true })).toHaveCount(1)
 })

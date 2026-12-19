@@ -167,3 +167,82 @@ describe('useLogStream flush paths', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('useLogStream after a reconnect (shipr-miho.14)', () => {
+  let handlers: TopicHandlers
+  const unsubscribe = vi.fn()
+  const msg = (f: Frame) => act(() => handlers.onMessage(JSON.stringify(f)))
+  const inEpoch = (epoch: string, f: Frame): Frame => ({ ...f, epoch })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    unsubscribe.mockReset()
+    subscribe.mockReset()
+    subscribe.mockImplementation((_t: string, h: TopicHandlers) => {
+      handlers = h
+      return unsubscribe
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  const flush = () => act(() => void vi.advanceTimersByTime(300))
+
+  it('shows the lines of a new stream whose seq restarts below the old one, each exactly once', () => {
+    const { result } = renderHook(() => useLogStream('/t', '100', false, false))
+    for (let i = 1; i <= 50; i++) msg(inEpoch('old', line(i)))
+    flush()
+    act(() => handlers.onState?.('reconnecting'))
+    act(() => handlers.onState?.('connected'))
+    for (let i = 1; i <= 3; i++) msg(inEpoch('new', line(i))) // replayed tail of the new stream
+    msg(inEpoch('new', line(4)))
+    flush()
+    expect(result.current.lines.map((l) => l.text)).toEqual(['line 1', 'line 2', 'line 3', 'line 4'])
+  })
+
+  it('drops a duplicate frame inside one stream', () => {
+    const { result } = renderHook(() => useLogStream('/t', '100', false, false))
+    msg(inEpoch('a', line(1)))
+    msg(inEpoch('a', line(2)))
+    msg(inEpoch('a', line(2)))
+    msg(inEpoch('a', line(1)))
+    flush()
+    expect(result.current.lines.map((l) => l.seq)).toEqual([1, 2])
+  })
+
+  it('reports the end of the new stream even though its seq is below the old one', () => {
+    const { result } = renderHook(() => useLogStream('/t', '100', false, false))
+    for (let i = 1; i <= 20; i++) msg(inEpoch('old', line(i)))
+    flush()
+    act(() => handlers.onState?.('connected'))
+    msg(inEpoch('new', { seq: 1, type: 'STATUS', status: 'ENDED' }))
+    expect(result.current.end).toEqual({ status: 'ENDED' })
+    expect(result.current.lines).toEqual([])
+  })
+
+  it('keeps the view when the epoch stays the same across a reconnect', () => {
+    const { result } = renderHook(() => useLogStream('/t', '100', false, false))
+    msg(inEpoch('a', line(1)))
+    msg(inEpoch('a', line(2)))
+    flush()
+    act(() => handlers.onState?.('reconnecting'))
+    act(() => handlers.onState?.('connected'))
+    msg(inEpoch('a', line(2))) // replay of the same stream
+    msg(inEpoch('a', line(3)))
+    flush()
+    expect(result.current.lines.map((l) => l.seq)).toEqual([1, 2, 3])
+  })
+
+  it('starts the combined deployment view over when its stream changes', () => {
+    const { result } = renderHook(() => useLogStream('/t', '100', false, true))
+    for (let i = 1; i <= 10; i++) msg(inEpoch('old', { ...line(i), service: 'web' }))
+    flush()
+    msg(inEpoch('new', { ...line(1), service: 'db' }))
+    flush()
+    expect(result.current.lines.map((l) => l.service)).toEqual(['db'])
+    expect(result.current.services).toEqual(['db'])
+  })
+})

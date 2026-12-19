@@ -119,6 +119,8 @@ public class DeploymentLogStreamService {
         final List<Subscription> subscribers = new ArrayList<>();
         final Map<String, Follower> followers = new LinkedHashMap<>();
         final Set<String> reportedCodes = new HashSet<>();
+        /** Identity of this stream; seq restarts at 1 with every new epoch. */
+        final String epoch = UUID.randomUUID().toString();
         long nextSeq = 1;
         boolean closed;
         boolean limitReported;
@@ -595,7 +597,7 @@ public class DeploymentLogStreamService {
     /** Caller holds the stream lock. {@code f} null = about the whole project. */
     private void publish(Stream stream, DeploymentLogMessage.Type type, Follower f, String streamName, String line,
                          DeploymentLogMessage.Status status, String timestamp) {
-        var message = new DeploymentLogMessage(stream.nextSeq++, type, f == null ? null : f.service,
+        var message = new DeploymentLogMessage(stream.nextSeq++, stream.epoch, type, f == null ? null : f.service,
                 f == null ? null : f.name, f == null ? null : f.containerId, streamName, line, status, timestamp);
         stream.buffer.addLast(message);
         while (stream.buffer.size() > properties.bufferLines()) {
@@ -609,7 +611,7 @@ public class DeploymentLogStreamService {
     private void send(Stream stream, Subscription sub, DeploymentLogMessage message) {
         if (message.type() == DeploymentLogMessage.Type.STATUS && message.status() == DeploymentLogMessage.Status.ERROR) {
             // the buffered frame keeps the raw code; each recipient gets the one it may see (also on replay)
-            message = new DeploymentLogMessage(message.seq(), message.type(), message.service(), message.container(),
+            message = new DeploymentLogMessage(message.seq(), message.epoch(), message.type(), message.service(), message.container(),
                     message.containerId(), message.stream(), ViewerErrorCodes.forStreamFrame(message.line(), sub.admin),
                     message.status(), message.timestamp());
         }

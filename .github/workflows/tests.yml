@@ -195,8 +195,8 @@ jobs:
           retention-days: 7
 
   # CSP e2e and nginx security header checks. Release runs always; dev and PR runs (`affected`) only when a file they
-  # depend on changed (the `csp` input, set by ci.yml: frontend/nginx/**, index.html, vite.config.ts,
-  # playwright.csp.config.ts, e2e-csp/, package.json, lockfile).
+  # depend on changed (the `csp` input, set by ci.yml: frontend/nginx/**, frontend/Dockerfile, backend application.yml,
+  # index.html, vite.config.ts, playwright.csp.config.ts, e2e-csp/, package.json, lockfile).
   csp:
     if: ${{ inputs.frontend && (!inputs.affected || inputs.csp) }}
     runs-on: ubuntu-latest

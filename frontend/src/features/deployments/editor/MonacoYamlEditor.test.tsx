@@ -1,15 +1,17 @@
 import { render } from '@testing-library/react'
+import { COMPOSE_FILE_MATCH } from './composeFileMatch.ts'
 import { describe, expect, it, vi } from 'vitest'
 
 // A minimal stand-in for the Monaco instance: the model is a string, like the real one for our purposes.
-const fake = vi.hoisted(() => ({ text: '', onChange: undefined as undefined | ((v: string) => void) }))
+const fake = vi.hoisted(() => ({ paths: [] as string[], text: '', onChange: undefined as undefined | ((v: string) => void) }))
 vi.mock('./monacoEnvironment.ts', () => ({ monacoForYaml: {}, monaco: {} }))
 vi.mock('monaco-yaml', () => ({ configureMonacoYaml: vi.fn() }))
 vi.mock('@monaco-editor/react', async () => {
   const { useEffect } = await import('react')
   return {
-    default: function FakeEditor(props: { defaultValue?: string; value?: string; onMount?: (e: unknown) => void; onChange?: (v: string) => void }) {
+    default: function FakeEditor(props: { path?: string; defaultValue?: string; value?: string; onMount?: (e: unknown) => void; onChange?: (v: string) => void }) {
       useEffect(() => {
+        fake.paths.push(props.path ?? '')
         fake.text = props.value ?? props.defaultValue ?? ''
         props.onMount?.({
           getValue: () => fake.text,
@@ -33,12 +35,29 @@ vi.mock('@monaco-editor/react', async () => {
 // The test setup replaces MonacoYamlEditor with a textarea; this file tests the real component.
 const { default: MonacoYamlEditor } = await vi.importActual<typeof import('./MonacoYamlEditor.tsx')>('./MonacoYamlEditor.tsx')
 
+// Minimal glob check for the "**" + "/name" patterns of COMPOSE_FILE_MATCH.
+const matchesCompose = (uri: string) =>
+  COMPOSE_FILE_MATCH.some((g) => new RegExp(`^${g.replace(/\./g, '\\.').replace('**/', '.*/')}$`).test(uri))
+
 function type(text: string) {
   fake.text = text
   fake.onChange?.(text)
 }
 
 describe('MonacoYamlEditor', () => {
+  it('gives every mounted editor its own model path that still matches the Compose schema', () => {
+    fake.paths.length = 0
+    render(
+      <>
+        <MonacoYamlEditor value="" onChange={vi.fn()} label="a" height="100px" />
+        <MonacoYamlEditor value="" onChange={vi.fn()} label="b" height="100px" readOnly />
+      </>,
+    )
+    expect(fake.paths).toHaveLength(2)
+    expect(fake.paths[0]).not.toBe(fake.paths[1])
+    for (const p of fake.paths) expect(matchesCompose(p)).toBe(true)
+  })
+
   it('applies a reset to the starting value after the user edited', () => {
     const onChange = vi.fn()
     const { rerender } = render(<MonacoYamlEditor value="" onChange={onChange} label="l" height="100px" />)

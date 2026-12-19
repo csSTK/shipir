@@ -1,5 +1,8 @@
 # DEMO ONLY: throwaway stack with seed data (demo users, one sample deployment). Not for real use.
 # The database password below is public and the demo users have public passwords (README, Demo section).
+# The backend mounts /var/run/docker.sock: root-equivalent access to the host. Never expose this stack beyond
+# the local machine. The frontend port is bound to 127.0.0.1 by default (scripts/demo-compose.test.sh checks it).
+# Exposing it on the network is a deliberate opt-in: SHIPIR_BIND=0.0.0.0 (or another host IP) in .env or inline.
 # Usage: docker compose -f docker-compose.demo.yml up --build
 # Needs DOCKER_GID in .env (group owning /var/run/docker.sock), as docker-compose.yml. Everything else is fixed.
 # Data lives in named volumes: `docker compose -f docker-compose.demo.yml down -v` deletes them.
@@ -43,7 +46,8 @@ services:
     environment:
       BACKEND_URL: http://backend:8080
     ports:
-      - "${SHIPIR_PORT:-8080}:8080"
+      # Loopback unless SHIPIR_BIND is set on purpose (see header). Docker-published ports bypass host firewalls like ufw.
+      - "${SHIPIR_BIND:-127.0.0.1}:${SHIPIR_PORT:-8080}:8080"
     depends_on:
       - backend
     restart: unless-stopped

@@ -63,6 +63,8 @@ public class LogStreamHandler {
         final Target target;
         final Deque<LogStreamMessage> buffer = new ArrayDeque<>();
         final List<Subscription> subscribers = new ArrayList<>();
+        /** Identity of this stream; seq restarts at 1 with every new epoch (a carried-over stream keeps the old one). */
+        String epoch = UUID.randomUUID().toString();
         long nextSeq = 1;
         boolean ended;
         boolean closed;
@@ -149,6 +151,7 @@ public class LogStreamHandler {
                             stream.subscribers.addAll(replaced.subscribers);
                             replaced.subscribers.clear();
                             stream.nextSeq = replaced.nextSeq;
+                            stream.epoch = replaced.epoch;
                             // Carried-over viewers saw the old lines, so a tail replay would show them again with
                             // new seqs. Follow with since instead (all lines of that window, so output between the
                             // end and now, e.g. a restart, is not lost) and carry the old LINE buffer over, so a
@@ -449,7 +452,7 @@ public class LogStreamHandler {
     /** Caller holds the stream lock. */
     private void publish(Stream stream, LogStreamMessage.Type type, String streamName, String line,
                          LogStreamMessage.Status status, String timestamp) {
-        var message = new LogStreamMessage(stream.nextSeq++, type, streamName, line, status, timestamp);
+        var message = new LogStreamMessage(stream.nextSeq++, stream.epoch, type, streamName, line, status, timestamp);
         stream.buffer.addLast(message);
         int capacity = Math.max(properties.bufferLines(), stream.key.options().tail());
         while (stream.buffer.size() > capacity && stream.buffer.peekFirst().type() == LogStreamMessage.Type.LINE) {
@@ -463,7 +466,7 @@ public class LogStreamHandler {
     private void send(Stream stream, Subscription sub, LogStreamMessage message) {
         if (message.type() == LogStreamMessage.Type.STATUS && message.status() == LogStreamMessage.Status.ERROR) {
             // the buffered frame keeps the raw code; each recipient gets the one it may see (also on replay)
-            message = new LogStreamMessage(message.seq(), message.type(), message.stream(),
+            message = new LogStreamMessage(message.seq(), message.epoch(), message.type(), message.stream(),
                     ViewerErrorCodes.forStreamFrame(message.line(), sub.admin), message.status(), message.timestamp());
         }
         sender.send(sub.sessionId, sub.subscriptionId, destination(stream.target), message);
