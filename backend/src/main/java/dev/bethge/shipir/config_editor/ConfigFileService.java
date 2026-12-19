@@ -285,11 +285,12 @@ public class ConfigFileService {
         return new Target(root, resolved, rel);
     }
 
-    /** Top-level compose.yaml and .env (case-insensitive, as the file system may be), the backup dir, and .git inside repo/. */
+    /** Top-level compose.yaml, .env and the rollback override (case-insensitive, as the file system may be), the backup dir, and .git inside repo/. */
     private static boolean hidden(String rel) {
         String first = rel.contains("/") ? rel.substring(0, rel.indexOf('/')) : rel;
         String lower = first.toLowerCase(Locale.ROOT);
-        if (rel.equals(first) && (lower.equals(ComposeFileRepository.COMPOSE_FILE) || lower.equals(ComposeFileRepository.ENV_FILE))) {
+        if (rel.equals(first) && (lower.equals(ComposeFileRepository.COMPOSE_FILE) || lower.equals(ComposeFileRepository.ENV_FILE)
+                || lower.equals(ComposeFileRepository.ROLLBACK_OVERRIDE_FILE))) {
             return true;
         }
         return lower.equals(BACKUP_DIR) || (lower.equals(ComposeFileRepository.REPO_DIR) && inGitDir(rel));

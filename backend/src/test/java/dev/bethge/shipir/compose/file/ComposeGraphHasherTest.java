@@ -184,6 +184,18 @@ class ComposeGraphHasherTest {
     }
 
     @Test
+    void rollbackOverrideIsListedAsUnhashedPath() {
+        assertThat(ComposeGraphHasher.unhashedPaths(dir)).contains(dir.resolve("compose.rollback.yaml"));
+    }
+
+    @Test
+    void symlinkToTheRollbackOverrideFailsClosed() throws Exception {
+        Files.writeString(dir.resolve("compose.rollback.yaml"), "services: {}");
+        Files.createSymbolicLink(dir.resolve("alias.yaml"), Path.of("compose.rollback.yaml"));
+        assertThat(ComposeGraphHasher.hash(dir)).isEmpty();
+    }
+
+    @Test
     void symlinkToANormalRepoFileIsStillFine() throws Exception {
         Files.createDirectories(dir.resolve("repo"));
         Files.writeString(dir.resolve("repo/app.env"), "A=1");

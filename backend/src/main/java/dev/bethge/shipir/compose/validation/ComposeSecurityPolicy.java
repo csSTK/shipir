@@ -80,7 +80,7 @@ public class ComposeSecurityPolicy {
 
     /**
      * Places where the compose configuration of the stored deployment points into a path the graph hash does not cover
-     * ({@code <dir>/.shipir-backups}, {@code <dir>/repo/.git}): resolved config values (bind sources, build contexts, ...)
+     * ({@code <dir>/.shipir-backups}, {@code <dir>/repo/.git}, {@code <dir>/compose.rollback.yaml}): resolved config values (bind sources, build contexts, ...)
      * and the raw {@code env_file}/{@code include}/{@code extends}/... targets. Empty = nothing references them. A deploy
      * that has references must not store a hash, since content there could change without changing the hash (shipr-kqbc.42).
      *

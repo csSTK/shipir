@@ -628,6 +628,12 @@ public class DeploymentRunService {
         return unrestricted;
     }
 
+    /**
+     * Files of a deployment directory that come from a stored version. The rollback override is not one of them: Shipir writes
+     * it only inside an image rollback, after this check, so one found beforehand was not written from a version (shipr-miho.4).
+     */
+    private static final java.util.Set<String> APPROVED_FILES = java.util.Set.of(ComposeFileRepository.COMPOSE_FILE, ComposeFileRepository.ENV_FILE);
+
     /** True when the deployment directory holds nothing but the files written from a stored version (FILE deployments only). */
     private boolean graphIsOnlyApprovedFiles(Deployment deployment) {
         if (deployment.getSourceType() != DeploymentSource.FILE) {
@@ -638,7 +644,7 @@ public class DeploymentRunService {
             return true;
         }
         try (var entries = Files.list(dir)) {
-            return entries.allMatch(p -> ComposeFileRepository.SHIPIR_WRITTEN_FILES.contains(p.getFileName().toString()));
+            return entries.allMatch(p -> APPROVED_FILES.contains(p.getFileName().toString()));
         } catch (IOException | RuntimeException e) {
             return false; // cannot tell: fail closed
         }

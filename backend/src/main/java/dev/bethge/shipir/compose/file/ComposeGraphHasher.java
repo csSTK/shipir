@@ -54,9 +54,13 @@ public final class ComposeGraphHasher {
     private ComposeGraphHasher() {
     }
 
-    /** The paths the hash skips (Git metadata of the checkout, config editor backups) as lexical paths below {@code dir}; they may not exist. */
+    /**
+     * The paths the hash skips (Git metadata of the checkout, config editor backups, the rollback override) as lexical paths
+     * below {@code dir}; they may not exist. A compose graph that references one of them must not store a hash.
+     */
     public static List<Path> unhashedPaths(Path dir) {
-        return List.of(dir.resolve(ComposeFileRepository.REPO_DIR).resolve(GIT_DIR), dir.resolve(BACKUP_DIR));
+        return List.of(dir.resolve(ComposeFileRepository.REPO_DIR).resolve(GIT_DIR), dir.resolve(BACKUP_DIR),
+                dir.resolve(ComposeFileRepository.ROLLBACK_OVERRIDE_FILE));
     }
 
     public static Optional<String> hash(Path dir) {
@@ -78,6 +82,7 @@ public final class ComposeGraphHasher {
             List<Path> skipped = new ArrayList<>();
             addIfPresent(skipped, dir.resolve(ComposeFileRepository.REPO_DIR).resolve(GIT_DIR));
             addIfPresent(skipped, dir.resolve(BACKUP_DIR));
+            addIfPresent(skipped, dir.resolve(ComposeFileRepository.ROLLBACK_OVERRIDE_FILE));
             update(md, dir, dir, realRoot, budget, skipped);
             return Optional.of(HexFormat.of().formatHex(md.digest()));
         } catch (IOException | RuntimeException | NoSuchAlgorithmException e) {
@@ -85,9 +90,9 @@ public final class ComposeGraphHasher {
         }
     }
 
-    /** Real paths of skipped directories, so a symlink cannot smuggle their (unhashed) content into the graph. */
+    /** Real paths of skipped directories and files, so a symlink cannot smuggle their (unhashed) content into the graph. */
     private static void addIfPresent(List<Path> skipped, Path p) throws IOException {
-        if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+        if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
             skipped.add(p.toRealPath());
         }
     }
