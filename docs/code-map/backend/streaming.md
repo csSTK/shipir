@@ -13,3 +13,5 @@
 - backend/src/main/java/dev/bethge/shipir/streaming/StreamViewers.java, backend/src/test/java/dev/bethge/shipir/streaming/{StreamViewersTest,StreamErrorCodeTest}.java: per-subscriber admin flag so a shared stream sends each viewer only the error codes they may see
 - backend/src/main/java/dev/bethge/shipir/streaming/{ChatTopicSubscriptions,ChatTopicAccess}.java, backend/src/test/java/dev/bethge/shipir/streaming/ChatTopicSubscriptionsRevalidateTest.java: /topic/chat/{id} subscription registry and access port (implemented by ai/chat), revoked subscriptions removed from the broker
 - backend/src/test/java/dev/bethge/shipir/streaming/RealServerLogin.java: test helper: cookie-jar login against a RANDOM_PORT server for real STOMP tests
+- backend/src/main/java/dev/bethge/shipir/streaming/SameOriginHandshakeInterceptor.java: /ws handshake: Origin must equal scheme (https if configured) plus Host header, no X-Forwarded-*
+- backend/src/test/java/dev/bethge/shipir/streaming/{SameOriginHandshakeInterceptorTest,WebSocketOriginHandshakeTest,WebSocketOriginHttpsHandshakeTest}.java: origin check unit and raw /ws upgrade tests

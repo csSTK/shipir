@@ -1,7 +1,9 @@
 package dev.bethge.shipir.common.config;
 
 import dev.bethge.shipir.streaming.CsrfHandshakeInterceptor;
+import dev.bethge.shipir.streaming.SameOriginHandshakeInterceptor;
 import dev.bethge.shipir.streaming.StompSecurityInterceptor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
@@ -11,8 +13,9 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 
 /**
  * STOMP over plain WebSocket at {@code /ws}. The handshake is an HTTP request and therefore goes through the
- * session-cookie security filter chain (unauthenticated: 401); cross-origin handshakes are refused (default
- * same-origin check). Frame-level rules (CSRF on CONNECT, subscription destinations) live in the inbound interceptor.
+ * session-cookie security filter chain (unauthenticated: 401); cross-origin handshakes are refused by
+ * {@link SameOriginHandshakeInterceptor} (Origin must equal scheme and Host header, port included). Frame-level
+ * rules (CSRF on CONNECT, subscription destinations) live in the inbound interceptor.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableWebSocketMessageBroker
@@ -20,13 +23,20 @@ class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final StompSecurityInterceptor stompSecurityInterceptor;
 
-    WebSocketConfig(StompSecurityInterceptor stompSecurityInterceptor) {
+    private final boolean https;
+
+    WebSocketConfig(StompSecurityInterceptor stompSecurityInterceptor,
+                    @Value("${shipir.security.https:false}") boolean https) {
         this.stompSecurityInterceptor = stompSecurityInterceptor;
+        this.https = https;
     }
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        registry.addEndpoint("/ws").addInterceptors(new CsrfHandshakeInterceptor());
+        // "*" switches off Spring's built-in origin check (it compares against the Host header without a proxy's port
+        // and against the plain-http hop); SameOriginHandshakeInterceptor is the check and runs before it.
+        registry.addEndpoint("/ws").setAllowedOriginPatterns("*")
+                .addInterceptors(new SameOriginHandshakeInterceptor(https), new CsrfHandshakeInterceptor());
     }
 
     @Override

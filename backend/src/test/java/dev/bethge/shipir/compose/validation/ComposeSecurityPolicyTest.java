@@ -62,6 +62,22 @@ class ComposeSecurityPolicyTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+            "{\"type\":\"/bin/echo\"}",
+            "{\"type\":\"model\",\"options\":{\"a\":\"b\"}}",
+            "\"p\""})
+    void deniesAProviderServiceInTheResolvedConfig(String provider) {
+        assertThat(check("{\"services\":{\"a\":{\"provider\":%s}}}".formatted(provider)))
+                .containsExactly("a: provider");
+    }
+
+    @Test
+    void doesNotFlagProviderLookalikes() {
+        assertThat(check("{\"x-provider\":{\"type\":\"sh\"},\"services\":{\"provider\":{\"image\":\"x\",\"labels\":{\"provider\":\"sh\"}}}}"))
+                .isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
             "{\"labels\":{\"com.docker.compose.project\":\"other\"}}|labels com.docker.compose.project",
             "{\"labels\":{\"com.docker.compose.service\":\"db\"}}|labels com.docker.compose.service",
             "{\"labels\":{\"COM.Docker.Compose.Project\":\"other\"}}|labels COM.Docker.Compose.Project",
