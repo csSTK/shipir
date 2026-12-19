@@ -26,6 +26,7 @@ import dev.bethge.shipir.compose.execution.ComposeExecutionService;
 import dev.bethge.shipir.compose.execution.ComposeOptions;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
+import dev.bethge.shipir.compose.validation.ComposeFileUnparseable;
 import dev.bethge.shipir.compose.validation.ComposeSecurityPolicy;
 import dev.bethge.shipir.compose.validation.ComposeValidationService;
 import dev.bethge.shipir.compose.validation.ValidationResult;
@@ -597,12 +598,17 @@ public class DeploymentService {
      * ({@code env_file}, {@code include}, {@code extends}, secrets/configs), since compose reads them on the Shipir server
      * (other deployments' {@code .env}, {@code /proc/self/environ}). Checked on the raw YAML because compose inlines
      * env_file contents; also keeps the file contents out of {@code docker compose config} error output.
+     * A file Shipir cannot parse (compose may accept it, e.g. multi-document YAML) is 400 INVALID_COMPOSE and never reaches compose.
      */
     void enforceFileAccess(UUID hostId, String name, Path composeFile, boolean unrestricted) {
         if (unrestricted) {
             return;
         }
         List<String> violations = policy.fileViolations(hostId, name, composeFile);
+        if (violations.stream().anyMatch(ComposeFileUnparseable::isUnparseable)) {
+            // what Shipir cannot parse never reaches compose (it might accept and open files): no compose output, no details
+            throw new DeploymentException(HttpStatus.BAD_REQUEST, "INVALID_COMPOSE", "The compose file is invalid");
+        }
         if (!violations.isEmpty()) {
             throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
                     "Files outside the deployment directory (env_file, include, extends, secrets, configs) need the ADMIN role",

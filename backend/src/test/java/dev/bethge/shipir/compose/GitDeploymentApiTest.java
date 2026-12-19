@@ -276,6 +276,24 @@ class GitDeploymentApiTest extends DeploymentTestBase {
         assertThat(commands).doesNotContain(ComposeCommand.UP);
     }
 
+    /** shipr-miho.7: a redeployed (pulled) multi-document file (Jackson cannot parse it, compose can) never reaches compose config. */
+    @Test
+    void operatorRedeployOfAMultiDocumentComposeFileIsBadRequestAndNeverRunsCompose() throws Exception {
+        Login operator = login("operator");
+        String body = mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
+                        .content(gitJson("gitdeployment", base + "/public.git", "main", "compose.yaml", null)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = JsonPath.read(body, "$.id");
+        commit("compose.yaml", YAML_A + "---\nservices:\n  a:\n    image: x\n    env_file: /etc/passwd\n");
+        commands.clear();
+
+        mvc.perform(operator.write(post(url() + "/" + id + "/git/redeploy"))).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_COMPOSE"))
+                .andExpect(jsonPath("$.details").isEmpty());
+
+        assertThat(commands).isEmpty();
+        assertThat(files.readCompose(hostId, "gitdeployment").orElseThrow()).isEqualTo(YAML_A);
+    }
+
     @Test
     void redeployPicksUpNewCommitAndDeploys() throws Exception {
         String cred = credential(TOKEN);
