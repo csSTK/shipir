@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.validation;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
 import dev.bethge.shipir.compose.execution.ComposeExecutionService;
@@ -60,7 +61,7 @@ class ComposeVolumeNamesRealDockerTest {
                     external: true
                     name: foreign
                 """.formatted(other), null);
-        String socket = "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath();
+        String socket = DockerSupport.socket();
         var endpoint = new DockerEndpoint.Local(socket);
 
         List<String> out = new ArrayList<>();

@@ -332,7 +332,9 @@ In fish, `source .env` fails on the `KEY=value` lines. Export them like this ins
 for line in (string match -rv '^\s*(#|$)' < .env); set -gx (string split -m 1 = $line); end
 ```
 
-Tests don't need these variables: they start their own throwaway PostgreSQL via Testcontainers.
+Tests don't need these variables: they start their own throwaway PostgreSQL via Testcontainers (or use the sandbox server, see below).
+
+**Which database the backend tests use:** by default `PostgresTestConfiguration` starts a throwaway `postgres:16-alpine` via Testcontainers (Docker required; CI and local runs). If the environment variable `TASKPOD_POSTGRES_JDBC_URL` is set (the Taskpod sandbox, which has a PostgreSQL server but no Docker, e.g. `jdbc:postgresql://127.0.0.1:5432/postgres?user=taskpod`), no container is started: each Spring test context and each migration test creates its own uniquely named `shipir_test_<uuid>` database on that server and drops it again when it closes, and Flyway migrates it as usual (`TestDatabase`). Tests that need the Docker daemon or the `docker` binary are skipped with a JUnit assumption when there is none (`DockerSupport`); CI still runs them. The sandbox's JVM cannot self-attach Mockito's agent, so run the suite there with the agent loaded at startup: `./backend/mvnw -f backend/pom.xml verify -DargLine="-javaagent:$(ls ~/.m2/repository/org/mockito/mockito-core/*/mockito-core-*.jar | grep -v sources | tail -1)"`.
 
 The backend is organized package-by-feature under `backend/src/main/java/dev/bethge/shipir/`.
 

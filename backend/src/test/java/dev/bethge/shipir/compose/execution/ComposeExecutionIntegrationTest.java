@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.execution;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.docker.DockerEndpoint;
@@ -35,7 +36,7 @@ class ComposeExecutionIntegrationTest {
         UUID hostId = UUID.randomUUID();
         String name = "shipir-it-" + UUID.randomUUID().toString().substring(0, 8);
         files.write(hostId, name, "services:\n  sleeper:\n    image: busybox:1.36\n    command: sleep 300\n", null);
-        var endpoint = new DockerEndpoint.Local("unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        var endpoint = new DockerEndpoint.Local(DockerSupport.socket());
         try {
             List<String> up = new ArrayList<>();
             ComposeProcessResult upResult = service.execute(hostId, name, ComposeCommand.UP, endpoint, up::add);
@@ -66,6 +67,7 @@ class ComposeExecutionIntegrationTest {
 
     @Test
     void failingCommandMapsExitCode() {
+        DockerSupport.assumeComposeCli();
         var files = new ComposeFileRepository(new DeploymentProperties(tmp.resolve("deployments2")));
         var service = new ComposeExecutionService(files, new ComposeProperties(Duration.ofSeconds(30), java.util.List.of()), List::of);
         UUID hostId = UUID.randomUUID();
@@ -89,7 +91,7 @@ class ComposeExecutionIntegrationTest {
         UUID hostId = UUID.randomUUID();
         String name = "shipir-it-" + UUID.randomUUID().toString().substring(0, 8);
         files.write(hostId, name, "services:\n  sleeper:\n    image: busybox:1.36\n    command: sleep 300\n", null);
-        String socket = "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath();
+        String socket = DockerSupport.socket();
         var endpoint = new DockerEndpoint.Local(socket);
         try {
             assertThat(service.execute(hostId, name, ComposeCommand.UP, endpoint, l -> { }).success()).isTrue();

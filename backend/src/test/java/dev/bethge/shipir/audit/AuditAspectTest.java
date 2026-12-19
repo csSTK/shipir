@@ -1,5 +1,6 @@
 package dev.bethge.shipir.audit;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.PasswordResetCodeSender;
 import dev.bethge.shipir.auth.Role;
@@ -138,7 +139,7 @@ class AuditAspectTest {
     @DynamicPropertySource
     static void dockerSocket(DynamicPropertyRegistry registry) {
         registry.add("shipir.docker.local-socket",
-                () -> "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+                () -> DockerSupport.socket());
     }
 
     @Autowired
@@ -275,6 +276,7 @@ class AuditAspectTest {
 
     @Test
     void hostCreateRenameDeleteWriteOneRowEach() throws Exception {
+        DockerSupport.assumeAvailable();
         Session s = loggedIn("admin");
         MvcResult created = send(s, post("/api/hosts")
                 .content("{\"name\":\"local\",\"connectionType\":\"LOCAL\"}"));
@@ -294,6 +296,7 @@ class AuditAspectTest {
 
     @Test
     void failedHostActionWritesFailureRow() throws Exception {
+        DockerSupport.assumeAvailable();
         Session s = loggedIn("admin");
         // the setup gate only lets an admin without any environment create one
         send(s, post("/api/hosts").content("{\"name\":\"local\",\"connectionType\":\"LOCAL\"}"));

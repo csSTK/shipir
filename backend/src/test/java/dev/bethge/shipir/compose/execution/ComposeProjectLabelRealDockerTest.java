@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.execution;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.docker.DockerEndpoint;
@@ -49,7 +50,7 @@ class ComposeProjectLabelRealDockerTest {
                       com.docker.compose.project: %s
                       com.docker.compose.service: forged-service
                 """.formatted(forged), null);
-        String socket = "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath();
+        String socket = DockerSupport.socket();
         var endpoint = new DockerEndpoint.Local(socket);
         try {
             List<String> up = new ArrayList<>();
@@ -85,7 +86,7 @@ class ComposeProjectLabelRealDockerTest {
                 """, null);
         java.nio.file.Files.writeString(files.deploymentDir(hostId, name).resolve("labels.env"),
                 "com.docker.compose.project=victim\n");
-        var endpoint = new DockerEndpoint.Local("unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        var endpoint = new DockerEndpoint.Local(DockerSupport.socket());
 
         List<String> violations = new ComposeSecurityPolicy(service, files, org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.VolumeService.class)).violations(hostId, name, endpoint, null);
 

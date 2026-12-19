@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.compose.dto.DeploymentRunResponse;
 import dev.bethge.shipir.compose.dto.DeploymentCreateRequest;
@@ -41,8 +42,7 @@ class DeploymentRealDeployTest {
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("shipir.stacks.base-dir", BASE_DIR::toString);
-        registry.add("shipir.docker.local-socket", () -> "unix://"
-                + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        registry.add("shipir.docker.local-socket", () -> DockerSupport.socket());
     }
 
     @Autowired

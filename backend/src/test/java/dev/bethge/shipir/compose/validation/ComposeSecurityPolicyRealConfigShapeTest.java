@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.validation;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
 import dev.bethge.shipir.compose.execution.ComposeExecutionService;
@@ -53,7 +54,7 @@ class ComposeSecurityPolicyRealConfigShapeTest {
                       - ./data:/d
                       - /var/run/docker.sock:/s
                 """, null);
-        var endpoint = new DockerEndpoint.Local("unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        var endpoint = new DockerEndpoint.Local(DockerSupport.socket());
 
         List<String> out = new ArrayList<>();
         ComposeProcessResult r = execution.execute(hostId, name, ComposeCommand.CONFIG_JSON, endpoint, out::add, null, null,

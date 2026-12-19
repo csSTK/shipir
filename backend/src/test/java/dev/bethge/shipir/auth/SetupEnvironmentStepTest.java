@@ -1,5 +1,6 @@
 package dev.bethge.shipir.auth;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,7 +39,7 @@ class SetupEnvironmentStepTest {
     @DynamicPropertySource
     static void dockerSocket(DynamicPropertyRegistry registry) {
         registry.add("shipir.docker.local-socket",
-                () -> "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+                () -> DockerSupport.socket());
     }
 
     @Autowired
@@ -116,6 +117,7 @@ class SetupEnvironmentStepTest {
 
     @Test
     void environmentStepAllowsOnlyConnectionTestAndCreateOnHosts() throws Exception {
+        DockerSupport.assumeAvailable();
         MockHttpSession session = adminAtEnvironmentStep();
 
         mvc.perform(write(post("/api/hosts/connection-test"), session).contentType(APPLICATION_JSON)
@@ -134,6 +136,7 @@ class SetupEnvironmentStepTest {
 
     @Test
     void creatingTheFirstHostEndsSetup() throws Exception {
+        DockerSupport.assumeAvailable();
         MockHttpSession session = adminAtEnvironmentStep();
 
         mvc.perform(write(post("/api/hosts"), session).contentType(APPLICATION_JSON).content(LOCAL))

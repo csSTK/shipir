@@ -1,5 +1,7 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
+import org.junit.jupiter.api.BeforeEach;
 import dev.bethge.shipir.SetupGateFixture;
 import com.github.dockerjava.api.DockerClient;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class HostResourceDeleteRealDockerTest extends HostApiTestBase {
 
     private final DockerClient docker = DockerClientFactory.lazyClient();
+
+    @BeforeEach
+    void requireDocker() {
+        DockerSupport.assumeAvailable();
+    }
 
     private String localHostId() {
         SetupGateFixture.resetWithAdminHost(jdbc, "local");

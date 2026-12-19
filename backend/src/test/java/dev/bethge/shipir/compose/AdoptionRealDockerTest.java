@@ -27,15 +27,17 @@ class AdoptionRealDockerTest extends DeploymentTestBase {
         return out.trim();
     }
 
+    private static boolean dockerAvailable() {
+        try {
+            return new ProcessBuilder("docker", "info").redirectErrorStream(true).start().waitFor() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @BeforeEach
     void startLabelledContainer() throws Exception {
-        boolean docker;
-        try {
-            docker = new ProcessBuilder("docker", "info").redirectErrorStream(true).start().waitFor() == 0;
-        } catch (Exception e) {
-            docker = false;
-        }
-        Assumptions.assumeTrue(docker, "Docker not available");
+        Assumptions.assumeTrue(dockerAvailable(), "Docker not available");
         run("docker", "rm", "-f", PROJECT + "-web-1");
         run("docker", "run", "-d", "--name", PROJECT + "-web-1", "--label", "com.docker.compose.project=" + PROJECT,
                 "--label", "com.docker.compose.service=web", "busybox", "sleep", "300");
@@ -43,6 +45,9 @@ class AdoptionRealDockerTest extends DeploymentTestBase {
 
     @AfterEach
     void removeContainer() throws Exception {
+        if (!dockerAvailable()) {
+            return;
+        }
         run("docker", "rm", "-f", PROJECT + "-web-1");
     }
 

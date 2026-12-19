@@ -6,7 +6,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import dev.bethge.shipir.TestDatabase;
 
 import java.util.List;
 import java.util.UUID;
@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class RenameStacksToDeploymentsMigrationTest {
 
-    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+    static TestDatabase postgres = TestDatabase.create();
     static JdbcTemplate jdbc;
 
     static UUID host;

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.docker.client;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
@@ -31,7 +32,7 @@ class ImagePullIntegrationTest {
     void setUp() {
         Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
                 "No Docker daemon available, skipping Docker integration test");
-        String socket = "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath();
+        String socket = DockerSupport.socket();
         manager = new DockerHostConnectionManager(new DockerProperties(socket, Duration.ofSeconds(3), Duration.ofSeconds(20)));
         endpoint = manager.localEndpoint();
         service = new ImageServiceImpl(manager);

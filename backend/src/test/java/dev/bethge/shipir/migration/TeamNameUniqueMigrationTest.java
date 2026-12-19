@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import dev.bethge.shipir.TestDatabase;
 
 import java.util.List;
 
@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TeamNameUniqueMigrationTest {
 
-    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+    static TestDatabase postgres = TestDatabase.create();
     static JdbcTemplate jdbc;
 
     @BeforeAll

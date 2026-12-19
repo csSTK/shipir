@@ -1,5 +1,6 @@
 package dev.bethge.shipir.proxy;
 
+import dev.bethge.shipir.DockerSupport;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import dev.bethge.shipir.PostgresTestConfiguration;
@@ -36,8 +37,7 @@ class ProxyRouteReconcilerIntegrationTest {
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
-        registry.add("shipir.docker.local-socket", () -> "unix://"
-                + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        registry.add("shipir.docker.local-socket", () -> DockerSupport.socket());
     }
 
     @Autowired

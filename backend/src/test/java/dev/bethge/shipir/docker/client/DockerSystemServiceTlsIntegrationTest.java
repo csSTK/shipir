@@ -1,5 +1,6 @@
 package dev.bethge.shipir.docker.client;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerEndpoint.TlsMaterial;
@@ -51,6 +52,7 @@ class DockerSystemServiceTlsIntegrationTest {
 
     @BeforeAll
     static void startDaemon() {
+        DockerSupport.assumeAvailable();
         ca = TestPki.ca("shipir-test-ca", KeyType.EC);
         Issued server = TestPki.server(ca, "dind", KeyType.RSA, List.of("localhost"), List.of());
         dind = new GenericContainer<>("docker:dind")

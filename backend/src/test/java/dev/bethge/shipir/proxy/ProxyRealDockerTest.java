@@ -1,5 +1,6 @@
 package dev.bethge.shipir.proxy;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.User;
@@ -73,8 +74,7 @@ class ProxyRealDockerTest {
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("shipir.stacks.base-dir", BASE_DIR::toString);
-        registry.add("shipir.docker.local-socket", () -> "unix://"
-                + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        registry.add("shipir.docker.local-socket", () -> DockerSupport.socket());
     }
 
     @Autowired

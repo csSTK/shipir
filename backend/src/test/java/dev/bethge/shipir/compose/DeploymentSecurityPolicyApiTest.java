@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.file.ComposeGraphHasher;
 import com.jayway.jsonpath.JsonPath;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
@@ -147,6 +148,7 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
 
     @Test
     void operatorMayUseNamedVolumesAndPlainServices() throws Exception {
+        DockerSupport.assumeAvailable();
         create(login("operator"), "fine", "services:\n  x:\n    image: nginx\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n");
     }
 

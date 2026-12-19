@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +47,7 @@ class HostTagApiTest extends HostApiTestBase {
 
     @Test
     void createStoresNormalisedTagsAndReturnsThemSorted() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content(LOCAL.formatted("Local", ",\"tags\":[\"staging\",\" Prod \",\"prod\"]")))
@@ -59,6 +61,7 @@ class HostTagApiTest extends HostApiTestBase {
 
     @Test
     void createWithoutTagsReturnsEmptyList() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content(LOCAL.formatted("Local", "")))
@@ -266,6 +269,7 @@ class HostTagApiTest extends HostApiTestBase {
 
     @Test
     void createWithTagsAuditsTheTagsOnTheCreateRow() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content(LOCAL.formatted("Local", ",\"tags\":[\"prod\"]")))
@@ -293,6 +297,7 @@ class HostTagApiTest extends HostApiTestBase {
 
     @Test
     void tagsAreReturnedInHostListAndOverview() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content(LOCAL.formatted("Local", ",\"tags\":[\"prod\"]")))
