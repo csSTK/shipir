@@ -21,8 +21,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 /** An unexpected failure while evaluating a reset code must keep the provisional count (fail closed). */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(PostgresTestConfiguration.class)
+@Import({PostgresTestConfiguration.class, LoginThrottleFailClosedTest.DeliveringSender.class})
 class LoginThrottleFailClosedTest {
+
+    @org.springframework.boot.test.context.TestConfiguration
+    static class DeliveringSender {
+        @org.springframework.context.annotation.Bean
+        @org.springframework.context.annotation.Primary
+        PasswordResetCodeSender deliveringSender() {
+            return (user, code) -> { };
+        }
+    }
 
     @Autowired
     private MockMvc mvc;

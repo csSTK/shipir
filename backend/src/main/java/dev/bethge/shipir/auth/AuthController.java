@@ -190,9 +190,12 @@ class AuthController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Always 202, whether or not the user exists, so the response never reveals accounts. */
+    /** 404 without a delivering sender (nothing stored, throttle untouched). Otherwise always 202, whether or not the user exists, so the response never reveals accounts. */
     @PostMapping("/password-reset/request")
     ResponseEntity<?> requestPasswordReset(@Valid @RequestBody PasswordResetRequest body, HttpServletRequest request) {
+        if (!passwordResetService.isAvailable()) {
+            return ResponseEntity.notFound().build();
+        }
         String address = clientAddress.resolve(request);
         // Every request counts, known user or not, so the limit cannot be used to find accounts.
         LoginThrottle.Admission admission = throttle.admit(LoginThrottle.Scope.RESET, body.username(), address);
@@ -209,6 +212,9 @@ class AuthController {
     @Auditable(action = "PASSWORD_RESET_CONFIRM", targetType = "USER", username = "#body.username()")
     ResponseEntity<?> confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest body,
                                            HttpServletRequest request) {
+        if (!passwordResetService.isAvailable()) {
+            return ResponseEntity.notFound().build();
+        }
         String address = clientAddress.resolve(request);
         LoginThrottle.Admission admission = throttle.admit(LoginThrottle.Scope.RESET, body.username(), address);
         if (!admission.admitted()) {

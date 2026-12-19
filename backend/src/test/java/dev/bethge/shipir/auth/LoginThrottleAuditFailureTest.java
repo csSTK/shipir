@@ -20,8 +20,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(PostgresTestConfiguration.class)
+@Import({PostgresTestConfiguration.class, LoginThrottleAuditFailureTest.DeliveringSender.class})
 class LoginThrottleAuditFailureTest {
+
+    @org.springframework.boot.test.context.TestConfiguration
+    static class DeliveringSender {
+        @org.springframework.context.annotation.Bean
+        @org.springframework.context.annotation.Primary
+        PasswordResetCodeSender deliveringSender() {
+            return (user, code) -> { };
+        }
+    }
 
     @Autowired
     MockMvc mvc;

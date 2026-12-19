@@ -50,6 +50,12 @@ class LoginThrottleApiTest {
         MutableClock mutableClock() {
             return new MutableClock(Instant.parse("2030-01-01T10:00:00Z"));
         }
+
+        @Bean
+        @Primary
+        PasswordResetCodeSender deliveringSender() {
+            return (user, code) -> { };
+        }
     }
 
     @Autowired

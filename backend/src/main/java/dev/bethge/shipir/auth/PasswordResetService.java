@@ -12,11 +12,15 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
-/** Self-service password reset with a short-lived one-time code. Never logs codes or passwords. */
+/**
+ * Self-service password reset with a short-lived one-time token (256 bit, only its hash is stored). Offered only when
+ * a sender that really delivers is configured. Never logs tokens or passwords.
+ */
 @Service
 @EnableConfigurationProperties(PasswordResetProperties.class)
 class PasswordResetService {
@@ -48,17 +52,31 @@ class PasswordResetService {
         this.sessions = sessions;
     }
 
-    /** Unknown usernames and SSO users (no local password) are a silent no-op. Earlier open codes of the user become invalid. */
+    /** Whether reset codes are issued and accepted at all: only with a sender that can deliver them. */
+    boolean isAvailable() {
+        return sender.deliversCodes();
+    }
+
+    /** Unknown usernames and SSO users (no local password) are a silent no-op. Earlier open codes of the user become invalid.
+     * Over the per-account budget (issued codes per window) the request is a silent no-op too. */
     @Transactional
     void requestReset(String username) {
+        if (!isAvailable()) {
+            return;
+        }
         Optional<User> found = users.findByUsername(username);
         if (found.isEmpty() || found.get().isExternal()) {
             return;
         }
         User user = found.get();
         Instant now = clock.instant();
+        if (codes.countIssuedSince(user.getId(), now.minus(properties.budgetWindow())) >= properties.maxIssuedCodes()) {
+            return;
+        }
         codes.invalidateOpenCodes(user.getId(), now);
-        String code = "%06d".formatted(RANDOM.nextInt(1_000_000));
+        byte[] bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        String code = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         codes.save(new PasswordResetCode(user.getId(), sha256Hex(code), now.plus(properties.codeTtl()), now));
         sender.send(user, code);
     }
@@ -69,6 +87,9 @@ class PasswordResetService {
      */
     @Transactional(noRollbackFor = InvalidResetCodeException.class)
     void confirmReset(String username, String code, String newPassword) {
+        if (!isAvailable()) {
+            throw new InvalidResetCodeException();
+        }
         User user = users.findByUsername(username).orElseThrow(InvalidResetCodeException::new);
         if (user.isExternal()) {
             throw new InvalidResetCodeException();
@@ -76,6 +97,11 @@ class PasswordResetService {
         Instant now = clock.instant();
         PasswordResetCode open = codes.findLatestOpen(user.getId(), now, properties.maxAttempts())
                 .orElseThrow(InvalidResetCodeException::new);
+        // The code row is locked, so the budget check and the attempt count below are exact per account.
+        if (codes.sumFailedAttemptsSince(user.getId(), now.minus(properties.budgetWindow()))
+                >= properties.maxFailedGuesses()) {
+            throw new InvalidResetCodeException();
+        }
         boolean matches = MessageDigest.isEqual(
                 sha256Hex(code).getBytes(StandardCharsets.UTF_8), open.getCodeHash().getBytes(StandardCharsets.UTF_8));
         if (!matches) {
