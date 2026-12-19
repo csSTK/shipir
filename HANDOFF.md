@@ -67,6 +67,8 @@ Epic shipr-m15h (managed reverse proxy): `V40__create_proxy_tables` (`proxy_inst
 
 Epic shipr-yxln (vulnerability scanning): `V46__create_vulnerability_scans` (`vulnerability_scans` per image ID, `vulnerability_findings`, `docker_hosts.vulnerability_scan_enabled`, notification type `VULNERABILITIES_FOUND`) and `V47__add_vulnerability_scans_baseline_at` are implemented.
 
+Epic shipr-wipv (harden proxy): `V48__add_proxy_container_ids` (`proxy_instances.container_id`, `proxy_routes.container_id` and `deployment_id` ON DELETE SET NULL) is implemented.
+
 ## Review notes (decided)
 
 - **Decided:** all timestamp columns use `TIMESTAMPTZ` (implemented in V1-V4). The drafts used `TIMESTAMP`; `TIMESTAMPTZ` is the usual recommendation in PostgreSQL to avoid time-zone ambiguity, and it maps cleanly to `Instant`/`OffsetDateTime` in Java.

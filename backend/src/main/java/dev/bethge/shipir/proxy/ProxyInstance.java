@@ -48,6 +48,10 @@ public class ProxyInstance {
     @Column(name = "dns_credentials_hint", length = 255)
     private String dnsCredentialsHint;
 
+    /** Docker container id of the managed proxy, recorded by Shipir after its own proxy runs; null until then. */
+    @Column(name = "container_id", length = 64)
+    private String containerId;
+
     @Column(name = "custom_config", nullable = false)
     private String customConfig = "";
 
@@ -113,6 +117,8 @@ public class ProxyInstance {
     public UUID getId() { return id; }
     public UUID getHostId() { return hostId; }
     public UUID getDeploymentId() { return deploymentId; }
+    public String getContainerId() { return containerId; }
+    public void setContainerId(String containerId) { this.containerId = containerId; }
     public ProxyType getType() { return type; }
     public String getAcmeEmail() { return acmeEmail; }
     public CertMode getDefaultCertMode() { return defaultCertMode; }

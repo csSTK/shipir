@@ -40,6 +40,14 @@ public class ProxyRoute {
     @Column(name = "container_name", nullable = false, length = 255)
     private String containerName;
 
+    /** Id of the container the route is bound to; containerName stays for display and legacy name binding. */
+    @Column(name = "container_id", length = 64)
+    private String containerId;
+
+    /** The Shipir deployment that owns the routed container; null for standalone containers. */
+    @Column(name = "deployment_id")
+    private UUID deploymentId;
+
     @Column(name = "target_port", nullable = false)
     private int targetPort;
 
@@ -125,6 +133,10 @@ public class ProxyRoute {
     public String getHostname() { return hostname; }
     public List<String> getAliases() { return aliases; }
     public String getContainerName() { return containerName; }
+    public String getContainerId() { return containerId; }
+    public void setContainerId(String containerId) { this.containerId = containerId; }
+    public UUID getDeploymentId() { return deploymentId; }
+    public void setDeploymentId(UUID deploymentId) { this.deploymentId = deploymentId; }
     public int getTargetPort() { return targetPort; }
     public BackendScheme getBackendScheme() { return backendScheme; }
     public String getPathPrefix() { return pathPrefix; }

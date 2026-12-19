@@ -71,6 +71,46 @@ class ProxyRepositoryIntegrationTest {
         assertThat(loaded.isRedirectHttps()).isFalse();
     }
 
+    private UUID newDeployment(UUID host) {
+        UUID owner = jdbc.queryForObject("SELECT owner_user_id FROM docker_hosts WHERE id = ?", UUID.class, host);
+        return jdbc.queryForObject("INSERT INTO deployments (name, host_id, compose_file_path, created_by) "
+                + "VALUES ('proxy-app', ?, 'x', ?) RETURNING id", UUID.class, host, owner);
+    }
+
+    @Test
+    void containerIdsAndRouteDeploymentRoundTrip() {
+        UUID host = newHost("h1");
+        UUID deployment = newDeployment(host);
+        ProxyInstance proxy = ProxyInstance.create(host, ProxyType.TRAEFIK, "a@example.com", CertMode.ACME_HTTP);
+        proxy.setContainerId("c".repeat(64));
+        instances.saveAndFlush(proxy);
+        ProxyRoute r = route(host, "app.example.com");
+        r.setContainerId("d".repeat(64));
+        r.setDeploymentId(deployment);
+        routes.saveAndFlush(r);
+
+        evict();
+        assertThat(instances.findById(proxy.getId()).orElseThrow().getContainerId()).isEqualTo("c".repeat(64));
+        ProxyRoute loaded = routes.findById(r.getId()).orElseThrow();
+        assertThat(loaded.getContainerId()).isEqualTo("d".repeat(64));
+        assertThat(loaded.getDeploymentId()).isEqualTo(deployment);
+    }
+
+    @Test
+    void deletingTheDeploymentKeepsTheRouteAndClearsItsDeploymentId() {
+        UUID host = newHost("h1");
+        UUID deployment = newDeployment(host);
+        ProxyRoute r = route(host, "app.example.com");
+        r.setDeploymentId(deployment);
+        routes.saveAndFlush(r);
+
+        jdbc.update("DELETE FROM deployments WHERE id = ?", deployment);
+        evict();
+        ProxyRoute loaded = routes.findById(r.getId()).orElseThrow();
+        assertThat(loaded.getDeploymentId()).isNull();
+        assertThat(loaded.getContainerId()).isNull();
+    }
+
     @Test
     void hostnameIsUniquePerHostButNotAcrossHosts() {
         UUID a = newHost("ha");
