@@ -110,6 +110,18 @@ public class ProxyInstance {
         touch();
     }
 
+    /**
+     * Whether a container is this proxy: the recorded id decides once it is known (an image can carry any compose
+     * label, so labels prove nothing). Before the id is recorded the proxy project's label still excludes a container,
+     * which errs on the side of not publishing or attaching it.
+     */
+    public boolean isProxyContainer(String id, String composeProject) {
+        if (containerId != null) {
+            return containerId.equals(id);
+        }
+        return ProxySyncService.PROXY_DEPLOYMENT.equals(composeProject);
+    }
+
     private void touch() {
         this.updatedAt = Instant.now();
     }

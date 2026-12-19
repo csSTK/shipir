@@ -42,6 +42,7 @@ const route = {
   responseHeaders: {},
   advancedActive: false,
   containerState: 'running',
+  detached: false,
 }
 const candidates = [
   { containerName: 'web', image: 'nginx:1', state: 'running', ports: [8080], suggestedPort: 8080, published: false },

@@ -980,6 +980,9 @@ public class DeploymentRunService {
             runError = "COMPOSE_UNAVAILABLE";
             sink.accept("docker compose could not be run");
         }
+        if (current != null) {
+            publishRunCompleted(deployment); // containers may be recreated whatever the outcome
+        }
         try {
             boolean ok = success;
             // An automatic update whose pull failed touched no container: the deployment keeps its status.
@@ -1022,6 +1025,16 @@ public class DeploymentRunService {
         PullUpdateOutcome outcome = new PullUpdateOutcome(success, success ? null : failedStep != null ? failedStep : "ERROR");
         streams.complete(runId, success ? RunStatus.DONE : RunStatus.FAILED);
         return outcome;
+    }
+
+    /** Lets the managed proxy rebind the routes of containers this run recreated; a failure must not fail the run. */
+    private void publishRunCompleted(Deployment deployment) {
+        try {
+            events.publishEvent(new DeploymentRunCompletedEvent(deployment.getHostId(), deployment.getId(),
+                    deployment.getName()));
+        } catch (RuntimeException e) {
+            log.warn("Could not publish run event of deployment {}: {}", deployment.getId(), e.toString());
+        }
     }
 
     private void publishRunFailed(Deployment deployment, String failedStep, Integer exitCode, boolean timedOut,

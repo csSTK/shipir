@@ -45,6 +45,7 @@ import dev.bethge.shipir.common.stream.RunOutput;
 import dev.bethge.shipir.common.stream.RunStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -85,13 +86,15 @@ public class HostResourcesService {
 
     private final EgressPolicy egress;
     private final SystemManagedGuard systemManaged;
+    private final ApplicationEventPublisher events;
 
     HostResourcesService(DockerHostRepository hosts, HostEndpointResolver endpoints, ContainerService containers,
                          ImageService images, NetworkService networks, VolumeService volumes,
                          ManagedDeploymentLookup managedDeployments, CurrentAccess access,
                          RunOutput streams, RegistryAuthSource registryAuths,
                          ImageUpdateStore imageUpdates, DockerSystemService system, EgressPolicy egress,
-                         SystemManagedGuard systemManaged) {
+                         SystemManagedGuard systemManaged, ApplicationEventPublisher events) {
+        this.events = events;
         this.systemManaged = systemManaged;
         this.system = system;
         this.egress = egress;
@@ -655,7 +658,10 @@ public class HostResourcesService {
         ContainerCreateSpec spec = authorizedSpec(hostId, request);
         ContainerDetailsDto existing = requireNotComposeManaged(hostId, containerId);
         ContainerCreateSpec named = withName(spec, existing.name());
-        return call(hostId, (id, endpoint) -> containers.recreateContainer(id, endpoint, containerId, named));
+        CreatedResourceDto created = call(hostId, (id, endpoint) -> containers.recreateContainer(id, endpoint, containerId, named));
+        // routes of the managed proxy follow the new container: this is the one recreate path Shipir does itself
+        events.publishEvent(new ContainerRecreatedEvent(hostId, containerId, created.id()));
+        return created;
     }
 
     /** Creates a new container from the edited spec of an existing one; the original is not touched. */

@@ -226,9 +226,15 @@ public class ProxySyncService {
     private void doSync(UUID hostId) {
         ProxyInstance instance = instances.findByHostId(hostId).orElseThrow(
                 () -> new ProxyException(HttpStatus.NOT_FOUND, "PROXY_NOT_FOUND", "No managed proxy on this environment"));
-        List<ContainerFileWrite> writes = buildWrites(instance, routes.findByHostId(hostId),
-                certificates.findByHostId(hostId));
         DockerEndpoint endpoint = access.endpoint(hostId);
+        List<ContainerDto> present;
+        try {
+            present = containers.listContainers(hostId, endpoint);
+        } catch (DockerConnectionException e) {
+            throw failed("The proxy configuration could not be written (" + ViewerErrorCodes.forViewer(e.getCode(), access.isAdmin()) + ")");
+        }
+        List<ContainerFileWrite> writes = buildWrites(instance, renderable(routes.findByHostId(hostId), present),
+                certificates.findByHostId(hostId));
         try {
             ContainerDto proxy = findContainer(hostId, endpoint, instance);
             boolean running = "running".equals(proxy.state());
@@ -273,6 +279,16 @@ public class ProxySyncService {
             }
             throw writeFailure;
         }
+    }
+
+    /**
+     * Routes that point at the container they were bound to. A route whose container is gone, or whose name another
+     * container holds now, is left out: the proxy must not forward to whatever answers to that name. A legacy route
+     * without an id is rendered by name until the reconciler binds it.
+     */
+    static List<ProxyRoute> renderable(List<ProxyRoute> all, List<ContainerDto> present) {
+        return all.stream().filter(r -> r.getContainerId() == null || present.stream()
+                .anyMatch(c -> r.getContainerId().equals(c.id()) && r.getContainerName().equals(c.name()))).toList();
     }
 
     /** Certificates first, then the custom file, the generated file last (it is the one that refers to the rest). */

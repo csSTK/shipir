@@ -18,6 +18,7 @@ const route: ProxyRoute = {
   responseHeaders: { 'X-Frame-Options': 'DENY' },
   advancedActive: true,
   containerState: 'running',
+  detached: false,
 }
 
 describe('advancedPayload', () => {

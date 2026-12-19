@@ -251,6 +251,12 @@ public class DeploymentService {
         git.validateUrl(r.repoUrl());
         // validate and store the same trimmed ref, so a padded input can never pass validation and then be used unchecked
         String ref = GitRepositoryService.validateRef(r.ref());
+        // only an ADMIN attaches a stored credential (it is the ADMIN's approval of this repository); checked first, so an
+        // unknown id is refused the same way and no authenticated fetch can happen
+        if (r.credentialId() != null && !access.isAdmin()) {
+            throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "Only an ADMIN may attach a stored Git credential to a repository");
+        }
         // before the row exists: a credential for another host is a 400, the token is never read for it
         git.requireCredentialForUrl(r.credentialId(), r.repoUrl());
         String envText = renderEnv(r.env());
@@ -762,7 +768,8 @@ public class DeploymentService {
 
     private DeploymentDetailResponse toDetail(Deployment s, String yaml, List<String> envKeys) {
         GitInfo gitInfo = s.getSourceType() == DeploymentSource.GIT
-                ? new GitInfo(s.getGitRepoUrl(), s.getGitRef(), s.getGitComposePath(), s.getGitCredentialId(),
+                ? new GitInfo(s.getGitRepoUrl(), s.getGitRef(), s.getGitComposePath(),
+                        access.isAdmin() ? s.getGitCredentialId() : null,
                         s.getLastCommitSha(), s.isAutoUpdateEnabled(), s.getAutoUpdateIntervalSeconds(),
                         s.getLastPolledAt(), s.getLastPollError())
                 : null;

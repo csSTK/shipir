@@ -86,6 +86,9 @@ class DeploymentPullUpdateApiTest extends DeploymentTestBase {
                 .isEqualTo("RUNNING");
         verify(streams, timeout(5000)).complete(runId, RunStatus.DONE);
         assertThat(audit()).contains("DEPLOYMENT_PULL_UPDATE:SUCCESS", "DEPLOYMENT_PULL_UPDATE_RESULT:SUCCESS");
+        assertThat(appEvents.stream(DeploymentRunCompletedEvent.class)).as("proxy routes follow the recreated containers")
+                .anySatisfy(e -> assertThat(e.deploymentId().toString()).isEqualTo(id))
+                .allSatisfy(e -> assertThat(e.project()).isEqualTo("web"));
     }
 
     @Test

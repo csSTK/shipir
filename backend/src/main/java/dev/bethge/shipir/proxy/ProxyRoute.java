@@ -120,6 +120,12 @@ public class ProxyRoute {
         this.updatedAt = Instant.now();
     }
 
+    /** Binds the route to the container Shipir knows: its id and the deployment that owns it (null: standalone). */
+    public void bind(String containerId, UUID deploymentId) {
+        this.containerId = containerId;
+        this.deploymentId = deploymentId;
+    }
+
     /** Hostname followed by all aliases: every name this route answers to. */
     public List<String> allNames() {
         List<String> names = new ArrayList<>();

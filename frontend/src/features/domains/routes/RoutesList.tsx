@@ -61,7 +61,13 @@ export function RoutesList({ hostId, canPublish }: { hostId: string; canPublish:
       render: (r) => (
         <span className="routes__container">
           {r.containerName}
-          {r.containerState === null && <Badge tone="warn">{t('RoutesList.containerMissing')}</Badge>}
+          {r.detached ? (
+            <span title={t('RoutesList.detachedHint')}>
+              <Badge tone="warn">{t('RoutesList.detached')}</Badge>
+            </span>
+          ) : (
+            r.containerState === null && <Badge tone="warn">{t('RoutesList.containerMissing')}</Badge>
+          )}
         </span>
       ),
       sortValue: (r) => r.containerName,

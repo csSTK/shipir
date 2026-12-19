@@ -83,10 +83,36 @@ public class ProxyRouteService {
         boolean full = currentAccess.hostFullyVisible(hostId);
         Map<String, UUID> managed = full ? Map.of() : managedDeployments.managedDeploymentIds(hostId);
         return routes.findByHostId(hostId).stream()
-                .filter(r -> full || visibleContainer(hostId, managed, byName.get(r.getContainerName())))
+                .filter(r -> full || visibleRoute(hostId, managed, r, bound(r, byName)))
                 .sorted(java.util.Comparator.comparing(ProxyRoute::getHostname))
-                .map(r -> view(r, defaultMode, byName.get(r.getContainerName())))
+                .map(r -> view(r, defaultMode, bound(r, byName)))
                 .toList();
+    }
+
+    /** The route's own container; null when it is gone or another container holds the name now (detached). */
+    private static ContainerDto bound(ProxyRoute route, Map<String, ContainerDto> byName) {
+        ContainerDto holder = byName.get(route.getContainerName());
+        if (holder == null || route.getContainerId() == null || route.getContainerId().equals(holder.id())) {
+            return holder; // a legacy route (no id yet) takes the holder, the reconciler binds it
+        }
+        return null;
+    }
+
+    /** A detached route stays visible to those who may see the deployment it was published for. */
+    private boolean visibleRoute(UUID hostId, Map<String, UUID> managed, ProxyRoute route, ContainerDto bound) {
+        if (bound != null) {
+            return visibleContainer(hostId, managed, bound);
+        }
+        return route.getDeploymentId() != null && currentAccess.canView(hostId, route.getDeploymentId());
+    }
+
+    /** Who may change or remove the route: operators of its container, or of the deployment it was published for. */
+    private void requireRouteOperable(UUID hostId, ProxyRoute route, ContainerDto bound) {
+        if (bound == null && route.getDeploymentId() != null
+                && currentAccess.canOperate(hostId, route.getDeploymentId())) {
+            return;
+        }
+        requireOperable(hostId, bound);
     }
 
     /** Containers that can be published (visible ones only, the proxy's own excluded) with their exposed ports. */
@@ -97,8 +123,9 @@ public class ProxyRouteService {
         Map<String, UUID> managed = full ? Map.of() : managedDeployments.managedDeploymentIds(hostId);
         Set<String> published = new HashSet<>();
         routes.findByHostId(hostId).forEach(r -> published.add(r.getContainerName()));
+        ProxyInstance instance = instances.findByHostId(hostId).orElse(null);
         return call(() -> containers.listContainers(hostId, endpoint)).stream()
-                .filter(c -> !ProxySyncService.PROXY_DEPLOYMENT.equals(c.composeProject()))
+                .filter(c -> !isProxy(instance, c))
                 .filter(c -> full || visibleContainer(hostId, managed, c))
                 .sorted(java.util.Comparator.comparing(ContainerDto::name))
                 .map(c -> {
@@ -133,6 +160,7 @@ public class ProxyRouteService {
         connect(hostId, endpoint, container);
         ProxyRoute route = ProxyRoute.create(hostId, r.hostname(), r.aliases(), container.name(), port, scheme(r),
                 r.pathPrefix(), r.entrypoint(), mode, r.certificateId(), redirect(r), hashes, r.responseHeaders());
+        route.bind(container.id(), deploymentOf(managedDeployments.managedDeploymentIds(hostId), container));
         route = save(route);
         try {
             sync.sync(hostId);
@@ -190,11 +218,12 @@ public class ProxyRouteService {
         DockerEndpoint endpoint = access.endpoint(hostId);
         String oldContainer = route.getContainerName();
         Map<String, ContainerDto> byName = containersByName(hostId, endpoint);
-        requireOperable(hostId, byName.get(oldContainer));
+        ContainerDto oldBound = bound(route, byName);
+        requireRouteOperable(hostId, route, oldBound);
 
         String name = r.containerName() == null ? oldContainer : r.containerName();
         boolean moved = !name.equals(oldContainer);
-        ContainerDto container = moved ? requireOperableContainer(hostId, endpoint, name) : byName.get(oldContainer);
+        ContainerDto container = moved ? requireOperableContainer(hostId, endpoint, name) : oldBound;
         if (container == null) {
             throw containerNotFound();
         }
@@ -207,6 +236,7 @@ public class ProxyRouteService {
 
         if (moved) {
             connect(hostId, endpoint, container);
+            route.bind(container.id(), deploymentOf(managedDeployments.managedDeploymentIds(hostId), container));
         }
         route.apply(r.hostname(), r.aliases(), container.name(), port, scheme(r), r.pathPrefix(), r.entrypoint(), mode,
                 r.certificateId(), redirect(r), hashes, r.responseHeaders());
@@ -217,7 +247,7 @@ public class ProxyRouteService {
             if (moved) {
                 // the move is committed, so the old container is likely unused now; best effort, keep the sync error
                 try {
-                    detachIfUnused(hostId, endpoint, oldContainer, byName.get(oldContainer));
+                    detachIfUnused(hostId, endpoint, oldContainer, oldBound);
                 } catch (RuntimeException ignored) {
                     // the sync failure is the error to report
                 }
@@ -225,7 +255,7 @@ public class ProxyRouteService {
             throw e;
         }
         if (moved) {
-            detachIfUnused(hostId, endpoint, oldContainer, byName.get(oldContainer));
+            detachIfUnused(hostId, endpoint, oldContainer, oldBound);
         }
         return view(route, instance.getDefaultCertMode(), container);
     }
@@ -242,8 +272,8 @@ public class ProxyRouteService {
     private void unpublishLocked(UUID hostId, UUID routeId) {
         ProxyRoute route = requireRoute(hostId, routeId);
         DockerEndpoint endpoint = access.endpoint(hostId);
-        ContainerDto container = containersByName(hostId, endpoint).get(route.getContainerName());
-        requireOperable(hostId, container);
+        ContainerDto container = bound(route, containersByName(hostId, endpoint));
+        requireRouteOperable(hostId, route, container);
         routes.delete(route);
         // sync first: a failing detach must not leave the proxy serving the removed route
         syncWithRepair(hostId);
@@ -284,7 +314,7 @@ public class ProxyRouteService {
      * already gone, when the user lacks host-level OPERATE) is a 404, a visible but not operable one a 403.
      */
     private void requireOperable(UUID hostId, ContainerDto container) {
-        if (ProxySyncService.PROXY_DEPLOYMENT.equals(container == null ? null : container.composeProject())) {
+        if (container != null && isProxy(instances.findByHostId(hostId).orElse(null), container)) {
             throw new ProxyException(HttpStatus.BAD_REQUEST, "INVALID_CONTAINER", "The proxy itself cannot be published");
         }
         if (currentAccess.canOperate(hostId)) {
@@ -300,6 +330,11 @@ public class ProxyRouteService {
         }
         throw container == null && currentAccess.hostFullyVisible(hostId)
                 ? new ProxyException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access denied") : containerNotFound();
+    }
+
+    /** The proxy itself, by its recorded id (labels alone prove nothing); without an instance nothing is the proxy. */
+    private static boolean isProxy(ProxyInstance instance, ContainerDto container) {
+        return instance != null && instance.isProxyContainer(container.id(), container.composeProject());
     }
 
     private boolean visibleContainer(UUID hostId, Map<String, UUID> managed, ContainerDto container) {
@@ -476,6 +511,7 @@ public class ProxyRouteService {
     }
 
     private static ProxyRouteView view(ProxyRoute r, CertMode defaultMode, ContainerDto container) {
+        boolean detached = r.getContainerId() != null && container == null;
         boolean advanced = !r.getAliases().isEmpty() || r.getPathPrefix() != null || r.getEntrypoint() != null
                 || r.getCertificateId() != null || !r.isRedirectHttps() || r.getBackendScheme() != BackendScheme.HTTP
                 || r.getBasicAuthUsers() != null || r.getResponseHeaders() != null
@@ -484,6 +520,6 @@ public class ProxyRouteService {
         return new ProxyRouteView(r.getId(), r.getHostname(), r.getAliases(), r.getContainerName(), r.getTargetPort(),
                 r.getBackendScheme(), r.getPathPrefix(), r.getEntrypoint(), r.getCertMode(), r.getCertificateId(),
                 r.isRedirectHttps(), users, r.getResponseHeaders(), advanced,
-                container == null ? null : container.state(), r.getCreatedAt(), r.getUpdatedAt());
+                container == null ? null : container.state(), detached, r.getCreatedAt(), r.getUpdatedAt());
     }
 }

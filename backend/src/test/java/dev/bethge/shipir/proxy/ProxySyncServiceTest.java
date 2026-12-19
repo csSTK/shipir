@@ -132,6 +132,30 @@ class ProxySyncServiceTest {
         when(exec.run(eq(HOST), eq(ENDPOINT), eq("proxy1"), any(), any())).thenReturn(new ExecResult(exitCode, output));
     }
 
+
+    @Test
+    void aRouteBoundToAContainerThatIsGoneOrNowHeldByAnotherIsNotRendered() {
+        instance(ProxyType.TRAEFIK);
+        container(ProxyType.TRAEFIK, "running");
+        ProxyRoute bound = routeTo("bound.example.com", "x", "other");
+        ProxyRoute gone = routeTo("gone.example.com", "x", "recreated-elsewhere");
+        ProxyRoute renamed = routeTo("renamed.example.com", "was-called-something-else", "other");
+        ProxyRoute legacy = routeTo("legacy.example.com", "x", null);
+        when(routes.findByHostId(HOST)).thenReturn(List.of(bound, gone, renamed, legacy));
+
+        service.sync(HOST);
+
+        String managed = writes().stream().map(ProxySyncServiceTest::text).reduce("", String::concat);
+        assertThat(managed).contains("bound.example.com", "legacy.example.com")
+                .doesNotContain("gone.example.com", "renamed.example.com");
+    }
+
+    private static ProxyRoute routeTo(String hostname, String containerName, String containerId) {
+        ProxyRoute r = ProxyRoute.create(HOST, hostname, List.of(), containerName, 80, BackendScheme.HTTP, null, null,
+                CertMode.ACME_HTTP, null, true, Map.of(), Map.of());
+        r.setContainerId(containerId);
+        return r;
+    }
     @Test
     void traefikWritesCustomFileEvenWhenEmptyAndTheManagedFileLastAndNeverExecs() {
         instance(ProxyType.TRAEFIK);

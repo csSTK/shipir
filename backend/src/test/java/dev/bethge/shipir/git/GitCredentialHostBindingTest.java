@@ -91,11 +91,9 @@ class GitCredentialHostBindingTest extends GitTestBase {
     }
 
     @Test
-    void operatorCannotAttachTheCredentialToAForeignRepositoryUrl() throws Exception {
+    void adminCannotAttachTheCredentialToAForeignRepositoryUrl() throws Exception {
         String id = credentialId();
-        jdbc.update("INSERT INTO permissions (user_id, host_id, level) SELECT u.id, h.id, 'OPERATE' FROM users u, docker_hosts h "
-                + "WHERE u.username = 'operator'");
-        Login operator = login("operator");
+        Login operator = login("admin");
         String dockerHost = jdbc.queryForObject("SELECT id::text FROM docker_hosts LIMIT 1", String.class);
         mvc.perform(operator.write(post("/api/hosts/" + dockerHost + "/managed-deployments"))
                         .contentType(APPLICATION_JSON)

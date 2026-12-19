@@ -21,8 +21,10 @@ export interface ProxyRoute {
   responseHeaders: Record<string, string>
   /** True when any setting beyond hostname, container and port differs from the simple default. */
   advancedActive: boolean
-  /** Null when the container no longer exists. */
+  /** Null when the route has no container. */
   containerState: string | null
+  /** The container the route was bound to is gone or another container holds its name: nothing is published for it. */
+  detached: boolean
 }
 
 /** A container that can be published. `suggestedPort` is set only when exactly one port is exposed. */

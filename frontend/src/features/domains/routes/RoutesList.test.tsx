@@ -28,6 +28,7 @@ const route = (over: Record<string, unknown> = {}) => ({
   responseHeaders: {},
   advancedActive: false,
   containerState: 'running',
+  detached: false,
   ...over,
 })
 const candidate = (over: Record<string, unknown> = {}) => ({ containerName: 'web', image: 'nginx', state: 'running', ports: [8080], suggestedPort: 8080, published: false, ...over })
@@ -116,6 +117,13 @@ describe('RoutesList', () => {
     renderList()
     expect(await screen.findByText('Advanced settings')).toBeInTheDocument()
     expect(screen.getByText('Container missing')).toBeInTheDocument()
+  })
+
+  it('marks a route whose container was replaced as detached instead of missing', async () => {
+    routes = [route({ containerState: null, detached: true })]
+    renderList()
+    expect(await screen.findByText('Detached')).toBeInTheDocument()
+    expect(screen.queryByText('Container missing')).not.toBeInTheDocument()
   })
 
   it('shows the list without any action for a viewer', async () => {

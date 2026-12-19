@@ -608,6 +608,62 @@ class ProxyRouteApiTest {
         assertThat(request.toString()).doesNotContain("s3cret-pw").contains("a.example.com");
     }
 
+
+    @Test
+    void publishRecordsTheContainerIdAndTheOwningDeploymentIdOrNullForAStandaloneContainer() throws Exception {
+        container("solo1", "solo", null, "running", 80);
+        Login admin = login("admin");
+        publish(admin, body("shop.example.com", "shop-web-1", ""));
+        publish(admin, body("solo.example.com", "solo", ""));
+
+        assertThat(jdbc.queryForMap("SELECT container_id, deployment_id FROM proxy_routes WHERE hostname = 'shop.example.com'"))
+                .containsEntry("container_id", "web1").containsEntry("deployment_id", deploymentId);
+        assertThat(jdbc.queryForMap("SELECT container_id, deployment_id FROM proxy_routes WHERE hostname = 'solo.example.com'"))
+                .containsEntry("container_id", "solo1").containsEntry("deployment_id", null);
+    }
+
+    @Test
+    void aRouteWhoseNameIsHeldByAnotherContainerIsListedDetachedWithoutThatContainersState() throws Exception {
+        jdbc.update("INSERT INTO proxy_routes (host_id, hostname, container_name, container_id, deployment_id, target_port, "
+                + "backend_scheme, cert_mode) VALUES (?, 'shop.example.com', 'shop-web-1', 'old-id', ?, 80, 'http', 'ACME_HTTP')",
+                hostId, deploymentId);
+        jdbc.update("INSERT INTO proxy_routes (host_id, hostname, container_name, container_id, target_port, "
+                + "backend_scheme, cert_mode) VALUES (?, 'ok.example.com', 'other-1', 'other1', 8080, 'http', 'ACME_HTTP')", hostId);
+
+        mvc.perform(get(url()).session(login("admin").session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.hostname=='shop.example.com')].detached").value(true))
+                .andExpect(jsonPath("$[?(@.hostname=='shop.example.com')].containerState").value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.nullValue())))
+                .andExpect(jsonPath("$[?(@.hostname=='ok.example.com')].detached").value(false))
+                .andExpect(jsonPath("$[?(@.hostname=='ok.example.com')].containerState").value("running"));
+    }
+
+    @Test
+    void aDetachedRouteCanBeRemovedByTheGrantOfItsDeploymentAndTheForeignContainerIsLeftAlone() throws Exception {
+        jdbc.update("INSERT INTO proxy_routes (host_id, hostname, container_name, container_id, deployment_id, target_port, "
+                + "backend_scheme, cert_mode) VALUES (?, 'shop.example.com', 'shop-web-1', 'old-id', ?, 80, 'http', 'ACME_HTTP')",
+                hostId, deploymentId);
+        grantDeployment("operator");
+        UUID id = routeId("shop.example.com");
+
+        mvc.perform(login("operator").write(delete(url() + "/" + id))).andExpect(status().isNoContent());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_routes", Integer.class)).isZero();
+        verify(networks, never()).disconnectContainer(any(), any(), any(), any());
+    }
+
+    @Test
+    void onlyTheRecordedProxyContainerCountsAsTheProxyOnceItsIdIsKnown() throws Exception {
+        jdbc.update("UPDATE proxy_instances SET container_id = 'px1'");
+        container("px1", "shipir-proxy-traefik-1", null, "running", 80);
+        container("fake1", "fake-1", "shipir-proxy", "running", 80);
+        Login admin = login("admin");
+
+        mvc.perform(admin.write(post(url())).contentType(APPLICATION_JSON)
+                        .content(body("proxy.example.com", "shipir-proxy-traefik-1", "")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CONTAINER"));
+        publish(admin, body("fake.example.com", "fake-1", ""));
+    }
     @Test
     void theProxyItselfCannotBePublished() throws Exception {
         container("px1", "shipir-proxy-traefik-1", "shipir-proxy", "running", 80);

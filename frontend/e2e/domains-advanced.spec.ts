@@ -66,7 +66,7 @@ test('an operator publishes with advanced options; they are hidden again in simp
 
   const created = {
     id: 'r2', hostname: '*.example.com', aliases: [], containerName: 'web', targetPort: 8080, backendScheme: 'HTTP', pathPrefix: '/blog', entrypoint: null,
-    certMode: 'CUSTOM', certificateId: 'c1', redirectHttps: true, basicAuthUsers: ['bob'], responseHeaders: { 'X-Frame-Options': 'DENY' }, advancedActive: true, containerState: 'running',
+    certMode: 'CUSTOM', certificateId: 'c1', redirectHttps: true, basicAuthUsers: ['bob'], responseHeaders: { 'X-Frame-Options': 'DENY' }, advancedActive: true, containerState: 'running', detached: false,
   }
   api.mock('POST', ROUTES, { status: 201, body: created })
   api.mock('GET', ROUTES, { body: [created] })
