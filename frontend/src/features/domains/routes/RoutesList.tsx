@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, Pencil, Plus, Trash2 } from 'lucide-react'
-import { Badge, Button, Card, ConfirmDialog, EmptyState, ResourceTable, Skeleton, type BadgeTone, type ResourceColumn, type RowActions } from '../../../shared/ui/index.ts'
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ResourceTable, Skeleton, Tooltip, type BadgeTone, type ResourceColumn, type RowActions } from '../../../shared/ui/index.ts'
 import { describeRouteError } from './routeErrors.ts'
 import { PublishDialog } from './PublishDialog.tsx'
 import { useRouteStatuses, useRoutes, useUnpublishRoute, type CertificateStatusName, type ProxyRoute, type RouteCertificateStatus } from './api.ts'
@@ -62,9 +62,12 @@ export function RoutesList({ hostId, canPublish }: { hostId: string; canPublish:
         <span className="routes__container">
           {r.containerName}
           {r.detached ? (
-            <span title={t('RoutesList.detachedHint')}>
-              <Badge tone="warn">{t('RoutesList.detached')}</Badge>
-            </span>
+            <Tooltip content={t('RoutesList.detachedHint')}>
+              <span tabIndex={0} className="routes__detached" aria-describedby={`detached-${r.id}`}>
+                <Badge tone="warn">{t('RoutesList.detached')}</Badge>
+                <span id={`detached-${r.id}`} className="visually-hidden">{t('RoutesList.detachedHint')}</span>
+              </span>
+            </Tooltip>
           ) : (
             r.containerState === null && <Badge tone="warn">{t('RoutesList.containerMissing')}</Badge>
           )}

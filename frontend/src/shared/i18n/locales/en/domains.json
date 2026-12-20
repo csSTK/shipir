@@ -116,7 +116,7 @@
   "RoutesList.advanced": "Advanced settings",
   "RoutesList.containerMissing": "Container missing",
   "RoutesList.detached": "Detached",
-  "RoutesList.detachedHint": "The container this domain was published for is gone or was replaced by another one. Nothing is published until you publish it again.",
+  "RoutesList.detachedHint": "The container this domain was published for is gone or was replaced by another one, so nothing is published for it. Unpublish the domain and publish it again, choosing the container you want.",
   "RoutesList.edit": "Edit",
   "RoutesList.unpublish": "Unpublish",
   "RoutesList.unpublishTitle": "Unpublish {{name}}?",

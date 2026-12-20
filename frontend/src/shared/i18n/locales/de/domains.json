@@ -116,7 +116,7 @@
   "RoutesList.advanced": "Erweiterte Einstellungen",
   "RoutesList.containerMissing": "Container fehlt",
   "RoutesList.detached": "Getrennt",
-  "RoutesList.detachedHint": "Der Container, für den diese Domain veröffentlicht wurde, ist weg oder wurde durch einen anderen ersetzt. Es wird nichts veröffentlicht, bis du sie erneut veröffentlichst.",
+  "RoutesList.detachedHint": "Der Container, für den diese Domain veröffentlicht wurde, ist weg oder wurde durch einen anderen ersetzt, daher wird nichts veröffentlicht. Beende die Veröffentlichung und veröffentliche die Domain erneut mit dem gewünschten Container.",
   "RoutesList.edit": "Bearbeiten",
   "RoutesList.unpublish": "Veröffentlichung beenden",
   "RoutesList.unpublishTitle": "Veröffentlichung von {{name}} beenden?",

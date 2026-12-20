@@ -14,7 +14,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** {@link DeploymentRunService#rollbackImages} must run against the deployment's own compose file, plus the override. */
+@org.springframework.test.context.event.RecordApplicationEvents
 class DeploymentRollbackImagesTest extends DeploymentTestBase {
+
+    @Autowired
+    org.springframework.test.context.event.ApplicationEvents appEvents;
 
     private static final String PIN = "nginx@sha256:" + "a".repeat(64);
 
@@ -48,6 +52,18 @@ class DeploymentRollbackImagesTest extends DeploymentTestBase {
             assertThat(f.toString()).endsWith("gitd/repo/deploy/compose.yaml".replace('/', java.io.File.separatorChar));
         });
         assertThat(overrideYamls).singleElement().satisfies(y -> assertThat(y).contains("\"web\":"));
+    }
+
+    @Test
+    void rollbackPublishesARunCompletedEventSoProxyRoutesFollowTheRecreatedContainers() throws Exception {
+        UUID id = create("rolled");
+
+        runs.rollbackImages(id, Map.of("web", PIN));
+
+        assertThat(appEvents.stream(DeploymentRunCompletedEvent.class)).singleElement().satisfies(e -> {
+            assertThat(e.deploymentId()).isEqualTo(id);
+            assertThat(e.project()).isEqualTo("rolled");
+        });
     }
 
     @Test

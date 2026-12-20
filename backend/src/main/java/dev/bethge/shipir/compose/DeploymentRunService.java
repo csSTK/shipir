@@ -480,6 +480,7 @@ public class DeploymentRunService {
                 Path override = files.writeRollbackOverride(deployment.getHostId(), deployment.getName(), yaml);
                 ComposeProcessResult result = deploymentService.runCompose(deployment, ComposeCommand.UP, endpoint,
                         line -> { }, override, null);
+                publishRunCompleted(deployment); // the rollback recreated containers: routes follow them
                 tx.executeWithoutResult(status -> deployments.findById(deploymentId).ifPresent(s -> {
                     s.setStatus(result.success() ? DeploymentStatus.RUNNING : DeploymentStatus.ERROR);
                     deployments.save(s);

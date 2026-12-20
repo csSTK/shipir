@@ -123,6 +123,7 @@ describe('RoutesList', () => {
     routes = [route({ containerState: null, detached: true })]
     renderList()
     expect(await screen.findByText('Detached')).toBeInTheDocument()
+    expect(screen.getByText('Detached').closest('[tabindex]')).toHaveAccessibleDescription(/Unpublish the domain and publish it again/)
     expect(screen.queryByText('Container missing')).not.toBeInTheDocument()
   })
 
