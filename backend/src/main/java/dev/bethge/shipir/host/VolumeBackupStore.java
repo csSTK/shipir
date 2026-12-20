@@ -218,6 +218,25 @@ class VolumeBackupStore {
     }
 
     /**
+     * Deletes everything stored for the host: {@code <dir>/<hostId>} with all volume directories. The tree is deleted
+     * through held no-follow handles, so a symlink inside is unlinked and its target is left alone. Nothing stored (or
+     * no store directory) is not an error.
+     */
+    void deleteHost(UUID hostId) {
+        Path base = properties.dir().toAbsolutePath().normalize();
+        if (!Files.isDirectory(base)) {
+            return;
+        }
+        try (SecureFiles.Parent parent = SecureFiles.openParent(base, hostId.toString(), false, seam)) {
+            parent.dir().deleteTree(parent.name());
+        } catch (NoSuchFileException missing) {
+            // nothing stored for this host
+        } catch (IOException e) {
+            throw new HostException(HttpStatus.INTERNAL_SERVER_ERROR, "BACKUP_STORE_FAILED", "The stored backups could not be deleted");
+        }
+    }
+
+    /**
      * Deletes leftover {@code .backup-*.part} files (a crash between the temp file and the atomic move in
      * {@link #write}) at depth {@code <dir>/<hostId>/<volume>/} that were last modified at least {@code minAge} ago.
      * Host and volume directories are opened from held handles without following links: symlinked directories and
