@@ -370,6 +370,14 @@ class HostImageBuildTest extends HostApiTestBase {
     }
 
     @Test
+    void operatorWithGitCredentialIsRefusedBeforeAnyFetch() throws Exception {
+        mvc.perform(login("operator").write(build(null, "tag", "a:1", "gitUrl", REPO, "gitRef", "main",
+                "gitCredentialId", UUID.randomUUID().toString()))).andExpect(status().isForbidden());
+        verify(git, never()).sync(any(), any(), any(), any(), any());
+        verifyNoBuild();
+    }
+
+    @Test
     void csrfTokenIsRequired() throws Exception {
         mvc.perform(build(CONTEXT, "tag", "a:1").session(login("admin").session())).andExpect(status().isForbidden());
     }

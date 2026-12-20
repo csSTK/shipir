@@ -131,11 +131,11 @@ class ReadToolsConfig {
                         Boolean.TRUE.equals(a.get("unreadOnly")), intArg(a, "page", 0), intArg(a, "size", 20)));
     }
 
-    /** Only id and name: an OPERATOR may reference a credential on create but never sees anything secret about it. */
+    /** ADMIN only, like /api/git/**: only id and name, nothing secret. */
     @Bean
     AiTool listGitCredentialsTool(GitCredentialService credentials) {
-        return read("list_git_credentials", "Git credential ids and names, for create_deployment (GIT, private repos).",
-                schema(Map.of()), Role.OPERATOR, (a, c) -> credentials.list().stream()
+        return read("list_git_credentials", "Stored Git credential ids and names (ADMIN).",
+                schema(Map.of()), Role.ADMIN, (a, c) -> credentials.list().stream()
                         .map(g -> Map.of("id", g.id(), "name", g.name())).toList());
     }
 

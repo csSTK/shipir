@@ -431,20 +431,20 @@ class ReadToolsTest {
                 "list_containers", "list_images", "list_networks", "list_volumes", "list_notifications",
                 "list_git_credentials", "list_audit_log", "list_config_files", "read_config_file", "list_access_grants", "list_deployment_services", "list_vulnerabilities");
         assertThat(readTools(Role.OPERATOR)).extracting(AiTool::name)
-                .hasSize(15).contains("list_deployment_services", "list_git_credentials", "read_config_file").doesNotContain("list_audit_log");
+                .hasSize(14).contains("list_deployment_services", "read_config_file").doesNotContain("list_audit_log", "list_git_credentials");
         assertThat(readTools(Role.VIEWER)).extracting(AiTool::name)
                 .hasSize(14).contains("list_config_files", "read_config_file", "list_deployment_services")
                 .doesNotContain("list_audit_log", "list_git_credentials");
     }
 
     @Test
-    void listGitCredentialsReturnsOnlyIdAndNameToOperatorsAndAdmins() {
+    void listGitCredentialsReturnsOnlyIdAndNameToAdminsOnly() {
         jdbc.update("INSERT INTO git_credentials (name, username, token_ciphertext, token_hint, created_by) "
                 + "SELECT 'github', 'bob-the-user', ?, '...HINT9', id FROM users WHERE username = 'admin'", new byte[]{1, 2, 3});
         UUID id = jdbc.queryForObject("SELECT id FROM git_credentials", UUID.class);
 
-        for (Role role : List.of(Role.OPERATOR, Role.ADMIN)) {
-            ToolResult result = run("list_git_credentials", "{}", role);
+        {
+            ToolResult result = run("list_git_credentials", "{}", Role.ADMIN);
             assertThat(result.error()).as(result.content()).isFalse();
             JsonNode list = mapper.readTree(result.content());
             assertThat(list).hasSize(1);
@@ -453,9 +453,11 @@ class ReadToolsTest {
             assertThat(list.get(0).propertyNames()).containsExactlyInAnyOrder("id", "name");
             assertThat(result.content()).doesNotContain("HINT9").doesNotContain("bob-the-user").doesNotContain("tokenHint");
         }
-        ToolResult denied = run("list_git_credentials", "{}", Role.VIEWER);
-        assertThat(denied.error()).isTrue();
-        assertThat(denied.content()).doesNotContain("github");
+        for (Role role : List.of(Role.OPERATOR, Role.VIEWER)) {
+            ToolResult denied = run("list_git_credentials", "{}", role);
+            assertThat(denied.error()).isTrue();
+            assertThat(denied.content()).doesNotContain("github").doesNotContain(id.toString());
+        }
     }
 
     private List<AiTool> readTools(Role role) {
