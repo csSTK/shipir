@@ -16,3 +16,8 @@
   gap: var(--space-1);
   font-size: var(--text-small-size);
 }
+
+.env-leftovers-note {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--text-small-size);
+}
