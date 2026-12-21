@@ -157,6 +157,57 @@ class PasswordResetServiceTest {
                 .isFalse();
     }
 
+    private void setDisabled(boolean disabled) {
+        User u = user();
+        if (disabled) {
+            u.disable(clock.instant());
+        } else {
+            u.enable();
+        }
+        users.save(u);
+    }
+
+    @Test
+    void requestResetForDisabledUserSendsNoCodeAndStoresNone() {
+        setDisabled(true);
+
+        service.requestReset(username);
+
+        assertThat(sender.codes).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM password_reset_codes c JOIN users u ON u.id = c.user_id WHERE u.username = ?",
+                Integer.class, username)).isZero();
+    }
+
+    @Test
+    void confirmResetRefusesCodeIssuedBeforeTheAccountWasDisabledAndChangesNothing() {
+        String code = requestCode();
+        setDisabled(true);
+        String hashBefore = user().getPasswordHash();
+
+        assertThatThrownBy(() -> service.confirmReset(username, code, NEW_PASSWORD))
+                .isInstanceOf(InvalidResetCodeException.class);
+
+        User after = user();
+        assertThat(after.getPasswordHash()).isEqualTo(hashBefore);
+        assertThat(after.isDisabled()).isTrue();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM password_reset_codes c JOIN users u ON u.id = c.user_id "
+                        + "WHERE u.username = ? AND c.used_at IS NOT NULL", Integer.class, username)).isZero();
+    }
+
+    @Test
+    void resetWorksAgainAfterTheAccountWasDisabledAndEnabledAgain() {
+        setDisabled(true);
+        setDisabled(false);
+
+        String code = requestCode();
+        service.confirmReset(username, code, NEW_PASSWORD);
+
+        assertThat(encoder.matches(NEW_PASSWORD, user().getPasswordHash())).isTrue();
+        assertThat(user().isDisabled()).isFalse();
+    }
+
     @Test
     void validCodeResetsPasswordAndSetsPasswordChangedAt() {
         assertThat(user().isSetupRequired()).isTrue();

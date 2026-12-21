@@ -62,7 +62,7 @@ class PasswordResetService {
         return sender.deliversCodes();
     }
 
-    /** Unknown usernames and SSO users (no local password) are a silent no-op. Earlier open codes of the user become invalid.
+    /** Unknown usernames, disabled accounts and SSO users (no local password) are a silent no-op. Earlier open codes of the user become invalid.
      * Over the per-account budget (issued codes per window) the request is a silent no-op too. The user row is locked
      * while the budget is checked and the code stored, so parallel requests cannot exceed the cap; the code is
      * delivered after that transaction committed, so no database lock is held while the sender works. */
@@ -81,7 +81,7 @@ class PasswordResetService {
 
     private IssuedCode issueCode(String username) {
         Optional<User> found = users.findByUsernameForUpdate(username);
-        if (found.isEmpty() || found.get().isExternal()) {
+        if (found.isEmpty() || found.get().isExternal() || found.get().isDisabled()) {
             return null;
         }
         User user = found.get();
@@ -108,7 +108,8 @@ class PasswordResetService {
         }
         // Lock order everywhere: user row first, then code rows (as in issueCode), so request and confirm cannot deadlock.
         User user = users.findByUsernameForUpdate(username).orElseThrow(InvalidResetCodeException::new);
-        if (user.isExternal()) {
+        // Read from the locked row: a disabled account is refused like an invalid code, even with a code issued earlier.
+        if (user.isExternal() || user.isDisabled()) {
             throw new InvalidResetCodeException();
         }
         Instant now = clock.instant();
