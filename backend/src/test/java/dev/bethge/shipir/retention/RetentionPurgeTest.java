@@ -24,6 +24,24 @@ class RetentionPurgeTest extends RetentionTestBase {
         return jdbc.queryForObject(sql, Integer.class, args);
     }
 
+    @Autowired
+    RecordingSweep recordingSweep;
+
+    @Test
+    void runsEverySweepEvenWhenOneFailsAndStillPurgesTheDatabase() {
+        insertAudit(NOW.minus(Duration.ofDays(400)), "OLD");
+        recordingSweep.calls.clear();
+
+        purge.purge();
+
+        assertThat(recordingSweep.calls).containsExactly(NOW);
+        assertThat(count("SELECT count(*) FROM audit_log WHERE action = 'OLD'")).isZero();
+        assertThat(jdbc.queryForObject("SELECT details->'sweeps'->>'recording' FROM audit_log "
+                + "WHERE action = 'RETENTION_PURGE'", String.class)).isEqualTo("3");
+        assertThat(jdbc.queryForObject("SELECT details->'sweeps'->>'failing' FROM audit_log "
+                + "WHERE action = 'RETENTION_PURGE'", String.class)).isNull();
+    }
+
     @Test
     void deletesOldAuditRowsAndKeepsNewOnes() {
         insertAudit(NOW.minus(Duration.ofDays(366)), "OLD");

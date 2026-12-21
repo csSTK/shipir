@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileAttribute;
@@ -44,6 +45,8 @@ public class ComposeFileRepository {
      * the config editor, the graph hash and compose never see it.
      */
     public static final String STAGING_DIR = ".staging";
+    /** Suffix of the entry beside a staging directory where a promote parks the replaced checkout. */
+    public static final String PREVIOUS_SUFFIX = ".previous";
     /** Every file this repository writes into a deployment directory (other files there are not Shipir-approved). */
     public static final Set<String> SHIPIR_WRITTEN_FILES = Set.of(COMPOSE_FILE, ENV_FILE, ROLLBACK_OVERRIDE_FILE);
     /**
@@ -156,6 +159,97 @@ public class ComposeFileRepository {
         stagingDir(hostId, deploymentName); // up-front validation
         deleteTree(stagingSegment(hostId, deploymentName), "Could not delete the staging directory");
         deleteTree(previousSegment(hostId, deploymentName), "Could not delete the replaced checkout");
+    }
+
+    /** An entry of a host's {@code .staging} directory: {@code <name>} or {@code <name>.previous}, with its own mtime (no link followed). */
+    public record StagingEntry(UUID hostId, String name, java.time.Instant modified) {
+    }
+
+    /**
+     * Lists the entries of every {@code <base>/<host>/.staging} directory (read-only; no-op for a missing base). Only
+     * UUID-named host directories and entries named like a deployment (optionally with {@code .previous}) are returned.
+     * A host directory or {@code .staging} that is a symlink, or that cannot be read, is skipped (logged) without
+     * affecting the others; a link is never followed.
+     */
+    public java.util.List<StagingEntry> listStaging() {
+        java.util.List<StagingEntry> result = new java.util.ArrayList<>();
+        if (!Files.isDirectory(baseDir, LinkOption.NOFOLLOW_LINKS)) {
+            return result;
+        }
+        java.util.List<String> hostNames;
+        try (SecureFiles.Parent root = SecureFiles.openParent(baseDir, "x", false, seam)) {
+            hostNames = root.dir().list();
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not list the deployments base directory: {}", e.getClass().getSimpleName());
+            return result;
+        }
+        for (String hostName : hostNames) {
+            UUID hostId = parseUuid(hostName);
+            if (hostId == null) {
+                continue;
+            }
+            try (SecureFiles.Parent staging = SecureFiles.openParent(baseDir,
+                    hostName + "/" + STAGING_DIR + "/x", false, seam)) {
+                for (String entry : staging.dir().list()) {
+                    if (!isStagingEntryName(entry)) {
+                        continue;
+                    }
+                    try {
+                        result.add(new StagingEntry(hostId, entry,
+                                staging.dir().lastModified(entry).toInstant()));
+                    } catch (NoSuchFileException vanished) {
+                        // removed meanwhile
+                    }
+                }
+            } catch (NoSuchFileException none) {
+                // no staging for this host
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not list the staging directory of host {}: {}", hostId, e.getClass().getSimpleName());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Removes the staging entry {@code <hostId>/.staging/<entry>} (a directory with everything in it, or a link as a single
+     * unlink; never followed) if its own mtime is before {@code cutoff}. Returns false if it is gone or newer. The
+     * location is fixed below {@code .staging}: {@code entry} must be a deployment name, optionally with {@code .previous}.
+     */
+    public boolean deleteStagingEntryIfOlder(UUID hostId, String entry, java.time.Instant cutoff) {
+        if (hostId == null || !isStagingEntryName(entry)) {
+            throw new IllegalArgumentException("Not a staging entry");
+        }
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(),
+                hostId + "/" + STAGING_DIR + "/" + entry, false, seam)) {
+            if (!parent.dir().lastModified(entry).toInstant().isBefore(cutoff)) {
+                return false;
+            }
+            parent.dir().deleteTree(entry);
+            return true;
+        } catch (NoSuchFileException gone) {
+            return false;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the staging entry", e);
+        }
+    }
+
+    private static UUID parseUuid(String name) {
+        try {
+            UUID id = UUID.fromString(name);
+            return id.toString().equals(name) ? id : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static boolean isStagingEntryName(String entry) {
+        String name = entry.endsWith(PREVIOUS_SUFFIX) ? entry.substring(0, entry.length() - PREVIOUS_SUFFIX.length()) : entry;
+        try {
+            PathValidationUtil.validateDeploymentName(name);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -342,7 +436,7 @@ public class ComposeFileRepository {
     }
 
     private static String previousSegment(UUID hostId, String deploymentName) {
-        return stagingSegment(hostId, deploymentName) + ".previous";
+        return stagingSegment(hostId, deploymentName) + PREVIOUS_SUFFIX;
     }
 
     private static String stagingSegment(UUID hostId, String deploymentName) {

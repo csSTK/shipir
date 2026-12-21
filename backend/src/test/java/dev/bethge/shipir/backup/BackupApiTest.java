@@ -95,6 +95,22 @@ class BackupApiTest extends BackupTestBase {
     }
 
     @Test
+    void backupHoldsNoGitStagingAreas() throws Exception {
+        Path host = Files.createDirectories(BackupTestBase.STACKS.resolve("h3"));
+        Files.createDirectories(host.resolve("web"));
+        Files.writeString(host.resolve("web/compose.yaml"), "services: {}\n");
+        Path staging = Files.createDirectories(host.resolve(".staging/web"));
+        Files.writeString(staging.resolve(".env"), "DECRYPTED=secret\n");
+        Path previous = Files.createDirectories(host.resolve(".staging/web.previous"));
+        Files.writeString(previous.resolve("old.txt"), "old");
+
+        Map<String, byte[]> files = decryptAndUntar(download(login("admin"), PASSPHRASE), PASSPHRASE);
+
+        assertThat(files).containsKey("stacks/h3/web/compose.yaml");
+        assertThat(files.keySet()).noneMatch(n -> n.contains(".staging"));
+    }
+
+    @Test
     void wrongPassphraseCannotDecrypt() throws Exception {
         byte[] archive = download(login("admin"), PASSPHRASE);
         assertThatThrownBy(() -> decryptAndUntar(archive, "another passphrase!"))

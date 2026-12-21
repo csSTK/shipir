@@ -4,6 +4,7 @@ import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.User;
 import dev.bethge.shipir.auth.UserRepository;
+import dev.bethge.shipir.common.util.RetentionSweep;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,6 +46,42 @@ abstract class RetentionTestBase {
         @Primary
         Clock fixedClock() {
             return Clock.fixed(NOW, ZoneOffset.UTC);
+        }
+
+        @Bean
+        RecordingSweep recordingSweep() {
+            return new RecordingSweep();
+        }
+
+        @Bean
+        RetentionSweep failingSweep() {
+            return new RetentionSweep() {
+                @Override
+                public String name() {
+                    return "failing";
+                }
+
+                @Override
+                public int sweep(Instant now) {
+                    throw new IllegalStateException("boom");
+                }
+            };
+        }
+    }
+
+    /** Remembers the instants it was called with and reports 3 removed items. */
+    static class RecordingSweep implements RetentionSweep {
+        final java.util.List<Instant> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public String name() {
+            return "recording";
+        }
+
+        @Override
+        public int sweep(Instant now) {
+            calls.add(now);
+            return 3;
         }
     }
 

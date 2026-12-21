@@ -5,6 +5,7 @@ import dev.bethge.shipir.audit.AuditLogRepository;
 import dev.bethge.shipir.audit.AuditRecord;
 import dev.bethge.shipir.audit.AuditService;
 import dev.bethge.shipir.common.security.ChatSessionsPurgedEvent;
+import dev.bethge.shipir.common.util.RetentionSweep;
 import dev.bethge.shipir.notification.NotificationRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,10 +39,12 @@ class RetentionPurgeService {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final ApplicationEventPublisher events;
+    private final List<RetentionSweep> sweeps;
 
     RetentionPurgeService(RetentionService retention, AuditLogRepository auditLog,
                           NotificationRepository notifications, AuditService auditService,
-                          JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events) {
+                          JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events,
+                          List<RetentionSweep> sweeps) {
         this.retention = retention;
         this.auditLog = auditLog;
         this.notifications = notifications;
@@ -49,6 +52,7 @@ class RetentionPurgeService {
         this.jdbc = jdbc;
         this.clock = clock;
         this.events = events;
+        this.sweeps = sweeps;
     }
 
     @Transactional
@@ -65,13 +69,27 @@ class RetentionPurgeService {
         }
         int statsSamples = jdbc.update("DELETE FROM stats_samples WHERE ts < ?",
                 Timestamp.from(now.minus(Duration.ofDays(s.getStatsDays()))));
+        Map<String, Integer> swept = runSweeps(now);
         log.info("Retention purge deleted {} audit log entries, {} notifications, {} chat sessions and {} stats samples",
                 audit, notified, chats, statsSamples);
         auditService.record(new AuditRecord(null, "system", "RETENTION_PURGE", AuditLogEntry.Outcome.SUCCESS,
                 "RETENTION_SETTINGS", null, Map.of("auditLogDeleted", audit, "notificationsDeleted", notified,
                         "chatSessionsDeleted", chats,
-                        "statsSamplesDeleted", statsSamples)));
+                        "statsSamplesDeleted", statsSamples, "sweeps", swept)));
         return new PurgeResult(audit, notified, chats, statsSamples);
+    }
+
+    /** Runs every sweep; one that throws is logged (class only, no message) and left out of the counts. */
+    private Map<String, Integer> runSweeps(Instant now) {
+        Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (RetentionSweep sweep : sweeps) {
+            try {
+                counts.put(sweep.name(), sweep.sweep(now));
+            } catch (RuntimeException e) {
+                log.error("Retention sweep {} failed: {}", sweep.name(), e.getClass().getSimpleName());
+            }
+        }
+        return counts;
     }
 
     record PurgeResult(int auditLogDeleted, int notificationsDeleted, int chatSessionsDeleted,

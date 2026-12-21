@@ -6,6 +6,7 @@ import dev.bethge.shipir.audit.AuditService;
 import dev.bethge.shipir.audit.Auditable;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.compose.DeploymentProperties;
+import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -279,6 +280,12 @@ public class BackupService {
         Files.walkFileTree(base, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                // Git pull staging areas (<host>/.staging, with <name>.previous) hold a decrypted .env of an unapproved
+                // pull and only parked checkouts: a restore needs none of it, so they are never exported
+                if (base.relativize(dir).getNameCount() == 2
+                        && dir.getFileName().toString().equals(ComposeFileRepository.STAGING_DIR)) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
                 if (!dir.equals(base)) {
                     tar.directory(entryName(dir), attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.SECONDS));
                 }
