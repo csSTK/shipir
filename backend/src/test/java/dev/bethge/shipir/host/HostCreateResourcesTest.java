@@ -225,16 +225,17 @@ class HostCreateResourcesTest extends HostApiTestBase {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"shipir-proxy_shipir-proxy-acme", "shipir-proxy_shipir-proxy-config", "shipir-proxy_anything"})
+    @ValueSource(strings = {"shipir-proxy_shipir-proxy-acme", "shipir-proxy_shipir-proxy-config", "shipir-proxy_anything", "shipir-trivy-cache"})
     void volumeCreateRefusesTheManagedProxysNamesForNonAdmin(String name) throws Exception {
         String host = localHostId();
         mvc.perform(create(login("operator"), host, "volumes", "{'name':'" + name + "'}"))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"));
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"))
+                .andExpect(jsonPath("$.message").value("This name is reserved for Shipir. Choose another name or ask an admin."));
         verify(volumes, never()).createVolume(any(), any(), any());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"shipir-proxy", "shipir-proxy-acme", "Shipir-Proxy_acme", "my-shipir-proxy_x", "shipir_proxy_x"})
+    @ValueSource(strings = {"shipir-proxy", "shipir-proxy-acme", "Shipir-Proxy_acme", "my-shipir-proxy_x", "shipir_proxy_x", "shipir-trivy-cache2", "Shipir-Trivy-Cache"})
     void volumeCreateAllowsNamesThatOnlyLookLikeTheProxysForNonAdmin(String name) throws Exception {
         String host = localHostId();
         when(volumes.createVolume(any(), any(), any())).thenReturn(new CreatedResourceDto(name, name));
@@ -254,7 +255,18 @@ class HostCreateResourcesTest extends HostApiTestBase {
         String host = localHostId();
         mvc.perform(create(login("operator"), host, "containers",
                         "{'name':'web','image':'nginx:1.27','mounts':[{'type':'VOLUME','source':'shipir-proxy_shipir-proxy-acme','target':'/d'}]}"))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"));
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"))
+                .andExpect(jsonPath("$.message").value("This name is reserved for Shipir. Choose another name or ask an admin."));
+        verify(containers, never()).createContainer(any(), any(), any());
+    }
+
+    @Test
+    void containerCreateRefusesAMountOfTheScannerCacheVolumeForNonAdmin() throws Exception {
+        String host = localHostId();
+        mvc.perform(create(login("operator"), host, "containers",
+                        "{'name':'web','image':'nginx:1.27','mounts':[{'type':'VOLUME','source':'shipir-trivy-cache','target':'/d'}]}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"))
+                .andExpect(jsonPath("$.message").value("This name is reserved for Shipir. Choose another name or ask an admin."));
         verify(containers, never()).createContainer(any(), any(), any());
     }
 

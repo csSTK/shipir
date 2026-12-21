@@ -7,6 +7,7 @@ import dev.bethge.shipir.compose.execution.ComposeOptions;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.compose.file.ComposeGraphHasher;
+import dev.bethge.shipir.common.util.ReservedNames;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.dto.VolumeDto;
@@ -168,6 +169,10 @@ public class ComposeSecurityPolicy {
         }
         List<String> violations = new ArrayList<>();
         declared.forEach((key, volume) -> {
+            if (ReservedNames.isReservedVolume(volume.name())) {
+                violations.add("volume " + key + ": name " + volume.name() + " is reserved for Shipir. Choose another name.");
+                return;
+            }
             VolumeDto found = existing.stream().filter(v -> volume.name().equals(v.name())).findFirst().orElse(null);
             boolean own = found != null && deploymentName.equals(found.composeProject());
             if (volume.external() && !own) {

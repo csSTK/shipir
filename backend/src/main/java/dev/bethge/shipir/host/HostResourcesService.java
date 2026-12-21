@@ -767,11 +767,10 @@ public class HostResourcesService {
         return call(hostId, (id, endpoint) -> volumes.createVolume(id, endpoint, spec));
     }
 
-    /** 403 RESERVED_NAME when a non-ADMIN would take a volume name of the managed proxy ({@code shipir-proxy_...}), also before the proxy exists. */
+    /** 403 RESERVED_NAME when a non-ADMIN would take a volume name Shipir reserves ({@link ReservedNames#isReservedVolume}), also before it exists. */
     private void requireNotReservedVolume(String name) {
         if (ReservedNames.isReservedVolume(name) && !access.isAdmin()) {
-            throw new HostException(HttpStatus.FORBIDDEN, "RESERVED_NAME", "Volume names starting with "
-                    + ReservedNames.PROXY_PREFIX + " belong to the managed proxy. Choose another name or ask an admin.");
+            throw new HostException(HttpStatus.FORBIDDEN, "RESERVED_NAME", "This name is reserved for Shipir. Choose another name or ask an admin.");
         }
     }
 

@@ -15,12 +15,18 @@ public final class ReservedNames {
     /** Prefix Compose gives the proxy's volumes (and every other resource of the project). */
     public static final String PROXY_PREFIX = PROXY_DEPLOYMENT + "_";
 
+    /** The vulnerability scanner's trivy cache volume (shipr-kqbc.92). */
+    public static final String TRIVY_CACHE_VOLUME = "shipir-trivy-cache";
+
     private ReservedNames() {
     }
 
-    /** True for a volume name the managed proxy owns or would own: {@code shipir-proxy_...}. */
+    /**
+     * True for a volume name Shipir owns or would own: the scanner's cache volume (exact name) or {@code shipir-proxy_...}.
+     * Deliberately no blanket {@code shipir-} prefix: users' existing volumes with such names must keep working.
+     */
     public static boolean isReservedVolume(String name) {
-        return name != null && name.startsWith(PROXY_PREFIX);
+        return name != null && (name.equals(TRIVY_CACHE_VOLUME) || name.startsWith(PROXY_PREFIX));
     }
 
     /**

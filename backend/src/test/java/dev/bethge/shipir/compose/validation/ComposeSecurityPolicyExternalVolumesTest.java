@@ -124,4 +124,22 @@ class ComposeSecurityPolicyExternalVolumesTest {
         assertThat(run()).isEmpty();
         verify(volumes, never()).list(any(), any());
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"shipir-trivy-cache", "shipir-proxy_shipir-proxy-acme", "shipir-proxy_x"})
+    void deniesVolumesWhoseResolvedNameIsReservedByShipir(String name) {
+        // explicit name:, external or not, existing or not (shipr-kqbc.92)
+        config("{\"a\":{\"name\":\"" + name + "\"},\"b\":{\"name\":\"" + name + "\",\"external\":true}}");
+        when(volumes.list(host, endpoint)).thenReturn(List.of());
+        assertThat(run()).contains("volume a: name " + name + " is reserved for Shipir. Choose another name.",
+                "volume b: name " + name + " is reserved for Shipir. Choose another name.");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"shipir-trivy-cache2", "my-shipir-trivy-cache", "Shipir-Trivy-Cache", "shipir-proxy", "shipir-proxy-acme", "shipir_proxy_x", "shipir-data"})
+    void allowsLookAlikeVolumeNames(String name) {
+        config("{\"a\":{\"name\":\"" + name + "\"}}");
+        when(volumes.list(host, endpoint)).thenReturn(List.of());
+        assertThat(run()).isEmpty();
+    }
 }
