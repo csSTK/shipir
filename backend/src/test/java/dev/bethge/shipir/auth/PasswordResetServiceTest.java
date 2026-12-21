@@ -42,7 +42,7 @@ class PasswordResetServiceTest {
     private static final String NEW_PASSWORD = "A-brand-new-Passw0rd!";
 
     static class CapturingSender implements PasswordResetCodeSender {
-        final List<String> codes = new ArrayList<>();
+        final List<String> codes = java.util.Collections.synchronizedList(new ArrayList<>());
 
         @Override
         public void send(User user, String code) {
@@ -392,6 +392,60 @@ class PasswordResetServiceTest {
             pool.shutdownNow();
         }
         return succeeded.get();
+    }
+
+    @Test
+    void concurrentRequestsCannotExceedIssuedCodesCap() throws Exception {
+        runConcurrently(20, i -> service.requestReset(username));
+
+        Integer rows = jdbc.queryForObject("""
+                SELECT count(*) FROM password_reset_codes c JOIN users u ON u.id = c.user_id
+                WHERE u.username = ?""", Integer.class, username);
+        assertThat(rows).isEqualTo(5);
+        assertThat(sender.codes).hasSize(5);
+    }
+
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test
+    void confirmLocksUserBeforeCodeSoItCannotDeadlockWithRequest() throws Exception {
+        String code = requestCode();
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            // Plays a concurrent requestReset: holds the user row, then invalidates the open codes.
+            Throwable requestSide = tx.execute(status -> {
+                users.findByUsernameForUpdate(username);
+                Future<?> confirm = pool.submit(() -> service.confirmReset(username, code, NEW_PASSWORD));
+                sleepQuietly(700);
+                Throwable failure = null;
+                try {
+                    jdbc.update("UPDATE password_reset_codes SET used_at = now() WHERE used_at IS NULL AND user_id = ?",
+                            user().getId());
+                } catch (RuntimeException e) {
+                    failure = e;
+                }
+                confirmFuture = confirm;
+                return failure;
+            });
+
+            assertThat(requestSide).as("request side must not lose a deadlock").isNull();
+            assertThatThrownBy(() -> confirmFuture.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(InvalidResetCodeException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private Future<?> confirmFuture;
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Test

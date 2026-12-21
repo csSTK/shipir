@@ -3,7 +3,9 @@ package dev.bethge.shipir.auth;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -36,11 +38,14 @@ class PasswordResetService {
     private final Clock clock;
     private final SessionInvalidator sessions;
     private final dev.bethge.shipir.auth.token.ApiTokenService apiTokens;
+    private final TransactionTemplate tx;
 
     PasswordResetService(UserRepository users, PasswordResetCodeRepository codes, PasswordResetCodeSender sender,
                          PasswordResetProperties properties, PasswordEncoder passwordEncoder,
                          PasswordPolicy policy, Clock clock, SessionInvalidator sessions,
-                         dev.bethge.shipir.auth.token.ApiTokenService apiTokens) {
+                         dev.bethge.shipir.auth.token.ApiTokenService apiTokens,
+                         PlatformTransactionManager transactionManager) {
+        this.tx = new TransactionTemplate(transactionManager);
         this.apiTokens = apiTokens;
         this.users = users;
         this.codes = codes;
@@ -58,27 +63,38 @@ class PasswordResetService {
     }
 
     /** Unknown usernames and SSO users (no local password) are a silent no-op. Earlier open codes of the user become invalid.
-     * Over the per-account budget (issued codes per window) the request is a silent no-op too. */
-    @Transactional
+     * Over the per-account budget (issued codes per window) the request is a silent no-op too. The user row is locked
+     * while the budget is checked and the code stored, so parallel requests cannot exceed the cap; the code is
+     * delivered after that transaction committed, so no database lock is held while the sender works. */
     void requestReset(String username) {
         if (!isAvailable()) {
             return;
         }
-        Optional<User> found = users.findByUsername(username);
+        IssuedCode issued = tx.execute(status -> issueCode(username));
+        if (issued != null) {
+            sender.send(issued.user(), issued.code());
+        }
+    }
+
+    private record IssuedCode(User user, String code) {
+    }
+
+    private IssuedCode issueCode(String username) {
+        Optional<User> found = users.findByUsernameForUpdate(username);
         if (found.isEmpty() || found.get().isExternal()) {
-            return;
+            return null;
         }
         User user = found.get();
         Instant now = clock.instant();
         if (codes.countIssuedSince(user.getId(), now.minus(properties.budgetWindow())) >= properties.maxIssuedCodes()) {
-            return;
+            return null;
         }
         codes.invalidateOpenCodes(user.getId(), now);
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
         String code = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         codes.save(new PasswordResetCode(user.getId(), sha256Hex(code), now.plus(properties.codeTtl()), now));
-        sender.send(user, code);
+        return new IssuedCode(user, code);
     }
 
     /**
@@ -90,7 +106,8 @@ class PasswordResetService {
         if (!isAvailable()) {
             throw new InvalidResetCodeException();
         }
-        User user = users.findByUsername(username).orElseThrow(InvalidResetCodeException::new);
+        // Lock order everywhere: user row first, then code rows (as in issueCode), so request and confirm cannot deadlock.
+        User user = users.findByUsernameForUpdate(username).orElseThrow(InvalidResetCodeException::new);
         if (user.isExternal()) {
             throw new InvalidResetCodeException();
         }
