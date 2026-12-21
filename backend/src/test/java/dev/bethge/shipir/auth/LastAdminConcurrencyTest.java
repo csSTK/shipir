@@ -43,6 +43,9 @@ class LastAdminConcurrencyTest {
         jdbc.update("DELETE FROM audit_log");
         jdbc.update("DELETE FROM docker_hosts");
         jdbc.update("DELETE FROM users WHERE username <> 'admin'");
+        // The delete test removes 'admin', and the method order is not fixed.
+        jdbc.update("INSERT INTO users (id, username, password_hash, role) SELECT ?, 'admin', 'x', 'ADMIN' "
+                + "WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = 'admin')", UUID.randomUUID());
         jdbc.update("UPDATE users SET role = 'ADMIN', disabled_at = NULL WHERE username = 'admin'");
         a = jdbc.queryForObject("SELECT id FROM users WHERE username = 'admin'", UUID.class);
         b = UUID.randomUUID();
