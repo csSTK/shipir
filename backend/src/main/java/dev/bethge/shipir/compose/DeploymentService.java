@@ -28,6 +28,7 @@ import dev.bethge.shipir.compose.execution.ComposeOptions;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.compose.validation.ComposeFileUnparseable;
+import dev.bethge.shipir.compose.validation.ComposeFileViolation;
 import dev.bethge.shipir.compose.validation.ComposeSecurityPolicy;
 import dev.bethge.shipir.compose.validation.ComposeValidationService;
 import dev.bethge.shipir.compose.validation.ValidationResult;
@@ -508,6 +509,7 @@ public class DeploymentService {
     }
 
     private void deleteLocked(UUID hostId, Deployment deployment, DockerEndpoint endpoint) {
+        requireNoHostExecution(deployment);
         ComposeProcessResult result;
         try {
             result = runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
@@ -584,6 +586,35 @@ public class DeploymentService {
             throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
                     "Privileged mode, host namespaces, devices, security options and host bind mounts need the ADMIN role",
                     violations);
+        }
+    }
+
+    /**
+     * Before {@code docker compose down} (stop, delete): a non-ADMIN may not make compose execute or load anything on the Shipir
+     * host. Compose starts a {@code provider:} service's executable even for {@code down}, and a file stored before the write-time
+     * check (or edited since) is not re-checked by stop/delete. Every finding of the raw file policy refuses, except references
+     * to data files ({@code env_file}, {@code label_file}, {@code secrets}/{@code configs} files, see
+     * {@link ComposeFileViolation.Kind#DATA_FILE_REFERENCE}), which compose only reads: older files that break other, newer
+     * rules (shipir-proxy, network drivers; they are not part of the file policy) stay stoppable and deletable. A new kind of
+     * finding is refused by default. A missing file is left to compose to fail.
+     *
+     * @throws DeploymentException 403 ADMIN_REQUIRED
+     */
+    void requireNoHostExecution(Deployment deployment) {
+        if (access.isAdmin()) {
+            return;
+        }
+        Path allowedDir = files.deploymentDir(deployment.getHostId(), deployment.getName());
+        Path composeFile = composeFileOf(deployment);
+        List<String> risks = ComposeFileViolation.executionRisks(
+                composeFile != null ? composeFile : allowedDir.resolve(ComposeFileRepository.COMPOSE_FILE), allowedDir)
+                .stream().map(ComposeFileViolation::message).toList();
+        if (!risks.isEmpty()) {
+            throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "Shipir cannot verify that stopping or deleting this deployment is safe: its compose file has a provider "
+                            + "service, aliases, includes or content that make compose run or load something on the Shipir host. "
+                            + "An ADMIN can stop or delete it, or the compose file has to be corrected first",
+                    risks);
         }
     }
 

@@ -56,7 +56,11 @@ final class ComposeFilePolicy {
 
     private final Path allowed;
     private final boolean failClosed;
-    private final List<String> violations = new ArrayList<>();
+    private final List<ComposeFileViolation> violations = new ArrayList<>();
+
+    private void add(ComposeFileViolation.Kind kind, String message) {
+        violations.add(new ComposeFileViolation(kind, message));
+    }
     private final Set<Path> visited = new HashSet<>();
 
     private ComposeFilePolicy(Path allowed, boolean failClosed) {
@@ -70,9 +74,15 @@ final class ComposeFilePolicy {
      * @param failClosed  report a file that cannot be parsed as a violation: "cannot be analysed" (true) or the {@link ComposeFileUnparseable} marker (false)
      */
     static List<String> violations(Path composeFile, Path allowedDir, boolean failClosed) {
+        return typedViolations(composeFile, allowedDir, failClosed).stream().map(ComposeFileViolation::message).toList();
+    }
+
+    /** Like {@link #violations}, with the kind of each finding. */
+    static List<ComposeFileViolation> typedViolations(Path composeFile, Path allowedDir, boolean failClosed) {
         Path realAllowed = ComposeSecurityPolicy.real(allowedDir);
         if (realAllowed == null) {
-            return List.of("deployment directory cannot be resolved");
+            return List.of(new ComposeFileViolation(ComposeFileViolation.Kind.DIRECTORY_UNRESOLVED,
+                    "deployment directory cannot be resolved"));
         }
         ComposeFilePolicy policy = new ComposeFilePolicy(realAllowed, failClosed);
         policy.scan(composeFile.toAbsolutePath().normalize(), 0);
@@ -91,8 +101,15 @@ final class ComposeFilePolicy {
         ComposeFilePolicy policy = new ComposeFilePolicy(realAllowed, true);
         policy.unhashed = unhashed;
         policy.scan(composeFile.toAbsolutePath().normalize(), 0);
-        return policy.violations;
+        return policy.violations.stream().map(ComposeFileViolation::message).toList();
     }
+
+    /**
+     * References that compose reads as data (never executes, never loads as compose): the only findings a stop/delete may ignore.
+     * Everything else ({@code include}, {@code extends}, {@code include project_directory}, any new reference type) is a source
+     * reference and refused by default.
+     */
+    private static final Set<String> DATA_FILE_WHATS = Set.of("env_file", "label_file", "secrets file", "configs file");
 
     private static final String UNHASHED_NOTE = ": points into a path the deploy hash does not cover";
     private List<Path> unhashed = List.of();
@@ -103,12 +120,12 @@ final class ComposeFilePolicy {
             return;
         }
         if (depth > MAX_DEPTH) {
-            violations.add("include nesting too deep");
+            add(ComposeFileViolation.Kind.NESTING_TOO_DEEP, "include nesting too deep");
             return;
         }
         if (!real.startsWith(allowed) || real.equals(allowed)) {
             // only the entry compose file can get here (checked references are inside already): never read it
-            violations.add("compose file " + display(file) + " is outside the deployment directory");
+            add(ComposeFileViolation.Kind.ENTRY_OUTSIDE, "compose file " + display(file) + " is outside the deployment directory");
             return;
         }
         JsonNode root;
@@ -119,20 +136,21 @@ final class ComposeFilePolicy {
                 throw new IllegalArgumentException("multi-document YAML");
             }
             java.util.Optional<List<String>> aliases = aliasViolations(text);
-            aliases.ifPresent(list -> list.forEach(a -> violations.add(display(file) + ": " + a)));
+            aliases.ifPresent(list -> list.forEach(a -> add(ComposeFileViolation.Kind.ALIAS, display(file) + ": " + a)));
             root = YAML.readTree(text);
             if (aliases.isEmpty()) {
                 // the event pass failed although Jackson parsed the file: never pass what could not be checked
-                violations.add(display(file) + ": YAML could not be checked for aliases");
+                add(ComposeFileViolation.Kind.ALIAS_UNCHECKED, display(file) + ": YAML could not be checked for aliases");
             }
         } catch (Refused e) {
             // never accepted unscanned, whatever failClosed says: the file exists but the policy may not read it
-            violations.add("compose file " + display(file) + " cannot be analysed");
+            add(ComposeFileViolation.Kind.UNANALYSED, "compose file " + display(file) + " cannot be analysed");
             return;
         } catch (IOException | RuntimeException e) {
             if (Files.exists(file)) {
                 // lenient pass: compose may still accept what Jackson rejects, so it must not run; strict: fail closed
-                violations.add(failClosed ? "compose file " + display(file) + " cannot be analysed"
+                add(failClosed ? ComposeFileViolation.Kind.UNANALYSED : ComposeFileViolation.Kind.UNPARSEABLE, failClosed
+                        ? "compose file " + display(file) + " cannot be analysed"
                         : ComposeFileUnparseable.violation(display(file)));
             }
             return;
@@ -297,7 +315,7 @@ final class ComposeFilePolicy {
                 case "provider" -> {
                     // a provider service makes compose execute a binary (or plugin) on the Shipir host (Compose 2.36+)
                     if (value.isObject() && value.has("type")) {
-                        violations.add("provider services are not allowed (they run an executable on the Shipir host)");
+                        add(ComposeFileViolation.Kind.PROVIDER, "provider services are not allowed (they run an executable on the Shipir host)");
                     }
                 }
                 case "extends" -> {
@@ -347,7 +365,7 @@ final class ComposeFilePolicy {
         String first = raw.startsWith("./") ? raw.substring(2) : raw;
         boolean githubShorthand = first.regionMatches(true, 0, "github.com/", 0, "github.com/".length());
         if (raw.contains(":") || githubShorthand) {
-            violations.add(what + " " + raw + ": remote sources are not allowed");
+            add(ComposeFileViolation.Kind.REMOTE_SOURCE, what + " " + raw + ": remote sources are not allowed");
             return null;
         }
         return check(raw, baseDir, what);
@@ -384,26 +402,27 @@ final class ComposeFilePolicy {
      * <p>Records a violation unless the path stays in the allowed directory; returns the resolved path when it does.
      */
     private Path check(String raw, Path baseDir, String what) {
+        ComposeFileViolation.Kind kind = DATA_FILE_WHATS.contains(what) ? ComposeFileViolation.Kind.DATA_FILE_REFERENCE : ComposeFileViolation.Kind.SOURCE_REFERENCE;
         if (raw.isBlank()) {
             return null;
         }
         if (raw.contains("$") || raw.startsWith("~") || raw.contains("://")) {
-            violations.add(what + " " + raw + ": variables, ~ and URLs are not allowed");
+            add(kind, what + " " + raw + ": variables, ~ and URLs are not allowed");
             return null;
         }
         Path resolved;
         try {
             resolved = ComposeSecurityPolicy.real(baseDir.resolve(raw));
         } catch (RuntimeException e) {
-            violations.add(what + " " + raw + ": invalid path");
+            add(kind, what + " " + raw + ": invalid path");
             return null;
         }
         if (resolved == null || !resolved.startsWith(allowed)) {
-            violations.add(what + " " + raw + ": outside the deployment directory");
+            add(kind, what + " " + raw + ": outside the deployment directory");
             return null;
         }
         if (unhashed.stream().anyMatch(resolved::startsWith)) {
-            violations.add(what + " " + raw + UNHASHED_NOTE);
+            add(kind, what + " " + raw + UNHASHED_NOTE);
             return null;
         }
         return resolved;

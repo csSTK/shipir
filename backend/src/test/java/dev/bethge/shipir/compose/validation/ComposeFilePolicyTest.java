@@ -433,4 +433,39 @@ class ComposeFilePolicyTest {
         org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
                 () -> assertThat(check(yaml.toString())).isNotEmpty());
     }
+
+    private List<ComposeFileViolation.Kind> kinds(String yaml) throws IOException {
+        Files.writeString(compose, yaml);
+        return ComposeFilePolicy.typedViolations(compose, dir, true).stream().map(ComposeFileViolation::kind).distinct().toList();
+    }
+
+    @Test
+    void typesProviderAndAliasFindingsSeparately() throws IOException {
+        assertThat(kinds("services:\n  p:\n    provider:\n      type: /bin/x\n")).containsExactly(ComposeFileViolation.Kind.PROVIDER);
+        assertThat(kinds("x-p: &p\n  type: /bin/x\nservices:\n  p:\n    provider: *p\n"))
+                .containsExactly(ComposeFileViolation.Kind.ALIAS);
+    }
+
+    @Test
+    void onlyDataFileReferencesAreTolerableForStopAndDelete() throws IOException {
+        assertThat(kinds(envFile("/etc/hostname"))).containsExactly(ComposeFileViolation.Kind.DATA_FILE_REFERENCE);
+        assertThat(kinds("services:\n  x:\n    image: a\nsecrets:\n  s:\n    file: /etc/hostname\n"))
+                .containsExactly(ComposeFileViolation.Kind.DATA_FILE_REFERENCE);
+        assertThat(kinds("include:\n  - ../other/x.yaml\n")).containsExactly(ComposeFileViolation.Kind.SOURCE_REFERENCE);
+        assertThat(kinds("services:\n  a:\n    extends:\n      file: ../other/x.yaml\n      service: b\n"))
+                .containsExactly(ComposeFileViolation.Kind.SOURCE_REFERENCE);
+        assertThat(kinds("include:\n  - oci://example.com/x\n")).containsExactly(ComposeFileViolation.Kind.REMOTE_SOURCE);
+        for (ComposeFileViolation.Kind kind : ComposeFileViolation.Kind.values()) {
+            assertThat(kind.makesComposeExecuteOrLoad()).isEqualTo(kind != ComposeFileViolation.Kind.DATA_FILE_REFERENCE);
+        }
+    }
+
+    @Test
+    void executionRisksIgnoreDataFilesButKeepEverythingElse() throws IOException {
+        Files.writeString(compose, envFile("/etc/hostname"));
+        assertThat(ComposeFileViolation.executionRisks(compose, dir)).isEmpty();
+        Files.writeString(compose, envFile("/etc/hostname") + "  y:\n    provider:\n      type: /bin/x\n");
+        assertThat(ComposeFileViolation.executionRisks(compose, dir)).extracting(ComposeFileViolation::kind)
+                .containsExactly(ComposeFileViolation.Kind.PROVIDER);
+    }
 }

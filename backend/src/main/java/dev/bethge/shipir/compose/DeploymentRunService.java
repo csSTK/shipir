@@ -152,7 +152,8 @@ public class DeploymentRunService {
      * Step 1 of the two-step "Pull &amp; redeploy": fetches the ref into a separate staging checkout (no deploy, no version,
      * the live checkout, {@code compose.yaml} and {@code .env} stay untouched) and returns the commit and graph hash of the
      * staged files for the review. A new step 1 replaces an earlier staging; a failed pull leaves none; an abandoned review
-     * leaves the staging unused until the next step 1 or the deployment's deletion. Step 2 promotes it.
+     * leaves the staging unused until the next step 1, the deployment's deletion or the daily retention job ({@code ComposeStagingSweep}),
+     * which removes stagings older than 24 hours. Step 2 promotes it.
      */
     @Auditable(action = "DEPLOYMENT_GIT_PULL", targetType = "DEPLOYMENT", targetId = "#id")
     public GitPullResponse gitPull(UUID hostId, UUID id, String username) {
@@ -326,6 +327,7 @@ public class DeploymentRunService {
         DockerEndpoint endpoint = deploymentService.endpointOf(host);
         locks.acquire(deployment.getId());
         try {
+            deploymentService.requireNoHostExecution(deployment);
             ComposeProcessResult result;
             try {
                 result = deploymentService.runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
