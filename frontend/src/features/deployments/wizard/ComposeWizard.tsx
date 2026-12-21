@@ -127,6 +127,7 @@ function DomainSection({
   fields,
   detected,
   managedCaddy,
+  managedTraefik,
   onChange,
 }: {
   hostId: string
@@ -136,6 +137,8 @@ function DomainSection({
   detected: DetectedProxy | undefined
   /** The host runs Shipir's managed Caddy, which ignores Docker labels: Caddy labels are not offered. */
   managedCaddy: boolean
+  /** The host runs Shipir's managed Traefik: it routes only what is published under Domains. */
+  managedTraefik: boolean
   onChange: (patch: Partial<ServiceForm>) => void
 }) {
   const { t } = useTranslation('deployments')
@@ -200,7 +203,8 @@ function DomainSection({
         <p className="wz-hint" role="status">{t('ComposeWizard.proxyDetectionNotAvailable')}</p>
       ) : (
         detected &&
-        !managedCaddy && (
+        !managedCaddy &&
+        !managedTraefik && (
           <div className="wz-detect">
             <p className="wz-hint" role="status">{t('ComposeWizard.noReverseProxyDetected')}</p>
             <p className="wz-hint">{t('ComposeWizard.traefikTemplateHint')}</p>
@@ -215,9 +219,9 @@ function DomainSection({
           </div>
         )
       )}
-      {managedCaddy && (
+      {(managedCaddy || managedTraefik) && (
         <p className="wz-hint" role="status">
-          {t('ComposeWizard.managedCaddyHint')} <Link to={`/environments/${hostId}/domains`}>{t('ComposeWizard.openDomains')}</Link>
+          {managedCaddy ? t('ComposeWizard.managedCaddyHint') : t('ComposeWizard.managedTraefikHint')} <Link to={`/environments/${hostId}/domains`}>{t('ComposeWizard.openDomains')}</Link>
         </p>
       )}
       <div className="wz-row wz-row--domain">
@@ -246,6 +250,7 @@ function DomainSection({
 function ServiceCard({
   hostId,
   managedCaddy,
+  managedTraefik,
   index,
   service,
   state,
@@ -256,6 +261,7 @@ function ServiceCard({
 }: {
   hostId: string
   managedCaddy: boolean
+  managedTraefik: boolean
   index: number
   service: ServiceForm
   state: WizardState
@@ -385,7 +391,7 @@ function ServiceCard({
         </Button>
       </fieldset>
 
-      <DomainSection n={n} hostId={hostId} service={service} fields={fields} detected={detected} managedCaddy={managedCaddy} onChange={onChange} />
+      <DomainSection n={n} hostId={hostId} service={service} fields={fields} detected={detected} managedCaddy={managedCaddy} managedTraefik={managedTraefik} onChange={onChange} />
 
       <Toggle name={`${p}-networks`} label={t('ComposeWizard.networks')} options={networkNames} selected={service.networks} onChange={(networks) => onChange({ networks })} />
       <Toggle name={`${p}-depends`} label={t('ComposeWizard.startsAfter')} options={others} selected={service.dependsOn} onChange={(dependsOn) => onChange({ dependsOn })} />
@@ -415,12 +421,13 @@ export function ComposeWizard({
   const detected = useDetectedProxy(hostId, active).data
   const [state, setState] = useState<WizardState>(() => initial ?? initialState())
   // Asked once a domain is being entered, so wizards without a domain make no extra request.
-  const managedCaddy =
-    useManagedProxy(hostId, {
-      enabled: active && state.services.some((s) => s.domain.host.trim() !== ''),
-      retry: false,
-      refetchOnWindowFocus: false,
-    }).data?.instance?.type === 'CADDY'
+  const managedType = useManagedProxy(hostId, {
+    enabled: active && state.services.some((s) => s.domain.host.trim() !== ''),
+    retry: false,
+    refetchOnWindowFocus: false,
+  }).data?.instance?.type
+  const managedCaddy = managedType === 'CADDY'
+  const managedTraefik = managedType === 'TRAEFIK'
   const { t } = useTranslation('deployments')
   const previewId = useId()
   const generate = useGenerateCompose(hostId)
@@ -456,6 +463,7 @@ export function ComposeWizard({
         <ServiceCard
           hostId={hostId}
           managedCaddy={managedCaddy}
+          managedTraefik={managedTraefik}
           key={s.uid}
           index={i}
           service={s}

@@ -191,4 +191,31 @@ class ProxyDetectorTest {
     void emptyHostHasNoProxy() {
         assertThat(ProxyDetector.detect(List.of(), networks(Map.of()))).isEqualTo(ProxyDetectionResponse.none());
     }
+
+    private static ContainerDto managedContainer(String id, String image) {
+        return new ContainerDto(id, "name-" + id, image, "running", "", null, null, List.of(), "shipir-proxy", "traefik");
+    }
+
+    @Test
+    void neverOffersTheManagedProxyAsDomainProxy() {
+        assertThat(ProxyDetector.detect(List.of(managedContainer("m", "traefik:v3")),
+                networks(Map.of("m", List.of("shipir-proxy"))))).isEqualTo(ProxyDetectionResponse.none());
+    }
+
+    @Test
+    void detectsTheUsersOwnTraefikWhenTheManagedProxyRunsToo() {
+        ProxyDetectionResponse r = ProxyDetector.detect(
+                List.of(managedContainer("m", "traefik:v3"), container("t", "traefik:v3", "running")),
+                networks(Map.of("m", List.of("shipir-proxy"), "t", List.of("edge"))));
+        assertThat(r).isEqualTo(new ProxyDetectionResponse(true, ProxyType.TRAEFIK, "name-t", "edge"));
+    }
+
+    @Test
+    void neverReportsTheManagedNetworkEvenForAnotherContainerOnIt() {
+        ProxyDetectionResponse r = ProxyDetector.detect(List.of(container("t", "traefik:v3", "running")),
+                networks(Map.of("t", List.of("shipir-proxy", "web"))));
+        assertThat(r.network()).isEqualTo("web");
+        assertThat(ProxyDetector.detect(List.of(container("t", "traefik:v3", "running")),
+                networks(Map.of("t", List.of("shipir-proxy")))).network()).isNull();
+    }
 }

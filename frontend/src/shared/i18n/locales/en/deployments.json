@@ -557,6 +557,7 @@
   "ComposeWizard.proxyNameTRAEFIK": "Traefik",
   "ComposeWizard.proxyNameCADDY": "Caddy",
   "ComposeWizard.managedCaddyHint": "This environment runs Shipir's managed Caddy proxy, which does not read Docker labels, so Caddy labels are not offered. Publish this service under Domains instead.",
+  "ComposeWizard.managedTraefikHint": "This environment runs Shipir's managed Traefik proxy, which routes only what is published under Domains, so Docker labels have no effect on it. Publish this service under Domains instead.",
   "ComposeWizard.openDomains": "Open Domains",
   "AddDeploymentDialog.checkingFreePorts": "Checking free ports…",
   "AddDeploymentDialog.portTakenUsing": "Port {{from}} was taken, using {{to}}.",

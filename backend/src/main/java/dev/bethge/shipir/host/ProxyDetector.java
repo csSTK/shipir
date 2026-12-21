@@ -14,7 +14,9 @@ import java.util.function.Function;
 /**
  * Finds a label based reverse proxy among the containers of a host: a running container whose image is
  * {@code traefik} or {@code caddy-docker-proxy} (registry prefix, tag and digest ignored; plain {@code caddy} is not
- * label driven). Traefik wins over Caddy when both run.
+ * label driven). Traefik wins over Caddy when both run. Shipir's own managed proxy (Compose project {@code shipir-proxy}) is
+ * never reported, nor is its network {@code shipir-proxy}: non-ADMIN deployments may not join it (shipr-kqbc.90); the wizard
+ * points to the Domains page instead.
  * Network rule: a Traefik {@code --providers.docker.network} command argument wins if the proxy is attached to that
  * user-defined network, then the {@code TRAEFIK_PROVIDERS_DOCKER_NETWORK} env var (same condition). A
  * {@code providers.docker.network} in a static traefik.yml/toml is not read (it lives in a file inside the container);
@@ -27,6 +29,10 @@ final class ProxyDetector {
     private static final String PROVIDER_NETWORK_ENV = "TRAEFIK_PROVIDERS_DOCKER_NETWORK";
     private static final Set<String> BUILT_IN_NETWORKS = Set.of("bridge", "host", "none");
 
+    /** Shipir's managed proxy: its Compose project and its network. It is published through Domains, never offered here. */
+    private static final String MANAGED_PROJECT = "shipir-proxy";
+    private static final String MANAGED_NETWORK = "shipir-proxy";
+
     private ProxyDetector() {
     }
 
@@ -34,7 +40,7 @@ final class ProxyDetector {
                                          Function<String, ContainerDetailsDto> inspect) {
         for (ProxyType type : ProxyType.values()) {
             Optional<ContainerDto> found = containers.stream()
-                    .filter(c -> "running".equals(c.state()) && type == typeOf(c.image()))
+                    .filter(c -> "running".equals(c.state()) && type == typeOf(c.image()) && !isManaged(c))
                     .findFirst();
             if (found.isPresent()) {
                 ContainerDto c = found.get();
@@ -42,6 +48,10 @@ final class ProxyDetector {
             }
         }
         return ProxyDetectionResponse.none();
+    }
+
+    private static boolean isManaged(ContainerDto c) {
+        return MANAGED_PROJECT.equals(c.composeProject());
     }
 
     private static ProxyType typeOf(String image) {
@@ -68,7 +78,7 @@ final class ProxyDetector {
     private static String networkOf(ContainerDetailsDto details) {
         List<String> userNetworks = details.networks().stream()
                 .map(ContainerDetailsDto.Network::name)
-                .filter(n -> !BUILT_IN_NETWORKS.contains(n))
+                .filter(n -> !BUILT_IN_NETWORKS.contains(n) && !MANAGED_NETWORK.equals(n))
                 .toList();
         String fromArg = providerNetworkArg(details.command());
         if (fromArg != null && userNetworks.contains(fromArg)) {

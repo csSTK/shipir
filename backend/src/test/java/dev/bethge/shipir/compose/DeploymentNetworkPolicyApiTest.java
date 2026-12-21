@@ -27,6 +27,8 @@ class DeploymentNetworkPolicyApiTest extends DeploymentTestBase {
     private static final String MACVLAN = "services:\n  a:\n    image: alpine\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n    driver_opts: {parent: eth0}\n";
     private static final String FOREIGN = "services:\n  a:\n    image: alpine\n    networks: [n]\nnetworks:\n  n:\n    external: true\n    name: other_default\n";
 
+    private static final String PROXY_NET = "services:\n  a:\n    image: alpine\n    networks: [p]\nnetworks:\n  p:\n    external: true\n    name: shipir-proxy\n";
+
     @MockitoBean
     NetworkService networkService;
 
@@ -86,5 +88,21 @@ class DeploymentNetworkPolicyApiTest extends DeploymentTestBase {
     void adminDeployOfHostNetworkSucceeds() throws Exception {
         UUID id = create(login("admin"), "adminrun", HOST_NET);
         mvc.perform(login("admin").write(post(url() + "/" + id + "/deploy"))).andExpect(status().isAccepted());
+    }
+
+    @Test
+    void operatorCannotJoinTheShipirProxyNetworkAndIsToldWhatToDo() throws Exception {
+        mvc.perform(login("operator").write(post(url()).contentType(APPLICATION_JSON).content(body("evil", PROXY_NET))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"))
+                .andExpect(jsonPath("$.details[0]").value(org.hamcrest.Matchers.containsString("Domains")));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+    }
+
+    @Test
+    void adminMayJoinTheShipirProxyNetworkAndOperatorRedeployOfItIsDenied() throws Exception {
+        UUID id = create(login("admin"), "adminproxy", PROXY_NET);
+        mvc.perform(login("operator").write(post(url() + "/" + id + "/deploy")))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
     }
 }

@@ -143,9 +143,9 @@ class ComposeSecurityPolicyNetworksTest {
     }
 
     @Test
-    void allowsNetworkModeOfOwnNetworkBridgeNoneServiceAndProxy() {
+    void allowsNetworkModeOfOwnNetworkBridgeNoneAndService() {
         when(networks.list(host, endpoint)).thenReturn(List.of(net("web_default", "bridge", "web")));
-        for (String mode : List.of("web_default", "bridge", "none", "service:b", "shipir-proxy")) {
+        for (String mode : List.of("web_default", "bridge", "none", "service:b")) {
             configWithMode(mode);
             assertThat(run()).as(mode).isEmpty();
         }
@@ -184,9 +184,21 @@ class ComposeSecurityPolicyNetworksTest {
     }
 
     @Test
-    void allowsTheExternalShipirProxyNetworkAndBridge() {
-        config("{\"p\":{\"name\":\"shipir-proxy\",\"external\":true},\"b\":{\"name\":\"bridge\",\"external\":true}}");
+    void allowsTheExternalBridgeNetworkWithoutALookup() {
+        config("{\"b\":{\"name\":\"bridge\",\"external\":true}}");
         assertThat(run()).isEmpty();
+        verify(networks, never()).list(any(), any());
+    }
+
+    /** shipr-kqbc.90: only Shipir's managed proxy path attaches to shipir-proxy; the refusal needs no host lookup (fails closed). */
+    @Test
+    void deniesTheShipirProxyNetworkInEveryFormWithoutAskingTheHost() {
+        for (String net : List.of("{\"p\":{\"name\":\"shipir-proxy\",\"external\":true}}",
+                "{\"p\":{\"name\":\"shipir-proxy\"}}", "{\"shipir-proxy\":{\"external\":true}}")) {
+            config(net);
+            assertThat(run()).as(net).hasSize(1).allSatisfy(v -> assertThat(v)
+                    .contains("shipir-proxy").contains("managed by Shipir").contains("Domains"));
+        }
         verify(networks, never()).list(any(), any());
     }
 
@@ -291,5 +303,20 @@ class ComposeSecurityPolicyNetworksTest {
                 "network e: the driver of network web_y is unknown (only bridge networks are allowed)");
         configWithMode("web_x");
         assertThat(run()).containsExactly("a: the driver of network web_x is unknown (only bridge networks are allowed)");
+    }
+
+    @Test
+    void deniesNetworkModeShipirProxyWithoutAskingTheHost() {
+        configWithMode("shipir-proxy");
+        assertThat(run()).hasSize(1).allSatisfy(v -> assertThat(v).startsWith("a: network_mode shipir-proxy")
+                .contains("managed by Shipir").contains("Domains"));
+        verify(networks, never()).list(any(), any());
+    }
+
+    @Test
+    void allowsNamesThatOnlyContainShipirProxy() {
+        config("{\"n\":{\"name\":\"web_shipir-proxy\"},\"m\":{\"name\":\"shipir-proxy2\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(net("web_shipir-proxy", "bridge", "web"), net("shipir-proxy2", "bridge", "web")));
+        assertThat(run()).isEmpty();
     }
 }

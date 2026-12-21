@@ -122,3 +122,17 @@ test('a host with a managed Caddy gets no Caddy labels and a link to Domains', a
   expect(body.hostId).toBe('a')
   expect(body.spec.services[0].domain.proxy).toBe('TRAEFIK')
 })
+
+test('a host with only a managed Traefik gets a link to Domains and no network prefill', async ({ page, api }) => {
+  mockCommon(api, { visible: true, proxy: null, container: null, network: null }, 'TRAEFIK')
+  await openWizard(page)
+
+  await page.getByLabel('Service 1 name').fill('web')
+  await page.getByLabel('Service 1 image').fill('nginx:1.27')
+  await openAdvanced(page)
+  await page.getByLabel('Service 1 domain host').fill('app.example.com')
+  await expect(page.getByText('managed Traefik proxy', { exact: false })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open Domains' })).toHaveAttribute('href', '/environments/a/domains')
+  await expect(page.getByText('No reverse proxy detected', { exact: false })).toHaveCount(0)
+  await expect(page.getByLabel('Service 1 domain network')).toHaveValue('')
+})

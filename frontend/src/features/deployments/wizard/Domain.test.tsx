@@ -252,6 +252,26 @@ describe('wizard domain section', () => {
     expect(within(group()).queryByText(/does not read Docker labels/)).toBeNull()
   })
 
+  it('points to Domains on a host with a managed Traefik and offers no dead end', async () => {
+    serve({ visible: true, proxy: null, container: null, network: null }, { instance: { type: 'TRAEFIK' }, setupBlockedReason: null })
+    open()
+    fireEvent.change(screen.getByLabelText('Service 1 domain host'), { target: { value: 'app.example.com' } })
+    expect(await within(group()).findByText(/managed Traefik proxy/)).toBeInTheDocument()
+    expect(within(group()).getByRole('link', { name: 'Open Domains' })).toHaveAttribute('href', '/environments/h1/domains')
+    expect(within(group()).queryByText(/No reverse proxy detected/)).toBeNull()
+    expect(screen.getByLabelText('Service 1 domain network')).toHaveValue('')
+  })
+
+  it('still shows the own proxy that was detected next to the managed Traefik hint', async () => {
+    serve({ visible: true, proxy: 'TRAEFIK', container: 'mine', network: 'edge' }, { instance: { type: 'TRAEFIK' }, setupBlockedReason: null })
+    open()
+    expect(await within(group()).findByText(/Traefik detected \(mine\) on network edge/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Service 1 domain host'), { target: { value: 'app.example.com' } })
+    expect(await within(group()).findByText(/managed Traefik proxy/)).toBeInTheDocument()
+    expect(within(group()).getByText(/Traefik detected \(mine\) on network edge/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Service 1 domain network')).toHaveValue('edge')
+  })
+
   it('sends the host id with the generate request and skips the managed lookup without a domain', async () => {
     serve({ visible: true, proxy: null, container: null, network: null })
     open()

@@ -199,14 +199,25 @@ public class ComposeSecurityPolicy {
      */
     private List<String> networkOwnershipViolations(UUID hostId, String deploymentName, DockerEndpoint endpoint, Map<String, NamedNetwork> declared,
                                                     Map<String, String> modes) {
+        List<String> proxyViolations = new ArrayList<>();
         Map<String, NamedNetwork> checked = new LinkedHashMap<>();
         declared.forEach((key, network) -> {
-            if (!NETWORK_OWNERSHIP_EXEMPT.contains(network.name())) {
+            if (PROXY_NETWORK.equals(network.name())) {
+                proxyViolations.add("network " + key + ": " + PROXY_NETWORK_HINT);
+            } else if (!NETWORK_OWNERSHIP_EXEMPT.contains(network.name())) {
                 checked.put(key, network);
             }
         });
-        if (checked.isEmpty() && modes.isEmpty()) {
-            return List.of();
+        Map<String, String> otherModes = new LinkedHashMap<>();
+        modes.forEach((service, name) -> {
+            if (PROXY_NETWORK.equals(name)) {
+                proxyViolations.add(service + ": network_mode " + PROXY_NETWORK_HINT);
+            } else {
+                otherModes.put(service, name);
+            }
+        });
+        if (checked.isEmpty() && otherModes.isEmpty()) {
+            return proxyViolations;
         }
         List<NetworkDto> existing;
         try {
@@ -228,7 +239,7 @@ public class ComposeSecurityPolicy {
                 violations.add(driverViolation("network " + key + ": ", "network " + network.name(), found));
             }
         });
-        modes.forEach((service, name) -> {
+        otherModes.forEach((service, name) -> {
             NetworkDto found = existing.stream().filter(n -> name.equals(n.name())).findFirst().orElse(null);
             if (isIdOfOtherNetwork(name, existing, true)) {
                 violations.add(service + ": network_mode " + name + " is the id of another network");
@@ -280,6 +291,7 @@ public class ComposeSecurityPolicy {
     /**
      * {@code network_mode} values that are a plain Docker network name (service name -> network name): everything except
      * {@code host}/{@code container:} (denied elsewhere), {@code service:<name>}, {@code none}, the exempt networks, and no value.
+     * {@code shipir-proxy} is included so it is refused.
      */
     static Map<String, String> networkModeNames(JsonNode config) {
         Map<String, String> result = new LinkedHashMap<>();
@@ -294,12 +306,16 @@ public class ComposeSecurityPolicy {
     }
 
     /**
-     * Networks that skip the ownership check. {@code shipir-proxy} is the external network of the managed proxy that routed
-     * deployments join; whether non-ADMIN deployments may keep joining it is an open decision (shipr-kqbc.90), so its
-     * behavior stays unchanged. {@code bridge} is Docker's default network, which containers without network settings are on
+     * Networks that skip the ownership check. {@code shipir-proxy} is not one of them: it is refused for every non-ADMIN
+     * deployment (shipr-kqbc.90) since routes attach containers through the Docker API, not the Compose file. {@code bridge} is Docker's default network, which containers without network settings are on
      * anyway. {@code host}/{@code none} are denied outright (see {@link #networkViolations}), so they need no lookup.
      */
-    private static final Set<String> NETWORK_OWNERSHIP_EXEMPT = Set.of("shipir-proxy", "bridge", "host", "none");
+    private static final Set<String> NETWORK_OWNERSHIP_EXEMPT = Set.of("bridge", "host", "none");
+
+    /** The managed proxy's network: only Shipir's proxy routes attach to it (shipr-kqbc.90); never joinable through Compose without ADMIN. */
+    static final String PROXY_NETWORK = "shipir-proxy";
+    private static final String PROXY_NETWORK_HINT = "shipir-proxy is managed by Shipir and cannot be joined from a Compose file; "
+            + "remove it and publish the container on the Domains page";
 
     /** Predefined networks that put a container in the host network namespace or none at all; denied for non-ADMIN (same effect as {@code network_mode: host}). */
     private static final Set<String> PREDEFINED_NETWORKS = Set.of("host", "none");
