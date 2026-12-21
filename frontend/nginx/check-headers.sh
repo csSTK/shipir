@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Starts the nginx image with the real templates and checks the security headers on static answers
 # (SPA page, hashed asset, 404 asset) with and without SHIPIR_HTTPS=true (HSTS), and that /api and /ws forward the
-# client Host (with port) and X-Forwarded-Host to a stub upstream that echoes them. Then posts a 5 MB upload through /api
-# to a stub upstream and checks that it arrives (no 413). Runs check-upload-limit.sh (no Docker) first. Needs Docker; run from anywhere.
+# client Host (with port) and X-Forwarded-Host to a stub upstream that echoes them. Then posts 5 MB and 12 MB uploads to
+# each upload endpoint through /api to a stub upstream and checks that they arrive (no 413), while the same bodies (and
+# 12 MB, past the 8m default) to /api/auth/login and to look-alike paths get 413. Runs check-upload-limit.sh (no Docker) first. Needs Docker; run from anywhere.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -41,6 +42,7 @@ run() { # SHIPIR_HTTPS value, BACKEND_URL
     -e BACKEND_URL="$2" -e NGINX_RESOLVER=127.0.0.11 -e SHIPIR_HTTPS="$1" -e SHIPIR_MAX_UPLOAD_SIZE="$MAX_UPLOAD" \
     -v "$PWD/default.conf.template:/etc/nginx/templates/default.conf.template:ro" \
     -v "$PWD/security-headers.inc.template:/etc/nginx/templates/security-headers.inc.template:ro" \
+    -v "$PWD/api-proxy.inc.template:/etc/nginx/templates/api-proxy.inc.template:ro" \
     "$IMAGE" >/dev/null
   wait_for "http://127.0.0.1:$PORT/" "$name"
 }
@@ -92,19 +94,64 @@ for path in /api/ping /ws/ping; do
   check "$path without Host sets X-Forwarded-Host" "$seen" "^x-forwarded-host: _:8080\$"
 done
 
-# A 5 MB multipart upload to /api must reach the upstream; nginx's 1 MB default would answer 413 before proxying.
+# Upload endpoints (see the UPLOAD ENDPOINTS list in default.conf.template) take the large limit: 5 MB and, past the
+# 8m default of the other /api routes, 12 MB must reach the upstream; nginx's 1 MB default would answer 413 before proxying.
 docker run -d --name "$stub" --network "$net" -p "127.0.0.1:$UPSTREAM_PORT:8080" \
   -v "$PWD/upload-stub.conf:/etc/nginx/conf.d/default.conf:ro" "$IMAGE" >/dev/null
 wait_for "http://127.0.0.1:$UPSTREAM_PORT/" "$stub"
 run false "http://$stub:8080"
 tmp=$(mktemp -d)
-head -c 5242880 /dev/zero >"$tmp/payload.bin"
-code=$(curl -s -o "$tmp/answer" -w '%{http_code}' -F "file=@$tmp/payload.bin" "http://127.0.0.1:$PORT/api/upload-check")
-answer=$(cat "$tmp/answer")
-if [ "$code" = 200 ] && [[ $answer =~ ^upstream-ok\ length=([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 5242880 ]; then
-  echo "ok:   5 MB upload to /api reaches the upstream"
-else
-  echo "FAIL: 5 MB upload to /api answered $code: ${answer:0:200}"; fail=1
-fi
+head -c 5242880 /dev/zero >"$tmp/5mb.bin"
+head -c 12582912 /dev/zero >"$tmp/12mb.bin"
+HOST_ID=11111111-2222-3333-4444-555555555555
+
+post() { # method, path, payload file -> HTTP status; the answer body is left in $tmp/answer
+  curl -s -o "$tmp/answer" -w '%{http_code}' --path-as-is -X "$1" -F "file=@$3" "http://127.0.0.1:$PORT$2" || true
+}
+expect_upload() { # method, path, payload file, size in bytes
+  local code answer
+  code=$(post "$1" "$2" "$3")
+  answer=$(cat "$tmp/answer")
+  if [ "$code" = 200 ] && [[ $answer =~ ^upstream-ok\ length=([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge "$4" ]; then
+    echo "ok:   $4 byte $1 $2 reaches the upstream"
+  else
+    echo "FAIL: $4 byte $1 $2 answered $code: ${answer:0:200}"; fail=1
+  fi
+}
+expect_413() { # method, path, payload file
+  local code
+  code=$(post "$1" "$2" "$3")
+  if [ "$code" = 413 ]; then echo "ok:   $(stat -c %s "$3") byte $1 $2 gets 413"; else echo "FAIL: $(stat -c %s "$3") byte $1 $2 answered $code, expected 413"; fail=1; fi
+}
+
+uploads=(
+  "PUT /api/hosts/$HOST_ID/containers/abc123def/files"
+  "POST /api/hosts/$HOST_ID/images/build"
+  "POST /api/hosts/$HOST_ID/volumes/my_volume/restore"
+)
+for endpoint in "${uploads[@]}"; do
+  read -r method path <<<"$endpoint"
+  expect_upload "$method" "$path" "$tmp/5mb.bin" 5242880
+  expect_upload "$method" "$path" "$tmp/12mb.bin" 12582912
+done
+
+# Every other /api route is limited to 8m: JSON-sized bodies pass, oversized ones are refused before they are spooled.
+expect_upload POST /api/hosts/$HOST_ID/deployments "$tmp/5mb.bin" 5242880
+expect_413 POST /api/auth/login "$tmp/12mb.bin"
+# Look-alikes of the upload paths and attempts to reach the large limit for /api/auth/login must not get it either.
+for path in \
+  "//api/auth/login" \
+  "/api/./auth/login" \
+  "/api/auth/%6cogin" \
+  "/api/hosts/$HOST_ID/images/build/" \
+  "/api/hosts/$HOST_ID/images/build/../../../auth/login" \
+  "/api/hosts/$HOST_ID/images/build/%2e%2e/%2e%2e/%2e%2e/auth/login" \
+  "/api/hosts/$HOST_ID/images/buildx" \
+  "/api/hosts/not-a-uuid/images/build" \
+  "/api/hosts/$HOST_ID/volumes/my_volume/stored-backups/f.tar/restore" \
+  "/api/hosts/$HOST_ID/volumes/a/b/restore" \
+  "/api/hosts/$HOST_ID/containers/abc/files/download"; do
+  expect_413 POST "$path" "$tmp/12mb.bin"
+done
 
 exit $fail

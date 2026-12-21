@@ -1,0 +1,8 @@
+# Proxy settings shared by every /api location in default.conf.template (the general one and the upload ones), so they
+# cannot drift apart. Only the body size limit differs per location.
+proxy_pass $backend;
+proxy_set_header Host $forwarded_host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-Host $forwarded_host;

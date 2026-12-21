@@ -97,6 +97,13 @@ jobs:
               - 'frontend/pnpm-lock.yaml'
               - '.github/workflows/tests.yml'
               - '.github/workflows/ci.yml'
+            # nginx upload list vs. the backend's multipart endpoints (check-upload-limit.sh, no Docker): also a changed controller
+            uploads:
+              - 'backend/src/main/java/**/*Controller.java'
+              - 'backend/src/main/resources/application.yml'
+              - 'frontend/nginx/**'
+              - 'frontend/Dockerfile'
+              - '.github/workflows/ci.yml'
             scripts:
               - 'scripts/**'
               - 'docker-compose.demo.yml'
@@ -123,6 +130,13 @@ jobs:
       - name: Demo compose loopback test
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: scripts/demo-compose.test.sh
+
+      # Every backend upload endpoint must be in the nginx upload list. Pure shell, needs neither Docker nor a browser,
+      # so it also runs when only a controller changed (the full csp job does not start then). release.yml runs it
+      # through tests.yml (check-headers.sh calls it first).
+      - name: Nginx upload limit check
+        if: ${{ steps.filter.outputs.uploads == 'true' }}
+        run: frontend/nginx/check-upload-limit.sh
 
       - name: Affected backend tests selection test
         if: ${{ steps.filter.outputs.scripts == 'true' }}

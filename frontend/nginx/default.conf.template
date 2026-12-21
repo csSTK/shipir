@@ -36,15 +36,38 @@ server {
     gzip on;
     gzip_types text/css application/javascript application/json image/svg+xml;
 
-    location ~ ^/api(/|$) {
-        # Largest upload the backend accepts (spring.servlet.multipart.max-request-size); nginx's 1m default would 413 it.
+    # Request bodies are limited per location, because nginx spools anything above client_body_buffer_size to disk
+    # before the backend (and its authentication) sees it, also for unauthenticated clients.
+    #
+    # UPLOAD ENDPOINTS: the three locations below are the only ones that get SHIPIR_MAX_UPLOAD_SIZE (the backend's
+    # spring.servlet.multipart.max-request-size). A new backend upload endpoint (multipart or raw stream) MUST be added
+    # here; check-upload-limit.sh fails when a controller's multipart endpoint matches none of them. The regexes are anchored
+    # and match the whole normalized path (nginx decodes %XX and resolves //, ./ and ../ before matching; %2F decodes to a
+    # slash, so no segment can contain one), so no other path (/api/auth/login included) can pick up the large limit.
+    # The regexes are quoted because of their {36} quantifier.
+    # PUT   container files upload   (ContainerFilesController)
+    location ~ "^/api/hosts/[0-9a-fA-F-]{36}/containers/[^/]+/files$" {
         client_max_body_size ${SHIPIR_MAX_UPLOAD_SIZE};
-        proxy_pass $backend;
-        proxy_set_header Host $forwarded_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $forwarded_host;
+        include /etc/nginx/conf.d/api-proxy.inc;
+    }
+
+    # POST  image build context      (ImageBuildController)
+    location ~ "^/api/hosts/[0-9a-fA-F-]{36}/images/build$" {
+        client_max_body_size ${SHIPIR_MAX_UPLOAD_SIZE};
+        include /etc/nginx/conf.d/api-proxy.inc;
+    }
+
+    # POST  volume restore upload    (VolumeBackupController; .../stored-backups/{file}/restore takes no body)
+    location ~ "^/api/hosts/[0-9a-fA-F-]{36}/volumes/[^/]+/restore$" {
+        client_max_body_size ${SHIPIR_MAX_UPLOAD_SIZE};
+        include /etc/nginx/conf.d/api-proxy.inc;
+    }
+
+    # Every other /api route: JSON bodies only. 8m covers the largest the backend accepts (compose YAML 500k chars, up to
+    # 500 env entries of 10k chars each, config files 1 MiB, PEM and certificate fields 64 KiB), with JSON escaping.
+    location ~ ^/api(/|$) {
+        client_max_body_size 8m;
+        include /etc/nginx/conf.d/api-proxy.inc;
     }
 
     location ~ ^/ws(/|$) {
