@@ -244,6 +244,82 @@ class ComposeFilePolicyTest {
         assertThat(ComposeFilePolicy.violations(compose, dir, true)).isNotEmpty();
     }
 
+    /**
+     * Verified with docker compose 5.x: the key {@code !!binary ZW52X2ZpbGU=} (base64 of env_file) is read by compose as
+     * env_file and inlines the file, while Jackson sees another key. Explicitly tagged keys are therefore refused.
+     */
+    @Test
+    void refusesABinaryTaggedKeyThatSpellsEnvFile() throws IOException {
+        String yaml = "services:\n  a:\n    image: alpine\n    !!binary ZW52X2ZpbGU=: /etc/passwd\n";
+        assertThat(check(yaml)).isNotEmpty();
+        Files.writeString(compose, yaml);
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isNotEmpty();
+    }
+
+    @Test
+    void refusesATaggedValueOfAPathKey() throws IOException {
+        assertThat(check("services:\n  a:\n    image: alpine\n    env_file: !!binary L2V0Yy9wYXNzd2Q=\n")).isNotEmpty();
+    }
+
+    private static final String SVC = "services:\n  a:\n    image: alpine\n";
+
+    /** Verified with docker compose config: !override keeps the value and compose reads it, so the path is still checked. */
+    @ParameterizedTest
+    @ValueSource(strings = {"env_file: !override /etc/passwd\n", "env_file: !override [/etc/passwd]\n",
+            "env_file: !override\n      - /etc/passwd\n", "env_file: !reset /etc/passwd\n", "env_file: !reset [/etc/passwd]\n",
+            "env_file: !!str /etc/passwd\n"})
+    void stillChecksPathsUnderComposeTags(String line) throws IOException {
+        assertThat(check(SVC + "    " + line)).isNotEmpty();
+    }
+
+    @Test
+    void stillChecksPathsBelowAResetOrOverrideParent() throws IOException {
+        assertThat(check("services: !override\n  a:\n    image: alpine\n    env_file: /etc/passwd\n")).isNotEmpty();
+        assertThat(check("services:\n  a: !reset\n    image: alpine\n    env_file: /etc/passwd\n")).isNotEmpty();
+    }
+
+    @Test
+    void stillChecksAnOverriddenInclude() throws IOException {
+        assertThat(check("include: !override [/etc/passwd]\nservices: {}\n")).isNotEmpty();
+    }
+
+    /** Both passes: a regression in the lenient pass must not go unnoticed. */
+    private void assertAllowedInBothPasses(String yaml) throws IOException {
+        Files.writeString(compose, yaml);
+        assertThat(ComposeFilePolicy.violations(compose, dir, true)).isEmpty();
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isEmpty();
+    }
+
+    @Test
+    void allowsComposeTagsAndCoreScalarTagsOnValues() throws IOException {
+        assertAllowedInBothPasses(SVC + "    env_file: !reset null\n");
+        assertAllowedInBothPasses(SVC + "    env_file: !override [app.env]\n");
+        assertAllowedInBothPasses(SVC + "    env_file: !override app.env\n");
+        assertAllowedInBothPasses("services: {}\nsecrets: !reset null\n");
+        assertAllowedInBothPasses("services: {}\nsecrets:\n  s:\n    external: !!bool true\n");
+        assertAllowedInBothPasses("include: !reset null\nservices: {}\n");
+    }
+
+    @Test
+    void refusesCustomHandleAndVerbatimBinaryTags() throws IOException {
+        String handle = "%TAG ! tag:yaml.org,2002:\n---\n";
+        assertThat(check(handle + SVC + "    !binary ZW52X2ZpbGU=: /etc/passwd\n")).isNotEmpty();
+        assertThat(check(handle + SVC + "    env_file: !binary L2V0Yy9wYXNzd2Q=\n")).isNotEmpty();
+        assertThat(check(SVC + "    !<tag:yaml.org,2002:binary> ZW52X2ZpbGU=: /etc/passwd\n")).isNotEmpty();
+        assertThat(check(SVC + "    env_file: !<tag:yaml.org,2002:binary> L2V0Yy9wYXNzd2Q=\n")).isNotEmpty();
+        assertThat(check(SVC + "    env_file: !custom /etc/passwd\n")).isNotEmpty();
+    }
+
+    @Test
+    void refusesComposeTagsOnKeys() throws IOException {
+        assertThat(check(SVC + "    !reset env_file: x\n")).isNotEmpty();
+    }
+
+    @Test
+    void allowsAnExplicitStrTagOnAKey() throws IOException {
+        assertAllowedInBothPasses("services:\n  a:\n    !!str image: alpine\n");
+    }
+
     @Test
     void documentCountCountsDocumentsAtEventLevel() {
         assertThat(ComposeFilePolicy.documentCount("a: 1\n")).isEqualTo(1);

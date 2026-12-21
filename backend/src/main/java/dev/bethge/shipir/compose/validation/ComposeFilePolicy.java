@@ -171,6 +171,12 @@ final class ComposeFilePolicy {
     private static final Set<String> PATH_KEYS = Set.of("env_file", "label_file", "include", "extends", "secrets",
             "configs", "file", "path", "project_directory", "provider");
 
+    private static final String STR_TAG = "tag:yaml.org,2002:str";
+
+    /** Tags that leave a value's text as written: compose's own !reset/!override and the core scalar tags (not !!binary). */
+    private static final Set<String> VALUE_TAGS = Set.of("!reset", "!override", STR_TAG, "tag:yaml.org,2002:int",
+            "tag:yaml.org,2002:bool", "tag:yaml.org,2002:float", "tag:yaml.org,2002:null");
+
     private static final String MERGE_TAG = "tag:yaml.org,2002:merge";
 
     private static final class Frame {
@@ -247,7 +253,17 @@ final class ComposeFilePolicy {
                 } else if (event instanceof ScalarEvent scalar) {
                     Frame parent = stack.peek();
                     if (parent != null) {
-                        if (parent.mapping && parent.children % 2 == 0) {
+                        boolean key = parent.mapping && parent.children % 2 == 0;
+                        boolean pathValue = parent.sensitive || (!key && parent.mapping && PATH_KEYS.contains(parent.lastKey));
+                        // tags are resolved by the parser, so %TAG handles and verbatim !<...> forms arrive as full names
+                        boolean badTag = scalar.getTag().filter(t -> key
+                                ? !STR_TAG.equals(t) && !MERGE_TAG.equals(t)
+                                : !VALUE_TAGS.contains(t)).isPresent();
+                        if ((key || pathValue) && badTag) {
+                            // compose-go decodes e.g. a !!binary key to another key name; the checks below would not see it
+                            found.add("explicit YAML tags are not allowed on keys or file-path values");
+                        }
+                        if (key) {
                             parent.lastKey = scalar.getValue();
                             if ((parent.root || parent.sensitive)
                                     && ("<<".equals(scalar.getValue()) || scalar.getTag().filter(MERGE_TAG::equals).isPresent())) {
