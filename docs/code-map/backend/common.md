@@ -23,3 +23,4 @@
 - backend/src/main/java/dev/bethge/shipir/common/util/OutputSanitizer.java, backend/src/test/java/dev/bethge/shipir/common/util/OutputSanitizerTest.java: neutralizes control, C1 and bidi characters in streamed output
 - backend/src/main/java/dev/bethge/shipir/common/util/DnsNames.java, backend/src/test/java/dev/bethge/shipir/common/util/DnsNamesTest.java: lower-case DNS hostname validation shared by the compose generator and proxy route validator
 - backend/src/main/java/dev/bethge/shipir/common/util/EndpointUrls.java: normalize/sameEndpoint for comparing configured endpoint URLs (AI and OIDC settings, external identity issuers)
+- backend/src/main/java/dev/bethge/shipir/common/util/ReservedNames.java: the managed proxy's reserved deployment name and volume prefix (shipir-proxy, shipir-proxy_), exact match

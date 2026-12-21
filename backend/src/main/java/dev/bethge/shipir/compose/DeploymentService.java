@@ -8,6 +8,7 @@ import dev.bethge.shipir.common.security.SecretCipher;
 import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.common.util.PathValidationException;
 import dev.bethge.shipir.common.util.PathValidationUtil;
+import dev.bethge.shipir.common.util.ReservedNames;
 import dev.bethge.shipir.compose.dto.EnvEntry;
 import dev.bethge.shipir.compose.dto.AutoUpdateRequest;
 import dev.bethge.shipir.compose.dto.ImageAutoUpdateInfo;
@@ -649,12 +650,27 @@ public class DeploymentService {
         return envText == null ? List.of() : EnvFile.parse(envText).stream().map(EnvEntry::key).toList();
     }
 
-    private static String validName(String name) {
+    private String validName(String name) {
+        String valid;
         try {
-            return PathValidationUtil.validateDeploymentName(name);
+            valid = PathValidationUtil.validateDeploymentName(name);
         } catch (PathValidationException e) {
             throw new DeploymentException(HttpStatus.BAD_REQUEST, "INVALID_DEPLOYMENT_NAME",
                     "The name must be 1-63 characters: lowercase letters, digits, - and _, starting with a letter or digit");
+        }
+        requireNotReserved(valid);
+        return valid;
+    }
+
+    /**
+     * 403 RESERVED_NAME when a non-ADMIN takes the managed proxy's deployment name or volume prefix (shipr-kqbc.97): before
+     * the proxy exists its volumes ({@code shipir-proxy_*}) would otherwise be created by the user's own project. Used by
+     * create, Git create and adopt; templates and duplicates go through create.
+     */
+    void requireNotReserved(String name) {
+        if (ReservedNames.isReservedDeployment(name) && !access.isAdmin()) {
+            throw new DeploymentException(HttpStatus.FORBIDDEN, "RESERVED_NAME", "The names " + ReservedNames.PROXY_DEPLOYMENT
+                    + " and " + ReservedNames.PROXY_PREFIX + "... belong to the managed proxy. Choose another name or ask an admin.");
         }
     }
 

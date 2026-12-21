@@ -142,6 +142,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
             instance.setDnsCredentials(r.dnsProvider(), null, null);
         }
         DockerEndpoint endpoint = access.endpoint(hostId);
+        requireNoForeignVolumes(hostId, endpoint);
         ensureNetwork(hostId, endpoint);
         try {
             instance = instances.saveAndFlush(instance);
@@ -405,6 +406,31 @@ public class ProxySetupService implements ManagedProxyRemoval {
                 throw new ProxyException(status, coded.code(), e.getMessage());
             }
             throw e;
+        }
+    }
+
+    /**
+     * Refuses a setup while a volume of the proxy's names exists that its own deployment did not create (shipr-kqbc.97):
+     * Compose would reuse it and the proxy would write its ACME account keys and certificates into storage someone else
+     * controls. Compose labels the volumes it creates with the project, so a volume labelled {@code shipir-proxy} is the
+     * proxy's own (left by an earlier failed setup, or kept when the proxy was removed) and is reused; a volume with no or
+     * another project label (made by hand, or by another deployment) is refused. Non-ADMIN users can no longer create
+     * these names; this catches volumes from before that rule. Fails closed when the volumes cannot be listed.
+     */
+    private void requireNoForeignVolumes(UUID hostId, DockerEndpoint endpoint) {
+        List<String> foreign;
+        try {
+            foreign = volumes.list(hostId, endpoint).stream()
+                    .filter(v -> CONFIG_VOLUME.equals(v.name()) || ACME_VOLUME.equals(v.name()))
+                    .filter(v -> !ProxySyncService.PROXY_DEPLOYMENT.equals(v.composeProject()))
+                    .map(v -> v.name()).toList();
+        } catch (DockerConnectionException e) {
+            throw access.dockerFailure(e);
+        }
+        if (!foreign.isEmpty()) {
+            throw new ProxyException(HttpStatus.CONFLICT, "PROXY_VOLUME_FOREIGN", "The volume " + String.join(", ", foreign)
+                    + " already exists but was not created by the managed proxy, so it may be readable by others. Check what uses it,"
+                    + " delete it on the Volumes page, then set up the proxy again.", foreign);
         }
     }
 

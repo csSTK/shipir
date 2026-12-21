@@ -316,6 +316,49 @@ class ProxyApiTest {
                 .andExpect(jsonPath("$.code").value("PROXY_EXISTS"));
     }
 
+    private static dev.bethge.shipir.docker.dto.VolumeDto volume(String name, String project) {
+        return new dev.bethge.shipir.docker.dto.VolumeDto(name, "local", "/x", null, false, project);
+    }
+
+    @Test
+    void setupRefusesAVolumeOfTheProxysNameThatItDidNotCreate() throws Exception {
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-acme", null)));
+        mvc.perform(login("admin").write(post(url())).contentType(APPLICATION_JSON).content(TRAEFIK_HTTP))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PROXY_VOLUME_FOREIGN"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("shipir-proxy_shipir-proxy-acme")));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_instances", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+        verify(networks, never()).createNetwork(any(), any(), any());
+        assertThat(commands).isEmpty();
+    }
+
+    @Test
+    void setupRefusesAVolumeLabelledWithAnotherProject() throws Exception {
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-config", "squatter")));
+        mvc.perform(login("admin").write(post(url())).contentType(APPLICATION_JSON).content(TRAEFIK_HTTP))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PROXY_VOLUME_FOREIGN"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+    }
+
+    @Test
+    void setupAdoptsVolumesTheProxyDeploymentCreatedEarlier() throws Exception {
+        // a repeated setup after a failed attempt, or after a removal that kept the ACME volume: Compose labelled them
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-acme", "shipir-proxy"),
+                volume("shipir-proxy_shipir-proxy-config", "shipir-proxy")));
+        setup(TRAEFIK_HTTP);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_instances", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void setupFailsClosedWhenTheVolumesCannotBeListed() throws Exception {
+        when(volumes.list(any(), any())).thenThrow(new dev.bethge.shipir.docker.DockerConnectionException(
+                dev.bethge.shipir.docker.DockerErrorCode.UNREACHABLE, "x", null));
+        mvc.perform(login("admin").write(post(url())).contentType(APPLICATION_JSON).content(TRAEFIK_HTTP))
+                .andExpect(status().isBadGateway());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+    }
+
     @Test
     void viewerAndOperatorCannotSetUpOrChange() throws Exception {
         grant("operator", "OPERATE");

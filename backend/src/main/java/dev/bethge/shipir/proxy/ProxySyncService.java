@@ -59,7 +59,7 @@ public class ProxySyncService {
     /** Name of the Docker network the proxy and its backends share. */
     public static final String PROXY_NETWORK = "shipir-proxy";
     /** Name (= Compose project) of the proxy deployment. */
-    public static final String PROXY_DEPLOYMENT = "shipir-proxy";
+    public static final String PROXY_DEPLOYMENT = dev.bethge.shipir.common.util.ReservedNames.PROXY_DEPLOYMENT;
 
     private static final Logger log = LoggerFactory.getLogger(ProxySyncService.class);
     static final String SYNC_FAILED = "PROXY_SYNC_FAILED";

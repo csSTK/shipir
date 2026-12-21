@@ -225,6 +225,40 @@ class HostCreateResourcesTest extends HostApiTestBase {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"shipir-proxy_shipir-proxy-acme", "shipir-proxy_shipir-proxy-config", "shipir-proxy_anything"})
+    void volumeCreateRefusesTheManagedProxysNamesForNonAdmin(String name) throws Exception {
+        String host = localHostId();
+        mvc.perform(create(login("operator"), host, "volumes", "{'name':'" + name + "'}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"));
+        verify(volumes, never()).createVolume(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"shipir-proxy", "shipir-proxy-acme", "Shipir-Proxy_acme", "my-shipir-proxy_x", "shipir_proxy_x"})
+    void volumeCreateAllowsNamesThatOnlyLookLikeTheProxysForNonAdmin(String name) throws Exception {
+        String host = localHostId();
+        when(volumes.createVolume(any(), any(), any())).thenReturn(new CreatedResourceDto(name, name));
+        mvc.perform(create(login("operator"), host, "volumes", "{'name':'" + name + "'}")).andExpect(status().isCreated());
+    }
+
+    @Test
+    void volumeCreateAllowsTheManagedProxysNamesForAdmin() throws Exception {
+        String host = localHostId();
+        when(volumes.createVolume(any(), any(), any())).thenReturn(new CreatedResourceDto("x", "x"));
+        mvc.perform(create(login("admin"), host, "volumes", "{'name':'shipir-proxy_shipir-proxy-acme'}"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void containerCreateRefusesAVolumeMountOfTheManagedProxysNamesForNonAdmin() throws Exception {
+        String host = localHostId();
+        mvc.perform(create(login("operator"), host, "containers",
+                        "{'name':'web','image':'nginx:1.27','mounts':[{'type':'VOLUME','source':'shipir-proxy_shipir-proxy-acme','target':'/d'}]}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"));
+        verify(containers, never()).createContainer(any(), any(), any());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"containers", "networks", "volumes"})
     void viewerForbiddenAndCsrfRequired(String collection) throws Exception {
         String host = localHostId();

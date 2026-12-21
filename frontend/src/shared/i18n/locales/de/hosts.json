@@ -137,6 +137,7 @@
   "TagInput.upTo10TagsLowercase": "Bis zu 10 Tags. Kleinbuchstaben, Ziffern und Bindestriche. Zum Hinzufügen Enter oder Komma drücken.",
   "createResource.theKindSettingsAreInvalid": "Die {{kind}}-Einstellungen sind ungültig.",
   "createResource.onlyAdministratorsMayUseThese": "Nur Administratoren dürfen diese Optionen verwenden.",
+  "createResource.reservedName": "Namen, die mit shipir-proxy_ beginnen, gehören dem verwalteten Proxy. Wähle einen anderen Namen oder frage einen Administrator.",
   "createResource.theImageOrNetworkWas": "Das Image oder das Netzwerk wurde in dieser Umgebung nicht gefunden. Pulle zuerst das Image.",
   "createResource.theImageChangedWhileThe": "Das Image hat sich geändert, während der Container erstellt wurde. Bitte versuche es erneut.",
   "createResource.theContainerCouldNotBe": "Der Container konnte nicht gestartet werden und wurde wieder entfernt.",

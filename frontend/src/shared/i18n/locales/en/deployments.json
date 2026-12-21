@@ -484,6 +484,7 @@
   "DeploymentsPage.nameRemoved": "{{name}} removed.",
   "deploymentErrors.aRunIsAlreadyIn": "A run is already in progress for this deployment. Wait until it finishes.",
   "deploymentErrors.aDeploymentWithThisName": "A deployment with this name already exists in this environment.",
+  "deploymentErrors.reservedName": "The names shipir-proxy and shipir-proxy_... belong to the managed proxy. Choose another name or ask an admin.",
   "VersionDiff.couldNotLoadTheChanges": "Could not load the changes.",
   "model.serviceNamesMustBeUnique": "Service names must be unique.",
   "model.enterAnImageSuchAs": "Enter an image such as nginx:1.27.",

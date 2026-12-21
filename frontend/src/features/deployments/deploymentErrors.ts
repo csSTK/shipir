@@ -13,6 +13,8 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
         return i18n.t('deployments:deploymentErrors.reviewRequired')
       case 'DEPLOYMENT_NAME_TAKEN':
         return i18n.t('deployments:deploymentErrors.aDeploymentWithThisName')
+      case 'RESERVED_NAME':
+        return i18n.t('deployments:deploymentErrors.reservedName')
       case 'ENCRYPTION_KEY_MISSING':
         return i18n.t('deployments:deploymentErrors.theServerHasNoEncryption')
       case 'INVALID_DEPLOYMENT_NAME':

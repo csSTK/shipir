@@ -40,6 +40,7 @@ import dev.bethge.shipir.compose.execution.RegistryAuthSource;
 import dev.bethge.shipir.docker.dto.RegistryLogin;
 import dev.bethge.shipir.host.dto.PullImageRequest;
 import dev.bethge.shipir.host.dto.PullImageResponse;
+import dev.bethge.shipir.common.util.ReservedNames;
 import dev.bethge.shipir.permission.CurrentAccess;
 import dev.bethge.shipir.common.stream.RunOutput;
 import dev.bethge.shipir.common.stream.RunStatus;
@@ -631,7 +632,11 @@ public class HostResourcesService {
         }
         // the proxy's certificate keys and DNS config live in its volumes: no one but ADMIN may mount them elsewhere
         spec.mounts().stream().filter(m -> "VOLUME".equals(m.type())).map(ContainerCreateSpec.Mount::source)
-                .forEach(source -> systemManaged.requireNotSystemManagedVolume(hostId, source));
+                .forEach(source -> {
+                    // Docker creates a missing named volume on first mount, so the reserved names count here too
+                    requireNotReservedVolume(source);
+                    systemManaged.requireNotSystemManagedVolume(hostId, source);
+                });
         return spec;
     }
 
@@ -757,8 +762,17 @@ public class HostResourcesService {
             violations.add("driver: only local is supported");
         }
         failIfAny("INVALID_VOLUME_SPEC", "Invalid volume", violations);
+        requireNotReservedVolume(name);
         VolumeCreateSpec spec = new VolumeCreateSpec(name, driver);
         return call(hostId, (id, endpoint) -> volumes.createVolume(id, endpoint, spec));
+    }
+
+    /** 403 RESERVED_NAME when a non-ADMIN would take a volume name of the managed proxy ({@code shipir-proxy_...}), also before the proxy exists. */
+    private void requireNotReservedVolume(String name) {
+        if (ReservedNames.isReservedVolume(name) && !access.isAdmin()) {
+            throw new HostException(HttpStatus.FORBIDDEN, "RESERVED_NAME", "Volume names starting with "
+                    + ReservedNames.PROXY_PREFIX + " belong to the managed proxy. Choose another name or ask an admin.");
+        }
     }
 
     private ContainerCreateSpec validateContainer(CreateContainerRequest r) {

@@ -73,6 +73,7 @@ public class AdoptionService {
             throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_NAME_TAKEN",
                     "A deployment with this name already exists on this environment");
         }
+        deployments.requireNotReserved(name);
         var endpoint = deployments.endpointOf(host);
         List<ContainerDto> members;
         try {

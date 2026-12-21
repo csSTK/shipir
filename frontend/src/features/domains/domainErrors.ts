@@ -6,6 +6,8 @@ export function describeProxyError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403) return i18n.t('domains:errors.forbidden')
     switch (error.code) {
+      case 'PROXY_VOLUME_FOREIGN':
+        return i18n.t('domains:errors.volumeForeign')
       case 'PROXY_EXISTS':
         return i18n.t('domains:errors.proxyExists')
       case 'PROXY_SETUP_BLOCKED':

@@ -267,6 +267,7 @@
   "ProxySettingsPanel.tooManyVariables": "You can enter at most 10 variables.",
   "ProxySettingsPanel.replaceFirst": "To change the DNS provider, click Replace credentials first and enter the credentials of the new provider.",
   "errors.deploymentMissing": "The proxy deployment no longer exists. Remove the proxy and set it up again.",
+  "errors.volumeForeign": "A volume with the proxy's name already exists but was not created by the proxy, so others may read it. Check what uses it, delete it on the Volumes page, then set up the proxy again.",
   "ProxyConfigEditor.title": "Raw configuration",
   "ProxyConfigEditor.intro": "For special cases that the forms cannot cover. Shipir generates its own files from your domains; add everything else in your custom file.",
   "ProxyConfigEditor.tabCustom": "Custom",

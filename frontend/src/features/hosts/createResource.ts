@@ -46,6 +46,8 @@ export function describeCreateError(
     switch (error.code) {
       case 'NAME_TAKEN':
         return i18n.t('hosts:createResource.aKindWithThisName', { kind })
+      case 'RESERVED_NAME':
+        return i18n.t('hosts:createResource.reservedName')
       case 'ADMIN_REQUIRED':
         return i18n.t('hosts:createResource.onlyAdministratorsMayUseThese')
       case 'RESOURCE_NOT_FOUND':

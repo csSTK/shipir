@@ -137,6 +137,7 @@
   "TagInput.upTo10TagsLowercase": "Up to 10 tags. Lowercase letters, digits and hyphens. Press Enter or comma to add.",
   "createResource.theKindSettingsAreInvalid": "The {{kind}} settings are invalid.",
   "createResource.onlyAdministratorsMayUseThese": "Only administrators may use these options.",
+  "createResource.reservedName": "Names starting with shipir-proxy_ belong to the managed proxy. Choose another name or ask an admin.",
   "createResource.theImageOrNetworkWas": "The image or network was not found on this environment. Pull the image first.",
   "createResource.theImageChangedWhileThe": "The image changed while the container was being created. Please try again.",
   "createResource.theContainerCouldNotBe": "The container could not be started and was removed again.",
