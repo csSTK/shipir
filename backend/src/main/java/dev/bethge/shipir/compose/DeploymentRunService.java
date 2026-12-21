@@ -167,7 +167,7 @@ public class DeploymentRunService {
                 throw new DeploymentException(HttpStatus.BAD_REQUEST, "NOT_A_GIT_DEPLOYMENT", "This deployment is not sourced from Git");
             }
             DeploymentVersion current = deploymentService.currentVersion(deployment);
-            String envText = decryptEnv(current);
+            String envText = decryptRunEnv(current);
             String name = deployment.getName();
             files.discardStaging(hostId, name);
             try {
@@ -285,7 +285,7 @@ public class DeploymentRunService {
                     .filter(DeploymentVersion::isDeploySucceeded).findFirst().orElseThrow(
                             () -> new DeploymentException(HttpStatus.BAD_REQUEST, "NOT_DEPLOYED",
                                     "The deployment has not been deployed yet"));
-            String envText = decryptEnv(version);
+            String envText = decryptRunEnv(version);
             alignCheckout(deployment, version);
             DiskState before = DiskState.of(files, deployment);
             List<String> services = null;
@@ -480,6 +480,7 @@ public class DeploymentRunService {
                 Path override = files.writeRollbackOverride(deployment.getHostId(), deployment.getName(), yaml);
                 ComposeProcessResult result = deploymentService.runCompose(deployment, ComposeCommand.UP, endpoint,
                         line -> { }, override, null);
+                publishRunCompleted(deployment); // the rollback recreated containers: routes follow them
                 tx.executeWithoutResult(status -> deployments.findById(deploymentId).ifPresent(s -> {
                     s.setStatus(result.success() ? DeploymentStatus.RUNNING : DeploymentStatus.ERROR);
                     deployments.save(s);
@@ -628,6 +629,12 @@ public class DeploymentRunService {
         return unrestricted;
     }
 
+    /**
+     * Files of a deployment directory that come from a stored version. The rollback override is not one of them: Shipir writes
+     * it only inside an image rollback, after this check, so one found beforehand was not written from a version (shipr-miho.4).
+     */
+    private static final java.util.Set<String> APPROVED_FILES = java.util.Set.of(ComposeFileRepository.COMPOSE_FILE, ComposeFileRepository.ENV_FILE);
+
     /** True when the deployment directory holds nothing but the files written from a stored version (FILE deployments only). */
     private boolean graphIsOnlyApprovedFiles(Deployment deployment) {
         if (deployment.getSourceType() != DeploymentSource.FILE) {
@@ -638,7 +645,7 @@ public class DeploymentRunService {
             return true;
         }
         try (var entries = Files.list(dir)) {
-            return entries.allMatch(p -> ComposeFileRepository.SHIPIR_WRITTEN_FILES.contains(p.getFileName().toString()));
+            return entries.allMatch(p -> APPROVED_FILES.contains(p.getFileName().toString()));
         } catch (IOException | RuntimeException e) {
             return false; // cannot tell: fail closed
         }
@@ -670,7 +677,7 @@ public class DeploymentRunService {
         DiskState diskBefore = DiskState.of(files, deployment);
         try {
             DeploymentVersion source = rollbackTo == null ? deploymentService.currentVersion(deployment) : versionOf(deployment, rollbackTo);
-            String envText = decryptEnv(source);
+            String envText = decryptRunEnv(source);
             restoreSource = source;
             restoreEnv = envText;
             GitCheckout checkout = !pullGit ? null
@@ -974,6 +981,9 @@ public class DeploymentRunService {
             runError = "COMPOSE_UNAVAILABLE";
             sink.accept("docker compose could not be run");
         }
+        if (current != null) {
+            publishRunCompleted(deployment); // containers may be recreated whatever the outcome
+        }
         try {
             boolean ok = success;
             // An automatic update whose pull failed touched no container: the deployment keeps its status.
@@ -1018,6 +1028,16 @@ public class DeploymentRunService {
         return outcome;
     }
 
+    /** Lets the managed proxy rebind the routes of containers this run recreated; a failure must not fail the run. */
+    private void publishRunCompleted(Deployment deployment) {
+        try {
+            events.publishEvent(new DeploymentRunCompletedEvent(deployment.getHostId(), deployment.getId(),
+                    deployment.getName()));
+        } catch (RuntimeException e) {
+            log.warn("Could not publish run event of deployment {}: {}", deployment.getId(), e.toString());
+        }
+    }
+
     private void publishRunFailed(Deployment deployment, String failedStep, Integer exitCode, boolean timedOut,
                                   String error) {
         try {
@@ -1056,6 +1076,13 @@ public class DeploymentRunService {
     private DeploymentVersion versionOf(Deployment deployment, UUID versionId) {
         return versions.findById(versionId).filter(v -> v.getDeploymentId().equals(deployment.getId())).orElseThrow(
                 () -> new DeploymentException(HttpStatus.NOT_FOUND, "VERSION_NOT_FOUND", "Version not found"));
+    }
+
+    /** The .env a run writes to disk: a stored version that still holds COMPOSE_* or DOCKER_* keys fails before compose starts. */
+    private String decryptRunEnv(DeploymentVersion version) {
+        String text = decryptEnv(version);
+        EnvFile.requireNoReservedKeys(text);
+        return text;
     }
 
     private String decryptEnv(DeploymentVersion version) {

@@ -139,6 +139,18 @@ public class ComposeFileRepository {
         discardStaging(hostId, deploymentName);
     }
 
+    /**
+     * Removes {@code <base>/<hostId>} with every deployment directory, Git checkout and staging area in it (no-op if
+     * there is none). Same no-follow tree delete as {@link #delete}: a symlink inside is unlinked, never followed, and
+     * a host directory that is itself a link is unlinked.
+     */
+    public void deleteHost(UUID hostId) {
+        if (hostId == null) {
+            throw new IllegalArgumentException("hostId is required");
+        }
+        deleteTree(hostId.toString(), "Could not delete host directory");
+    }
+
     /** Removes the Git staging area of the deployment (no-op if there is none), links unlinked and never followed. */
     public void discardStaging(UUID hostId, String deploymentName) {
         stagingDir(hostId, deploymentName); // up-front validation

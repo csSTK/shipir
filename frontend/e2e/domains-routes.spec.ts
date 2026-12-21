@@ -42,6 +42,7 @@ const route = {
   responseHeaders: {},
   advancedActive: false,
   containerState: 'running',
+  detached: false,
 }
 const candidates = [
   { containerName: 'web', image: 'nginx:1', state: 'running', ports: [8080], suggestedPort: 8080, published: false },
@@ -138,4 +139,12 @@ test('a viewer sees the published domains without any action', async ({ page, ap
   await expect(table.getByRole('link', { name: 'blog.example.com' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Publish a container' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /More actions for blog/ })).toHaveCount(0)
+})
+
+test('a route whose container was replaced is shown as detached, not as a missing container', async ({ page, api }) => {
+  setup(api, 'VIEWER', [{ ...route, containerState: null, detached: true }])
+  await page.goto('/environments/a/domains')
+
+  await expect(page.getByText('Detached')).toBeVisible()
+  await expect(page.getByText('Container missing')).toHaveCount(0)
 })

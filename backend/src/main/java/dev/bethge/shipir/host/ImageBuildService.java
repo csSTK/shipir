@@ -349,6 +349,11 @@ class ImageBuildService {
     }
 
     private void checkGit(String url, UUID credentialId) {
+        // defence in depth (the route is ADMIN only): only an ADMIN attaches a stored credential, as for deployments
+        if (credentialId != null && !access.isAdmin()) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "Only an ADMIN may attach a stored Git credential to a repository");
+        }
         git.validateUrl(url);
         git.requireCredentialForUrl(credentialId, url);
     }

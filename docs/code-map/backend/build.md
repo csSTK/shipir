@@ -8,7 +8,9 @@
 - backend/src/main/resources/application-demo.yml, backend/src/main/resources/db/testdata/R__demo_seed.sql: demo profile adding db/testdata to Flyway: seed users per role, sample data, throwaway compose stack with Postgres
 - backend/src/test/java/dev/bethge/shipir/demo/{DemoSeedProfileOffTest,DemoSeedProfileOnTest}.java: no seed rows without the profile; seed on an empty DB with documented passwords
 - backend/src/test/java/dev/bethge/shipir/{ShipirApplicationTests,DatasourcePropertiesTest}.java: context load with Postgres 16, datasource defaults and DB_* overrides
-- backend/src/test/java/dev/bethge/shipir/PostgresTestConfiguration.java: reusable @TestConfiguration with a @ServiceConnection postgres:16-alpine; integration tests import it
+- backend/src/test/java/dev/bethge/shipir/PostgresTestConfiguration.java: @TestConfiguration: Testcontainers postgres:16-alpine, or per-context DB on sandbox server
+- backend/src/test/java/dev/bethge/shipir/TestDatabase.java: throwaway Postgres: container, or a unique DB on TASKPOD_POSTGRES_JDBC_URL (sandbox) dropped on stop
+- backend/src/test/java/dev/bethge/shipir/DockerSupport.java: Docker availability for tests: assumeAvailable/assumeComposeCli skip without Docker; socket() fallback
 - backend/src/test/java/dev/bethge/shipir/SetupGateFixture.java: shared test helper resetWithAdminHost (gives ADMIN one LOCAL host so the setup gate passes)
 - backend/src/test/java/dev/bethge/shipir/MutableClock.java: shared test Clock moved with advance/set, used by scheduler, throttle, cache, rate-limit and stream tests
 - backend/src/test/resources/application.properties: test initial-admin password, shared encryption key, schedulers off

@@ -180,9 +180,16 @@ public class ComposeExecutionService {
         if (composeFile != null) {
             file = requireInside(deploymentDir, composeFile);
             dir = file.getParent();
-            Path envFile = deploymentDir.resolve(ComposeFileRepository.ENV_FILE);
-            if (Files.isRegularFile(envFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                cmd.addAll(List.of("--env-file", envFile.toString()));
+        }
+        Path envFile = deploymentDir.resolve(ComposeFileRepository.ENV_FILE);
+        if (isRegularEnv(envFile)) {
+            cmd.addAll(List.of("--env-file", envFile.toString()));
+            requireNoReservedKeys(envFile);
+        } else if (composeFile != null) {
+            // no Shipir .env: compose reads the project directory's own .env (a Git checkout's), so that one is checked
+            Path repoEnv = dir.resolve(ComposeFileRepository.ENV_FILE);
+            if (isRegularEnv(repoEnv)) {
+                requireNoReservedKeys(repoEnv);
             }
         }
         cmd.addAll(List.of("--project-directory", dir.toString(), "-f", file.toString()));
@@ -210,6 +217,30 @@ public class ComposeExecutionService {
         } finally {
             deleteRecursively(certDir);
             deleteRecursively(configDir);
+        }
+    }
+
+    /**
+     * True for a regular {@code .env}, false when there is none. A symlink or any other non-regular entry fails closed:
+     * compose would follow it (a Git repo can link to another deployment's .env), and the guard cannot vouch for the target.
+     */
+    private static boolean isRegularEnv(Path envFile) {
+        if (Files.isRegularFile(envFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        if (Files.exists(envFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new dev.bethge.shipir.compose.DeploymentException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_ENV",
+                    ".env must be a regular file (no symbolic link)");
+        }
+        return false;
+    }
+
+    /** Last line of defence: compose copies COMPOSE_* from an env file into its own environment, so none may reach it. */
+    private static void requireNoReservedKeys(Path envFile) {
+        try {
+            dev.bethge.shipir.compose.EnvFile.requireNoReservedKeys(Files.readString(envFile));
+        } catch (IOException e) {
+            throw new ComposeExecutionException("Cannot read " + envFile.getFileName(), e);
         }
     }
 

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.validation;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.execution.ComposeExecutionService;
 import dev.bethge.shipir.compose.execution.ComposeProperties;
@@ -31,9 +32,7 @@ class ComposeValidationServiceTest {
 
     @BeforeEach
     void setUp() throws IOException, InterruptedException {
-        Process p = new ProcessBuilder("docker", "compose", "version").redirectErrorStream(true).start();
-        p.getInputStream().readAllBytes();
-        Assumptions.assumeTrue(p.waitFor() == 0, "docker compose CLI not available");
+        DockerSupport.assumeComposeCli();
         files = new ComposeFileRepository(new DeploymentProperties(tmp.resolve("deployments")));
         validation = new ComposeValidationService(
                 new ComposeExecutionService(files, new ComposeProperties(Duration.ofSeconds(30), java.util.List.of()), List::of));

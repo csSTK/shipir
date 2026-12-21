@@ -10,6 +10,9 @@ import dev.bethge.shipir.docker.client.ContainerFileService;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.ExecHandle;
 import dev.bethge.shipir.docker.client.ExecService;
+import dev.bethge.shipir.docker.client.VolumeService;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
+import dev.bethge.shipir.docker.dto.VolumeDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.ContainerFileWrite;
 import dev.bethge.shipir.proxy.render.CaddyConfigRenderer;
@@ -48,6 +51,7 @@ class ProxySyncPurgeTest {
     private final ContainerService containers = mock(ContainerService.class);
     private final ContainerFileService fileService = mock(ContainerFileService.class);
     private final ExecService exec = mock(ExecService.class);
+    private final VolumeService volumes = mock(VolumeService.class);
     private final ProxyHostAccess access = mock(ProxyHostAccess.class);
     private ProxySyncService service;
 
@@ -56,7 +60,7 @@ class ProxySyncPurgeTest {
         service = new ProxySyncService(instances, mock(ProxyRouteRepository.class), mock(ProxyCertificateRepository.class),
                 List.of(new TraefikConfigRenderer(), new CaddyConfigRenderer()),
                 new SecretCipher(new EncryptionProperties(Base64.getEncoder().encodeToString(new byte[32]))),
-                containers, fileService, exec, access);
+                containers, volumes, fileService, exec, access);
         when(access.endpoint(HOST)).thenReturn(ENDPOINT);
         when(instances.findByHostId(HOST)).thenReturn(
                 Optional.of(ProxyInstance.create(HOST, ProxyType.TRAEFIK, "ops@example.com", CertMode.ACME_HTTP)));
@@ -66,6 +70,12 @@ class ProxySyncPurgeTest {
         when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
                 new ContainerDto("proxy1", "p", "img", state, "s", null, Instant.now(), List.of(),
                         ProxySyncService.PROXY_DEPLOYMENT, "traefik")));
+        when(volumes.list(HOST, ENDPOINT)).thenReturn(List.of(new VolumeDto(ProxySetupService.CONFIG_VOLUME, "local", "/x",
+                null, true, ProxySyncService.PROXY_DEPLOYMENT)));
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(new ContainerDetailsDto("proxy1", "p", "img", state,
+                Instant.now(), null, 0, null, List.of(), List.of(), false, false, List.of(),
+                List.of(new ContainerDetailsDto.Mount("volume", ProxySetupService.CONFIG_VOLUME, "/v", "/etc/shipir-proxy", false)),
+                java.util.Map.of(), List.of(), List.of(), null, null, null));
     }
 
     private void execEndsImmediately() {

@@ -27,6 +27,7 @@ const route = {
   responseHeaders: { 'X-Frame-Options': 'DENY' },
   advancedActive: true,
   containerState: 'running',
+  detached: false,
 }
 const candidates = [{ containerName: 'web', image: 'nginx', state: 'running', ports: [8080], suggestedPort: 8080, published: false }]
 const R = '/hosts/h1/proxy/routes'

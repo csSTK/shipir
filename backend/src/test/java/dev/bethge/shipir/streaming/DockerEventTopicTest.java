@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.User;
@@ -77,7 +78,7 @@ class DockerEventTopicTest {
     @DynamicPropertySource
     static void dockerSocket(DynamicPropertyRegistry registry) {
         registry.add("shipir.docker.local-socket",
-                () -> "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+                () -> DockerSupport.socket());
     }
 
     @LocalServerPort

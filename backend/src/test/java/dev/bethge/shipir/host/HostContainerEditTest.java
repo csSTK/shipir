@@ -38,7 +38,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Recreate, duplicate and resource update endpoints with stubbed Docker services: validation, roles, compose guard, audit. */
+@org.springframework.test.context.event.RecordApplicationEvents
 class HostContainerEditTest extends HostApiTestBase {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.test.context.event.ApplicationEvents appEvents;
 
     @MockitoBean
     ContainerService containers;
@@ -99,6 +103,20 @@ class HostContainerEditTest extends HostApiTestBase {
         assertThat(audit("CONTAINER_RECREATE")).containsExactly("SUCCESS:web1");
     }
 
+
+    @Test
+    void aSuccessfulRecreatePublishesTheOldAndNewContainerIdForTheProxyRoutes() throws Exception {
+        when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        mvc.perform(recreate(login("operator"), "web1", "recreate",
+                        "{'name':'other','image':'nginx:1.27','env':{},'ports':[],'mounts':[],'restartPolicy':'no'}"))
+                .andExpect(status().isOk());
+
+        assertThat(appEvents.stream(ContainerRecreatedEvent.class)).singleElement().satisfies(e -> {
+            assertThat(e.oldContainerId()).isEqualTo("web1");
+            assertThat(e.newContainerId()).isEqualTo("new1");
+            assertThat(e.hostId().toString()).isEqualTo(host);
+        });
+    }
     @Test
     void recreateKeepsEveryNetworkWithItsAliases() throws Exception {
         when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));

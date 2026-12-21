@@ -67,7 +67,7 @@ final class ComposeFilePolicy {
     /**
      * @param composeFile the compose file (inside {@code allowedDir})
      * @param allowedDir  the deployment directory every referenced file must stay in
-     * @param failClosed  report a file that cannot be parsed as a violation (false = skip it; compose will reject it itself)
+     * @param failClosed  report a file that cannot be parsed as a violation: "cannot be analysed" (true) or the {@link ComposeFileUnparseable} marker (false)
      */
     static List<String> violations(Path composeFile, Path allowedDir, boolean failClosed) {
         Path realAllowed = ComposeSecurityPolicy.real(allowedDir);
@@ -114,6 +114,10 @@ final class ComposeFilePolicy {
         JsonNode root;
         try {
             String text = read(real);
+            if (documentCount(text) > 1) {
+                // compose-go loads and merges every document; do not rely on Jackson refusing trailing documents
+                throw new IllegalArgumentException("multi-document YAML");
+            }
             java.util.Optional<List<String>> aliases = aliasViolations(text);
             aliases.ifPresent(list -> list.forEach(a -> violations.add(display(file) + ": " + a)));
             root = YAML.readTree(text);
@@ -126,8 +130,10 @@ final class ComposeFilePolicy {
             violations.add("compose file " + display(file) + " cannot be analysed");
             return;
         } catch (IOException | RuntimeException e) {
-            if (failClosed && Files.exists(file)) {
-                violations.add("compose file " + display(file) + " cannot be analysed");
+            if (Files.exists(file)) {
+                // lenient pass: compose may still accept what Jackson rejects, so it must not run; strict: fail closed
+                violations.add(failClosed ? "compose file " + display(file) + " cannot be analysed"
+                        : ComposeFileUnparseable.violation(display(file)));
             }
             return;
         }
@@ -183,6 +189,24 @@ final class ComposeFilePolicy {
         boolean inValuePosition() {
             return mapping && children % 2 == 1;
         }
+    }
+
+    /**
+     * Number of YAML documents in {@code yaml}, counted at event level (independent of Jackson's settings). A parse error
+     * counts as 2 so the caller refuses the file.
+     */
+    static int documentCount(String yaml) {
+        int count = 0;
+        try {
+            for (Event event : new Parse(LoadSettings.builder().build()).parseString(yaml)) {
+                if (event instanceof org.snakeyaml.engine.v2.events.DocumentStartEvent) {
+                    count++;
+                }
+            }
+        } catch (RuntimeException e) {
+            return 2;
+        }
+        return count;
     }
 
     /**

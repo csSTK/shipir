@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.template;
 
+import dev.bethge.shipir.compose.EnvFile;
 import dev.bethge.shipir.compose.generator.ComposeGeneratorService;
 import dev.bethge.shipir.compose.generator.model.ComposeSpec;
 import dev.bethge.shipir.compose.generator.model.EnvVarSpec;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TemplateCatalogTest {
@@ -51,6 +53,26 @@ class TemplateCatalogTest {
                         .isEqualTo(service.image());
             }
         }
+    }
+
+    @Test
+    void everyBundledTemplateEnvKeyPassesTheReservedKeyCheck() {
+        for (AppTemplate template : bundled().all()) {
+            String dotenv = template.env().stream()
+                    .map(h -> h.key() + "=x\n")
+                    .collect(java.util.stream.Collectors.joining());
+            assertThatCode(() -> EnvFile.requireNoReservedKeys(dotenv))
+                    .as(".env keys of template %s", template.id())
+                    .doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    void influxdbMapsTheContainerPasswordToANonReservedEnvKey() {
+        AppTemplate influx = bundled().all().stream().filter(t -> t.id().equals("influxdb")).findFirst().orElseThrow();
+        String generated = generator.generate(influx.spec());
+        assertThat(generated).contains("DOCKER_INFLUXDB_INIT_PASSWORD").contains("${INFLUXDB_INIT_PASSWORD");
+        assertThat(generated).doesNotContain("${DOCKER_");
     }
 
     @Test

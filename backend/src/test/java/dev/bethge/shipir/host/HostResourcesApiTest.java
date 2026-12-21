@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.SetupGateFixture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +25,7 @@ class HostResourcesApiTest extends HostApiTestBase {
     @ParameterizedTest
     @ValueSource(strings = {"viewer", "operator", "admin"})
     void everyRoleGetsJsonListsForAllFiveResources(String user) throws Exception {
+        DockerSupport.assumeAvailable();
         String id = localHostId();
         Login login = login(user);
         for (String resource : RESOURCES) {
@@ -35,6 +37,7 @@ class HostResourcesApiTest extends HostApiTestBase {
 
     @Test
     void networksOfLocalDaemonContainDefaultBridge() throws Exception {
+        DockerSupport.assumeAvailable();
         String id = localHostId();
         mvc.perform(get("/api/hosts/{id}/networks", id).session(login("viewer").session()))
                 .andExpect(status().isOk())

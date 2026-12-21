@@ -58,3 +58,11 @@ test('shows the same neutral message for an unknown username', async ({ page, ap
   await page.getByRole('button', { name: 'Request code' }).click()
   await expect(page.getByText('If the account exists, a code has been issued.')).toBeVisible()
 })
+
+test('hides the forgot-password link when password reset is unavailable', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/password-reset', { body: { available: false } })
+  await page.goto('/')
+
+  await expect(page.getByLabel('Username')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Forgot password?' })).toHaveCount(0)
+})

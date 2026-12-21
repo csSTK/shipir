@@ -51,7 +51,7 @@ class GraphHashVariableReferencesTest {
     void setUp() throws IOException {
         files = new ComposeFileRepository(new DeploymentProperties(tmp));
         execution = mock(ComposeExecutionService.class);
-        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class));
+        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class), mock(dev.bethge.shipir.docker.client.NetworkService.class));
         files.write(host, "web", "services: {}\n", null);
         dir = files.deploymentDir(host, "web");
         Files.createDirectories(dir.resolve("data"));

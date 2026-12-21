@@ -51,12 +51,14 @@ public class HostService {
     private final HostTagService tags;
     private final ApplicationEventPublisher events;
     private final ObjectProvider<ManagedProxyRemoval> proxyRemoval;
+    private final HostFilesRemoval filesRemoval;
     private final TransactionTemplate tx;
 
     HostService(DockerHostRepository hosts, UserRepository users, SecretCipher cipher,
                 DockerSystemService docker, DockerHostConnectionManager connections, CurrentAccess access,
                 EgressPolicy egress, HostTagService tags, ApplicationEventPublisher events,
-                PlatformTransactionManager transactions, ObjectProvider<ManagedProxyRemoval> proxyRemoval) {
+                PlatformTransactionManager transactions, ObjectProvider<ManagedProxyRemoval> proxyRemoval,
+                HostFilesRemoval filesRemoval) {
         this.hosts = hosts;
         this.users = users;
         this.cipher = cipher;
@@ -67,6 +69,7 @@ public class HostService {
         this.tags = tags;
         this.events = events;
         this.proxyRemoval = proxyRemoval;
+        this.filesRemoval = filesRemoval;
         this.tx = new TransactionTemplate(transactions);
     }
 
@@ -234,7 +237,9 @@ public class HostService {
     /**
      * Deletes the environment. With {@code removeProxy} the managed proxy is removed from the Docker host first, best
      * effort: a failure never stops the deletion, it is reported in {@code leftovers}. The removal runs synchronously in
-     * the request and is bounded by {@code shipir.compose.timeout}. Not transactional: the proxy
+     * the request and is bounded by {@code shipir.compose.timeout}. After the database commit the host's deployment
+     * directories (decrypted {@code .env}, Git checkouts) and stored volume backups are removed from disk without
+     * following links; a failure there is reported in {@code leftovers} too. Not transactional: the proxy
      * removal talks to Docker and must not hold a database connection.
      */
     @Auditable(action = "HOST_DELETE", targetType = "HOST", targetId = "#id",
@@ -242,13 +247,16 @@ public class HostService {
     public HostDeleteResponse delete(UUID id, boolean removeProxy) {
         find(id);
         ManagedProxyRemoval removal = removeProxy ? proxyRemoval.getIfAvailable() : null;
-        List<String> leftovers = removal == null ? List.of() : removal.removeBestEffort(id);
-        tx.executeWithoutResult(status -> {
-            hosts.delete(find(id));
-            hosts.flush();
-            connections.evict(id);
-            events.publishEvent(new HostRemovedEvent(id));
-        });
+        List<String> leftovers = new ArrayList<>(removal == null ? List.of() : removal.removeBestEffort(id));
+        try (HostStacksRemoval.Pending pending = filesRemoval.begin(id)) {
+            tx.executeWithoutResult(status -> {
+                hosts.delete(find(id));
+                hosts.flush();
+                connections.evict(id);
+                events.publishEvent(new HostRemovedEvent(id));
+            });
+            leftovers.addAll(filesRemoval.removeBestEffort(id, pending));
+        }
         return new HostDeleteResponse(leftovers);
     }
 

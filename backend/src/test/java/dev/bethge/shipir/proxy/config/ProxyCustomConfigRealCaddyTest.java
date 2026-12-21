@@ -1,5 +1,6 @@
 package dev.bethge.shipir.proxy.config;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.User;
 import dev.bethge.shipir.auth.UserRepository;
@@ -55,8 +56,7 @@ class ProxyCustomConfigRealCaddyTest {
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
-        registry.add("shipir.docker.local-socket", () -> "unix://"
-                + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        registry.add("shipir.docker.local-socket", () -> DockerSupport.socket());
     }
 
     @Autowired

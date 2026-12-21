@@ -1,5 +1,6 @@
 package dev.bethge.shipir.proxy;
 
+import dev.bethge.shipir.DockerSupport;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import dev.bethge.shipir.PostgresTestConfiguration;
@@ -24,8 +25,8 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Real Docker daemon: a published container that is removed and recreated under the same name is attached to the
- * {@code shipir-proxy} network again by the reconciler. Uses the product's fixed network name, so it is skipped when
+ * Real Docker daemon: a published container is attached to the {@code shipir-proxy} network and bound by id; another
+ * container that is created later under the same name is not attached. Uses the product's fixed network name, so it is skipped when
  * that network exists (a real proxy is set up on this daemon) and removes only what it created.
  */
 @SpringBootTest
@@ -36,8 +37,7 @@ class ProxyRouteReconcilerIntegrationTest {
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
-        registry.add("shipir.docker.local-socket", () -> "unix://"
-                + DockerClientFactory.instance().getRemoteDockerUnixSocketPath());
+        registry.add("shipir.docker.local-socket", () -> DockerSupport.socket());
     }
 
     @Autowired
@@ -50,7 +50,7 @@ class ProxyRouteReconcilerIntegrationTest {
     ProxyRouteReconciler reconciler;
 
     @Test
-    void aPublishedContainerRecreatedUnderTheSameNameIsAttachedAgain() throws Exception {
+    void aContainerTakingTheNameOfAPublishedOneIsNotAttached() throws Exception {
         assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "No Docker daemon available");
         DockerClient docker = DockerClientFactory.lazyClient();
         assumeTrue(docker.listNetworksCmd().withNameFilter("shipir-proxy").exec().stream()
@@ -75,9 +75,9 @@ class ProxyRouteReconcilerIntegrationTest {
             docker.removeContainerCmd(first).withForce(true).exec();
             String second = startContainer(docker, name);
             assertThat(second).isNotEqualTo(first);
-            // compose would create it without the manual network connection; the start event must repair that
-            await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(300))
-                    .untilAsserted(() -> assertThat(onProxyNetwork(docker, second)).as("recreated container").isTrue());
+            // the route is bound to the first container's id: a container that merely takes the name is a stranger
+            TimeUnit.SECONDS.sleep(3);
+            assertThat(onProxyNetwork(docker, second)).as("foreign container with the routed name").isFalse();
 
             // a container that is not routed stays off the proxy network
             String other = startContainer(docker, name + "-other");

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.SetupGateFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,7 @@ class HostPermissionTest extends HostApiTestBase {
 
     @Test
     void hiddenHostIs404ForEveryReadWriteAndAction() throws Exception {
+        DockerSupport.assumeAvailable();
         grantHost("operator", visible, "OPERATE");
         Login op = login("operator");
         for (String r : new String[]{"deployments", "containers", "images", "networks", "volumes"}) {
@@ -73,6 +75,7 @@ class HostPermissionTest extends HostApiTestBase {
 
     @Test
     void viewGrantBlocksDeletesAndContainerActionsWith403() throws Exception {
+        DockerSupport.assumeAvailable();
         grantHost("operator", visible, "VIEW");
         Login op = login("operator");
         mvc.perform(get("/api/hosts/{h}/containers", visible).session(op.session())).andExpect(status().isOk());

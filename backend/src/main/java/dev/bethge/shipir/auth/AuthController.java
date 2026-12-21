@@ -7,6 +7,7 @@ import dev.bethge.shipir.auth.dto.LoginRequest;
 import dev.bethge.shipir.auth.dto.PasswordChangeRequest;
 import dev.bethge.shipir.auth.dto.PasswordPolicyErrorResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetConfirmRequest;
+import dev.bethge.shipir.auth.dto.PasswordResetAvailabilityResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetRequest;
 import dev.bethge.shipir.auth.stepup.StepUpSession;
 import dev.bethge.shipir.auth.token.ApiTokenAuthentication;
@@ -190,9 +191,18 @@ class AuthController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Always 202, whether or not the user exists, so the response never reveals accounts. */
+    /** Public: lets the login page hide a reset flow that would only answer 404. */
+    @GetMapping("/password-reset")
+    PasswordResetAvailabilityResponse passwordResetAvailability() {
+        return new PasswordResetAvailabilityResponse(passwordResetService.isAvailable());
+    }
+
+    /** 404 without a delivering sender (nothing stored, throttle untouched). Otherwise always 202, whether or not the user exists, so the response never reveals accounts. */
     @PostMapping("/password-reset/request")
     ResponseEntity<?> requestPasswordReset(@Valid @RequestBody PasswordResetRequest body, HttpServletRequest request) {
+        if (!passwordResetService.isAvailable()) {
+            return ResponseEntity.notFound().build();
+        }
         String address = clientAddress.resolve(request);
         // Every request counts, known user or not, so the limit cannot be used to find accounts.
         LoginThrottle.Admission admission = throttle.admit(LoginThrottle.Scope.RESET, body.username(), address);
@@ -209,6 +219,9 @@ class AuthController {
     @Auditable(action = "PASSWORD_RESET_CONFIRM", targetType = "USER", username = "#body.username()")
     ResponseEntity<?> confirmPasswordReset(@Valid @RequestBody PasswordResetConfirmRequest body,
                                            HttpServletRequest request) {
+        if (!passwordResetService.isAvailable()) {
+            return ResponseEntity.notFound().build();
+        }
         String address = clientAddress.resolve(request);
         LoginThrottle.Admission admission = throttle.admit(LoginThrottle.Scope.RESET, body.username(), address);
         if (!admission.admitted()) {

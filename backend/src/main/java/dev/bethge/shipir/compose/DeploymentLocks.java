@@ -24,4 +24,21 @@ class DeploymentLocks {
     void release(UUID deploymentId) {
         held.remove(deploymentId);
     }
+
+    /** Like {@link #acquire} but waits up to {@code timeout} for a busy deployment; false if it stayed busy. */
+    boolean awaitAcquire(UUID deploymentId, java.time.Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!held.add(deploymentId)) {
+            if (System.nanoTime() >= deadline) {
+                return false;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
 }

@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, Pencil, Plus, Trash2 } from 'lucide-react'
-import { Badge, Button, Card, ConfirmDialog, EmptyState, ResourceTable, Skeleton, type BadgeTone, type ResourceColumn, type RowActions } from '../../../shared/ui/index.ts'
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ResourceTable, Skeleton, Tooltip, type BadgeTone, type ResourceColumn, type RowActions } from '../../../shared/ui/index.ts'
 import { describeRouteError } from './routeErrors.ts'
 import { PublishDialog } from './PublishDialog.tsx'
 import { useRouteStatuses, useRoutes, useUnpublishRoute, type CertificateStatusName, type ProxyRoute, type RouteCertificateStatus } from './api.ts'
 import './RoutesList.css'
 
-const STATUS_TONE: Record<CertificateStatusName, BadgeTone> = { ISSUED: 'ok', PENDING: 'warn', FAILED: 'bad', INTERNAL: 'info', CUSTOM: 'info' }
+const STATUS_TONE: Record<CertificateStatusName, BadgeTone> = { ISSUED: 'ok', PENDING: 'warn', FAILED: 'bad', INTERNAL: 'info', CUSTOM: 'info', UNIDENTIFIED: 'bad' }
 
 function StatusCell({ status }: { status: RouteCertificateStatus | undefined }) {
   const { t } = useTranslation('domains')
@@ -15,7 +15,7 @@ function StatusCell({ status }: { status: RouteCertificateStatus | undefined }) 
   return (
     <span className="routes__status">
       <Badge tone={STATUS_TONE[status.status]}>{t(`RoutesList.status.${status.status}`)}</Badge>
-      {status.status === 'FAILED' && status.lastError && <span className="routes__error">{status.lastError}</span>}
+      {(status.status === 'FAILED' || status.status === 'UNIDENTIFIED') && status.lastError && <span className="routes__error">{status.lastError}</span>}
     </span>
   )
 }
@@ -61,7 +61,16 @@ export function RoutesList({ hostId, canPublish }: { hostId: string; canPublish:
       render: (r) => (
         <span className="routes__container">
           {r.containerName}
-          {r.containerState === null && <Badge tone="warn">{t('RoutesList.containerMissing')}</Badge>}
+          {r.detached ? (
+            <Tooltip content={t('RoutesList.detachedHint')}>
+              <span tabIndex={0} className="routes__detached" aria-describedby={`detached-${r.id}`}>
+                <Badge tone="warn">{t('RoutesList.detached')}</Badge>
+                <span id={`detached-${r.id}`} className="visually-hidden">{t('RoutesList.detachedHint')}</span>
+              </span>
+            </Tooltip>
+          ) : (
+            r.containerState === null && <Badge tone="warn">{t('RoutesList.containerMissing')}</Badge>
+          )}
         </span>
       ),
       sortValue: (r) => r.containerName,

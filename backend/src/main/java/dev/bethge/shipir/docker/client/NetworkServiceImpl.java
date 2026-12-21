@@ -13,6 +13,7 @@ import dev.bethge.shipir.docker.dto.PruneCandidateDto;
 import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.dto.NetworkDto;
+import dev.bethge.shipir.docker.dto.OneShotSpec;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
@@ -48,7 +49,9 @@ public class NetworkServiceImpl implements NetworkService {
 
     private static NetworkDto toDto(Network n, int containerCount) {
         return new NetworkDto(n.getId(), n.getName(), n.getDriver(), n.getScope(), subnet(n),
-                Boolean.TRUE.equals(n.getInternal()), containerCount);
+                Boolean.TRUE.equals(n.getInternal()), containerCount,
+                n.getLabels() == null ? null : n.getLabels().get("com.docker.compose.project"),
+                n.getLabels() == null ? null : n.getLabels().get(OneShotSpec.ROLE_LABEL));
     }
 
     private static String subnet(Network n) {
@@ -91,6 +94,9 @@ public class NetworkServiceImpl implements NetworkService {
             var cmd = client.createNetworkCmd().withName(spec.name()).withInternal(spec.internal());
             if (spec.driver() != null) {
                 cmd.withDriver(spec.driver());
+            }
+            if (spec.role() != null) {
+                cmd.withLabels(java.util.Map.of(OneShotSpec.ROLE_LABEL, spec.role()));
             }
             if (spec.subnet() != null) {
                 cmd.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(spec.subnet())));

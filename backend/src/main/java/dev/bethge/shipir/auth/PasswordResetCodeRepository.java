@@ -29,4 +29,12 @@ interface PasswordResetCodeRepository extends JpaRepository<PasswordResetCode, U
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update PasswordResetCode c set c.usedAt = :now where c.userId = :userId and c.usedAt is null")
     void invalidateOpenCodes(@Param("userId") UUID userId, @Param("now") Instant now);
+
+    @Query("select count(c) from PasswordResetCode c where c.userId = :userId and c.createdAt > :since")
+    long countIssuedSince(@Param("userId") UUID userId, @Param("since") Instant since);
+
+    /** Failed guesses over all codes of the user issued since {@code since}. */
+    @Query("select coalesce(sum(c.failedAttempts), 0) from PasswordResetCode c "
+            + "where c.userId = :userId and c.createdAt > :since")
+    long sumFailedAttemptsSince(@Param("userId") UUID userId, @Param("since") Instant since);
 }

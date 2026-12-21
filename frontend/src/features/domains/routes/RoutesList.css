@@ -79,3 +79,8 @@
   background: var(--color-bad-soft);
   color: var(--color-bad);
 }
+
+.routes__detached {
+  display: inline-flex;
+  border-radius: var(--radius-pill);
+}

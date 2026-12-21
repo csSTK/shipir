@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Button, Card, Skeleton } from '../../shared/ui/index.ts'
 import { ApiError } from '../../shared/api/client.ts'
-import { isMfaRequired, useLogin, useOidcConfig, useVerifyTwoFactor } from './api.ts'
+import { isMfaRequired, useLogin, useOidcConfig, usePasswordResetAvailable, useVerifyTwoFactor } from './api.ts'
 import { throttleMessage } from './throttleErrors.ts'
 import { twoFactorErrorMessage } from './twoFactorErrors.ts'
 import { fieldError } from './fieldError.ts'
@@ -111,6 +111,7 @@ function SignInForm({
   const { t } = useTranslation('auth')
   const login = useLogin()
   const oidcQuery = useOidcConfig()
+  const resetAvailable = usePasswordResetAvailable().data !== false
   const oidc = oidcQuery.data
   const configPending = oidcQuery.isPending
   const [forceLocal, setForceLocal] = useState(false)
@@ -221,9 +222,11 @@ function SignInForm({
                 <Button className="login__submit" variant="primary" type="submit" disabled={login.isPending} loading={login.isPending}>
                   {login.isPending ? t('LoginPage.signingIn') : t('LoginPage.signIn')}
                 </Button>
-                <Button className="login__link" variant="ghost" size="sm" onClick={onForgot}>
-                  {t('LoginPage.forgotPassword')}
-                </Button>
+                {resetAvailable && (
+                  <Button className="login__link" variant="ghost" size="sm" onClick={onForgot}>
+                    {t('LoginPage.forgotPassword')}
+                  </Button>
+                )}
               </>
             )}
           </form>

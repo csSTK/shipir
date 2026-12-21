@@ -189,9 +189,9 @@ class GitDeploymentApiTest extends DeploymentTestBase {
     }
 
     @Test
-    void operatorCreatesDeploymentFromPrivateRepoWithExistingCredential() throws Exception {
+    void adminCreatesDeploymentFromPrivateRepoWithExistingCredential() throws Exception {
         String cred = credential(TOKEN);
-        Login operator = login("operator");
+        Login operator = login("admin");
         String body = mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
                         .content(gitJson("gitdeployment", base + "/private.git", "main", "compose.yaml", cred)))
                 .andExpect(status().isCreated())
@@ -209,6 +209,55 @@ class GitDeploymentApiTest extends DeploymentTestBase {
         Path gitConfig = files.repoDir(hostId, "gitdeployment").resolve(".git/config");
         assertThat(Files.readString(gitConfig)).doesNotContain(TOKEN);
         assertThat(files.repoDir(hostId, "gitdeployment").resolve("compose.yaml")).exists();
+    }
+
+    /** shipr-miho.10: only an ADMIN attaches a stored credential; no authenticated fetch reaches the Git server otherwise. */
+    @Test
+    void operatorCannotAttachAnyStoredCredentialToANewDeployment() throws Exception {
+        String cred = credential(TOKEN);
+        Login operator = login("operator");
+        gitRequests.set(0);
+
+        mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
+                        .content(gitJson("stolen", base + "/private.git", "main", "compose.yaml", cred)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+
+        assertThat(gitRequests.get()).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments WHERE name = 'stolen'", Integer.class)).isZero();
+        // an unknown id is refused the same way: no oracle for which credential ids exist
+        mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
+                        .content(gitJson("stolen", base + "/private.git", "main", "compose.yaml", UUID.randomUUID().toString())))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+    }
+
+    @Test
+    void credentialIdIsHiddenFromNonAdminAndShownToAdmin() throws Exception {
+        String cred = credential(TOKEN);
+        String id = createGit(login("admin"), "gitdeployment", cred);
+        String detail = url() + "/" + id;
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(detail)
+                        .session(login("operator").session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.git.repoUrl").value(base + "/private.git"))
+                .andExpect(jsonPath("$.git.credentialId").doesNotExist());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(detail)
+                        .session(login("admin").session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.git.credentialId").value(cred));
+    }
+
+    @Test
+    void operatorKeepsTheExistingCredentialOnRedeploy() throws Exception {
+        String cred = credential(TOKEN);
+        String id = createGit(login("admin"), "gitdeployment", cred);
+        commit("compose.yaml", YAML_B);
+
+        mvc.perform(login("operator").write(post(url() + "/" + id + "/git/redeploy"))).andExpect(status().isAccepted());
+        awaitResults(1);
+
+        assertThat(files.readCompose(hostId, "gitdeployment").orElseThrow()).contains(YAML_B);
+        assertThat(jdbc.queryForObject("SELECT git_credential_id::text FROM deployments WHERE id = ?::uuid", String.class, id))
+                .isEqualTo(cred);
     }
 
     @Test
@@ -242,7 +291,7 @@ class GitDeploymentApiTest extends DeploymentTestBase {
                 .andExpect(status().isForbidden());
         mvc.perform(viewer.write(post(url() + "/" + UUID.randomUUID() + "/git/redeploy")))
                 .andExpect(status().isForbidden());
-        Login operator = login("operator");
+        Login operator = login("admin");
         mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
                 .content(gitJson("g", base + "/private.git", "main", "compose.yaml", UUID.randomUUID().toString())))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("CREDENTIAL_NOT_FOUND"));
@@ -276,11 +325,29 @@ class GitDeploymentApiTest extends DeploymentTestBase {
         assertThat(commands).doesNotContain(ComposeCommand.UP);
     }
 
+    /** shipr-miho.7: a redeployed (pulled) multi-document file (Jackson cannot parse it, compose can) never reaches compose config. */
+    @Test
+    void operatorRedeployOfAMultiDocumentComposeFileIsBadRequestAndNeverRunsCompose() throws Exception {
+        Login operator = login("operator");
+        String body = mvc.perform(operator.write(post(url())).contentType(APPLICATION_JSON)
+                        .content(gitJson("gitdeployment", base + "/public.git", "main", "compose.yaml", null)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = JsonPath.read(body, "$.id");
+        commit("compose.yaml", YAML_A + "---\nservices:\n  a:\n    image: x\n    env_file: /etc/passwd\n");
+        commands.clear();
+
+        mvc.perform(operator.write(post(url() + "/" + id + "/git/redeploy"))).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_COMPOSE"))
+                .andExpect(jsonPath("$.details").isEmpty());
+
+        assertThat(commands).isEmpty();
+        assertThat(files.readCompose(hostId, "gitdeployment").orElseThrow()).isEqualTo(YAML_A);
+    }
+
     @Test
     void redeployPicksUpNewCommitAndDeploys() throws Exception {
         String cred = credential(TOKEN);
+        String id = createGit(login("admin"), "gitdeployment", cred);
         Login operator = login("operator");
-        String id = createGit(operator, "gitdeployment", cred);
         String first = head();
         String second = commit("compose.yaml", YAML_B);
 

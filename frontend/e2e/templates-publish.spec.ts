@@ -66,7 +66,7 @@ test('after installing a catalog app the user publishes it with a domain', async
   const publish = page.getByRole('dialog', { name: /Publish/ }).last()
   await publish.getByLabel('Domain').fill('blog.example.com')
 
-  const created = { id: 'r1', hostname: 'blog.example.com', aliases: [], containerName: 'wordpress-wp-1', targetPort: 80, backendScheme: 'HTTP', pathPrefix: null, entrypoint: null, certMode: 'ACME_HTTP', certificateId: null, redirectHttps: true, basicAuthUsers: [], responseHeaders: {}, advancedActive: false, containerState: 'running' }
+  const created = { id: 'r1', hostname: 'blog.example.com', aliases: [], containerName: 'wordpress-wp-1', targetPort: 80, backendScheme: 'HTTP', pathPrefix: null, entrypoint: null, certMode: 'ACME_HTTP', certificateId: null, redirectHttps: true, basicAuthUsers: [], responseHeaders: {}, advancedActive: false, containerState: 'running', detached: false }
   api.mock('POST', ROUTES, { status: 201, body: created })
   const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(ROUTES))
   await publish.getByRole('button', { name: 'Publish', exact: true }).click()

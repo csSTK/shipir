@@ -3,7 +3,7 @@ import { Check, Circle } from 'lucide-react'
 import { Button, Card } from '../../shared/ui/index.ts'
 import { ApiError } from '../../shared/api/client.ts'
 import { AuthBrand } from './AuthBrand.tsx'
-import { useConfirmPasswordReset, useRequestPasswordReset } from './api.ts'
+import { useConfirmPasswordReset, usePasswordResetAvailable, useRequestPasswordReset } from './api.ts'
 import { checkPassword, isPasswordValid, violationMessage } from './passwordPolicy.ts'
 import { throttleMessage } from './throttleErrors.ts'
 import { fieldError } from './fieldError.ts'
@@ -19,6 +19,8 @@ interface Props {
   onBack: () => void
   onDone: () => void
 }
+
+const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404
 
 function confirmErrors(error: unknown): { invalidCode: boolean; policy: boolean; messages: string[] } {
   const throttled = throttleMessage(error)
@@ -43,11 +45,15 @@ function confirmErrors(error: unknown): { invalidCode: boolean; policy: boolean;
 export function PasswordResetPage({ onBack, onDone }: Props) {
   const [username, setUsername] = useState('')
   const [step, setStep] = useState<'request' | 'confirm'>('request')
+  const available = usePasswordResetAvailable()
+  const [gone, setGone] = useState(false)
+
+  if (available.data === false || gone) return <Unavailable onBack={onBack} />
 
   return step === 'request' ? (
-    <RequestStep username={username} setUsername={setUsername} onBack={onBack} onRequested={() => setStep('confirm')} />
+    <RequestStep username={username} setUsername={setUsername} onBack={onBack} onRequested={() => setStep('confirm')} onUnavailable={() => setGone(true)} />
   ) : (
-    <ConfirmStep username={username} onBack={onBack} onDone={onDone} onNewCode={() => setStep('request')} />
+    <ConfirmStep username={username} onBack={onBack} onDone={onDone} onNewCode={() => setStep('request')} onUnavailable={() => setGone(true)} />
   )
 }
 
@@ -56,11 +62,13 @@ function RequestStep({
   setUsername,
   onBack,
   onRequested,
+  onUnavailable,
 }: {
   username: string
   setUsername: (value: string) => void
   onBack: () => void
   onRequested: () => void
+  onUnavailable: () => void
 }) {
   const { t } = useTranslation('auth')
   const request = useRequestPasswordReset()
@@ -71,7 +79,10 @@ function RequestStep({
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (request.isPending || username.trim() === '') return
-    request.mutate({ username: username.trim() }, { onSuccess: onRequested })
+    request.mutate(
+      { username: username.trim() },
+      { onSuccess: onRequested, onError: (error) => isNotFound(error) && onUnavailable() },
+    )
   }
 
   return (
@@ -117,11 +128,13 @@ function ConfirmStep({
   onBack,
   onDone,
   onNewCode,
+  onUnavailable,
 }: {
   username: string
   onBack: () => void
   onDone: () => void
   onNewCode: () => void
+  onUnavailable: () => void
 }) {
   const { t } = useTranslation('auth')
   const confirm = useConfirmPasswordReset()
@@ -139,7 +152,10 @@ function ConfirmStep({
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (!canSubmit) return
-    confirm.mutate({ username, code, newPassword: next }, { onSuccess: onDone })
+    confirm.mutate(
+      { username, code, newPassword: next },
+      { onSuccess: onDone, onError: (error) => isNotFound(error) && onUnavailable() },
+    )
   }
 
   return (
@@ -213,6 +229,32 @@ function ConfirmStep({
           {t('PasswordResetPage.backToSignIn')}
         </Button>
       </form>
+        </Card>
+      </div>
+    </main>
+  )
+}
+
+/** Shown when the server has no way to deliver codes (no mailer): self-service reset cannot work. */
+function Unavailable({ onBack }: { onBack: () => void }) {
+  const { t } = useTranslation('auth')
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  // The focused input just unmounted: keep keyboard and screen-reader users in the card.
+  useEffect(() => headingRef.current?.focus(), [])
+  return (
+    <main className="login">
+      <div className="auth-stack">
+        <AuthBrand />
+        <Card className="auth-card">
+          <div className="login__card">
+            <h1 className="login__title" ref={headingRef} tabIndex={-1}>{t('PasswordResetPage.resetYourPassword')}</h1>
+            <p className="reset__intro" role="status">
+              {t('PasswordResetPage.resetByEmailIsNotSet')}
+            </p>
+            <Button className="login__link" variant="ghost" size="sm" onClick={onBack}>
+              {t('PasswordResetPage.backToSignIn')}
+            </Button>
+          </div>
         </Card>
       </div>
     </main>

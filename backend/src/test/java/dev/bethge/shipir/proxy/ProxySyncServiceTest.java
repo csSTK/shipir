@@ -11,6 +11,9 @@ import dev.bethge.shipir.docker.client.ContainerFileService;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.ExecResult;
 import dev.bethge.shipir.docker.client.ExecService;
+import dev.bethge.shipir.docker.client.VolumeService;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
+import dev.bethge.shipir.docker.dto.VolumeDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.ContainerFileWrite;
 import dev.bethge.shipir.proxy.render.CaddyConfigRenderer;
@@ -62,6 +65,7 @@ class ProxySyncServiceTest {
     private final ContainerService containers = mock(ContainerService.class);
     private final ContainerFileService fileService = mock(ContainerFileService.class);
     private final ExecService exec = mock(ExecService.class);
+    private final VolumeService volumes = mock(VolumeService.class);
     private final ProxyHostAccess access = mock(ProxyHostAccess.class);
     private final SecretCipher cipher = new SecretCipher(
             new EncryptionProperties(Base64.getEncoder().encodeToString(new byte[32])));
@@ -71,11 +75,31 @@ class ProxySyncServiceTest {
     @BeforeEach
     void setUp() {
         service = new ProxySyncService(instances, routes, certificates,
-                List.of(new TraefikConfigRenderer(), new CaddyConfigRenderer()), cipher, containers, fileService, exec,
-                access);
+                List.of(new TraefikConfigRenderer(), new CaddyConfigRenderer()), cipher, containers, volumes, fileService,
+                exec, access);
         when(access.endpoint(HOST)).thenReturn(ENDPOINT);
         when(routes.findByHostId(HOST)).thenReturn(List.of());
         when(certificates.findByHostId(HOST)).thenReturn(List.of());
+        when(volumes.list(HOST, ENDPOINT)).thenReturn(List.of(configVolume(ProxySyncService.PROXY_DEPLOYMENT)));
+        when(containers.inspect(eq(HOST), eq(ENDPOINT), any())).thenAnswer(inv -> details(inv.getArgument(2), false));
+    }
+
+    private static VolumeDto configVolume(String project) {
+        return new VolumeDto(ProxySetupService.CONFIG_VOLUME, "local", "/x", null, true, project);
+    }
+
+    /** Inspect result of a container, mounting the proxy's config volume or not. */
+    private static ContainerDetailsDto details(String id, boolean mountsConfigVolume) {
+        List<ContainerDetailsDto.Mount> mounts = mountsConfigVolume
+                ? List.of(new ContainerDetailsDto.Mount("volume", ProxySetupService.CONFIG_VOLUME, "/v", "/etc/shipir-proxy", false))
+                : List.of();
+        return new ContainerDetailsDto(id, id, "img", "running", Instant.now(), null, 0, null, List.of(), List.of(),
+                false, false, List.of(), mounts, Map.of(), List.of(), List.of(), null, null, null);
+    }
+
+    private static ContainerDto labelled(String id, String state, String service) {
+        return new ContainerDto(id, id, "img", state, "s", null, Instant.now(), List.of(),
+                ProxySyncService.PROXY_DEPLOYMENT, service);
     }
 
     private ProxyInstance instance(ProxyType type) {
@@ -89,6 +113,7 @@ class ProxySyncServiceTest {
                 new ContainerDto("other", "x", "nginx", "running", "Up", null, Instant.now(), List.of(), "app", "web"),
                 new ContainerDto("proxy1", "shipir-proxy-x-1", "img", state, "s", null, Instant.now(), List.of(),
                         ProxySyncService.PROXY_DEPLOYMENT, type == ProxyType.TRAEFIK ? "traefik" : "caddy")));
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(details("proxy1", true));
     }
 
     @SuppressWarnings("unchecked")
@@ -107,6 +132,30 @@ class ProxySyncServiceTest {
         when(exec.run(eq(HOST), eq(ENDPOINT), eq("proxy1"), any(), any())).thenReturn(new ExecResult(exitCode, output));
     }
 
+
+    @Test
+    void aRouteBoundToAContainerThatIsGoneOrNowHeldByAnotherIsNotRendered() {
+        instance(ProxyType.TRAEFIK);
+        container(ProxyType.TRAEFIK, "running");
+        ProxyRoute bound = routeTo("bound.example.com", "x", "other");
+        ProxyRoute gone = routeTo("gone.example.com", "x", "recreated-elsewhere");
+        ProxyRoute renamed = routeTo("renamed.example.com", "was-called-something-else", "other");
+        ProxyRoute legacy = routeTo("legacy.example.com", "x", null);
+        when(routes.findByHostId(HOST)).thenReturn(List.of(bound, gone, renamed, legacy));
+
+        service.sync(HOST);
+
+        String managed = writes().stream().map(ProxySyncServiceTest::text).reduce("", String::concat);
+        assertThat(managed).contains("bound.example.com", "legacy.example.com")
+                .doesNotContain("gone.example.com", "renamed.example.com");
+    }
+
+    private static ProxyRoute routeTo(String hostname, String containerName, String containerId) {
+        ProxyRoute r = ProxyRoute.create(HOST, hostname, List.of(), containerName, 80, BackendScheme.HTTP, null, null,
+                CertMode.ACME_HTTP, null, true, Map.of(), Map.of());
+        r.setContainerId(containerId);
+        return r;
+    }
     @Test
     void traefikWritesCustomFileEvenWhenEmptyAndTheManagedFileLastAndNeverExecs() {
         instance(ProxyType.TRAEFIK);
@@ -444,5 +493,111 @@ class ProxySyncServiceTest {
 
     private Map<UUID, ?> lockEntries() {
         return (Map<UUID, ?>) ReflectionTestUtils.getField(service, "locks");
+    }
+
+    // ---- trust anchor: the recorded container id (shipr-miho.12) ----
+
+    private void twoLabelledContainers(String service) {
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
+                labelled("forged", "running", service), labelled("proxy1", "running", service)));
+    }
+
+    @Test
+    void writesAndReloadOnlyTargetTheContainerWhoseIdIsRecorded() {
+        ProxyInstance p = instance(ProxyType.CADDY);
+        p.setContainerId("proxy1");
+        twoLabelledContainers("caddy");
+        // the forged one is listed first and mounts the volume too: only the record decides
+        when(containers.inspect(HOST, ENDPOINT, "forged")).thenReturn(details("forged", true));
+        execRuns(0, "ok");
+
+        service.sync(HOST);
+
+        verify(fileService).writeFiles(eq(HOST), eq(ENDPOINT), eq("proxy1"), any(), any(), anyLong());
+        verify(fileService, never()).writeFiles(eq(HOST), eq(ENDPOINT), eq("forged"), any(), any(), anyLong());
+        verify(exec).run(eq(HOST), eq(ENDPOINT), eq("proxy1"), any(), any());
+        verify(exec, never()).run(eq(HOST), eq(ENDPOINT), eq("forged"), any(), any());
+    }
+
+    @Test
+    void aStaleRecordIsReResolvedToTheContainerMountingTheConfigVolumeAndRecorded() {
+        ProxyInstance p = instance(ProxyType.TRAEFIK);
+        p.setContainerId("long-gone");
+        twoLabelledContainers("traefik");
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(details("proxy1", true));
+
+        service.sync(HOST);
+
+        verify(fileService).writeFiles(eq(HOST), eq(ENDPOINT), eq("proxy1"), any(), any(), anyLong());
+        verify(fileService, never()).writeFiles(eq(HOST), eq(ENDPOINT), eq("forged"), any(), any(), anyLong());
+        assertThat(p.getContainerId()).isEqualTo("proxy1");
+        verify(instances).save(p);
+    }
+
+    @Test
+    void aMissingRecordIsResolvedTheSameWay() {
+        ProxyInstance p = instance(ProxyType.TRAEFIK);
+        twoLabelledContainers("traefik");
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(details("proxy1", true));
+
+        service.sync(HOST);
+
+        assertThat(p.getContainerId()).isEqualTo("proxy1");
+    }
+
+    @Test
+    void aLookalikeThatDoesNotMountTheConfigVolumeNeverReceivesFilesOrExec() {
+        instance(ProxyType.CADDY).setContainerId("long-gone");
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(labelled("forged", "running", "caddy")));
+
+        assertThatThrownBy(() -> service.sync(HOST)).isInstanceOfSatisfying(ProxyException.class,
+                e -> assertThat(e.code()).isEqualTo("PROXY_SYNC_FAILED"));
+        assertThatThrownBy(() -> service.execInProxy(HOST, ProxyType.CADDY, List.of("caddy", "version")))
+                .isInstanceOf(ProxyException.class);
+        assertThatThrownBy(() -> service.proxyContainerId(HOST, ProxyType.CADDY)).isInstanceOf(ProxyException.class);
+
+        verify(fileService, never()).writeFiles(any(), any(), any(), any(), any(), anyLong());
+        verify(exec, never()).run(any(), any(), any(), any(), any());
+        verify(containers, never()).restartContainer(any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void moreThanOneContainerMountingTheConfigVolumeFailsClosed() {
+        ProxyInstance p = instance(ProxyType.TRAEFIK);
+        twoLabelledContainers("traefik");
+        when(containers.inspect(HOST, ENDPOINT, "forged")).thenReturn(details("forged", true));
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(details("proxy1", true));
+
+        assertThatThrownBy(() -> service.sync(HOST)).isInstanceOfSatisfying(ProxyException.class,
+                e -> assertThat(e.code()).isEqualTo("PROXY_SYNC_FAILED"));
+
+        verify(fileService, never()).writeFiles(any(), any(), any(), any(), any(), anyLong());
+        assertThat(p.getContainerId()).isNull();
+    }
+
+    @Test
+    void aConfigVolumeThatIsNotLabelledAsTheProxysIsNotTrusted() {
+        instance(ProxyType.TRAEFIK);
+        container(ProxyType.TRAEFIK, "running");
+        when(volumes.list(HOST, ENDPOINT)).thenReturn(List.of(configVolume(null)));
+
+        assertThatThrownBy(() -> service.sync(HOST)).isInstanceOf(ProxyException.class);
+
+        verify(fileService, never()).writeFiles(any(), any(), any(), any(), any(), anyLong());
+    }
+
+    @Test
+    void recordProxyContainerDropsTheOldIdAndRecordsTheNewContainer() {
+        ProxyInstance p = instance(ProxyType.TRAEFIK);
+        p.setContainerId("replaced");
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
+                labelled("replaced", "exited", "traefik"), labelled("proxy1", "running", "traefik")));
+        when(containers.inspect(HOST, ENDPOINT, "proxy1")).thenReturn(details("proxy1", true));
+
+        service.recordProxyContainer(HOST);
+
+        assertThat(p.getContainerId()).isEqualTo("proxy1");
+        verify(instances).save(p);
+        verify(fileService, never()).writeFiles(any(), any(), any(), any(), any(), anyLong());
     }
 }

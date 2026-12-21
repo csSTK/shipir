@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -98,6 +99,13 @@ class PasswordResetEndpointsTest {
 
     private String wrong(String code) {
         return code.equals("000000") ? "000001" : "000000";
+    }
+
+    @Test
+    void availabilityIsTrueAndPublicWithADeliveringSender() throws Exception {
+        mvc.perform(get("/api/auth/password-reset"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"available\":true}", true));
     }
 
     @Test

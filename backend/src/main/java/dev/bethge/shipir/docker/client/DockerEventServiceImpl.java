@@ -67,7 +67,7 @@ public class DockerEventServiceImpl implements DockerEventService {
                 ? Instant.ofEpochSecond(0, event.getTimeNano())
                 : event.getTime() != null ? Instant.ofEpochSecond(event.getTime()) : Instant.now();
         return new DockerEventDto(type, action, id, attributes == null ? null : attributes.get("name"),
-                attributes == null ? null : attributes.get(COMPOSE_PROJECT_LABEL), time,
+                attributes == null || attributes.get(COMPOSE_PROJECT_LABEL) == null || attributes.get(COMPOSE_PROJECT_LABEL).isBlank() ? null : attributes.get(COMPOSE_PROJECT_LABEL), time,
                 attributes == null ? null : parseInt(attributes.get("exitCode")),
                 attributes == null ? null : attributes.get("signal"),
                 attributes == null ? null : attributes.get(OneShotSpec.ROLE_LABEL),

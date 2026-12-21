@@ -46,7 +46,7 @@ class ComposeSecurityPolicyExternalVolumesTest {
         files.write(host, "web", "services: {}\n", null);
         execution = mock(ComposeExecutionService.class);
         volumes = mock(VolumeService.class);
-        policy = new ComposeSecurityPolicy(execution, files, volumes);
+        policy = new ComposeSecurityPolicy(execution, files, volumes, org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.NetworkService.class));
     }
 
     private void config(String volumesJson) {

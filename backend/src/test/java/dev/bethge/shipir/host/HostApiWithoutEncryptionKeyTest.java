@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
@@ -25,6 +26,7 @@ class HostApiWithoutEncryptionKeyTest extends HostApiTestBase {
 
     @Test
     void localHostWorksWithoutEncryptionKey() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content("{\"name\":\"Local\",\"connectionType\":\"LOCAL\"}"))

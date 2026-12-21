@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -34,6 +35,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void adminCreatesListsRenamesAndDeletesLocalHost() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
 
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON).content(LOCAL.formatted("Local")))
@@ -64,6 +66,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void connectionTestAgainstLocalDockerSucceeds() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts/connection-test")).contentType(APPLICATION_JSON)
                         .content("{\"connectionType\":\"LOCAL\"}"))
@@ -75,6 +78,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void connectionTestAcceptsOptionalName() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts/connection-test")).contentType(APPLICATION_JSON)
                         .content("{\"name\":\"ignored\",\"connectionType\":\"LOCAL\"}"))
@@ -104,6 +108,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void secondLocalHostIsConflict() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         createLocal(admin, "Local");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON).content(LOCAL.formatted("Local 2")))
@@ -113,6 +118,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void renameToExistingNameIsConflict() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         String id = createLocal(admin, "Local");
         jdbc.update("INSERT INTO docker_hosts (name, connection_type, host, port, tls_ca_encrypted, tls_cert_encrypted, "
@@ -126,6 +132,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void unknownHostIsNotFound() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         createLocal(admin, "Existing"); // without any environment the setup gate would answer 403
         String id = "00000000-0000-0000-0000-000000000001";
@@ -193,6 +200,7 @@ class HostApiTest extends HostApiTestBase {
 
     @Test
     void operatorAndViewerCanListButNotWrite() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         String id = createLocal(admin, "Local");
         for (String name : List.of("operator", "viewer")) {

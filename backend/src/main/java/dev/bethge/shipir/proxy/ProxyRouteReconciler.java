@@ -12,12 +12,16 @@ import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.DockerEventDto;
 import dev.bethge.shipir.host.DockerHostRepository;
 import dev.bethge.shipir.host.HostEndpointResolver;
+import dev.bethge.shipir.host.ManagedDeploymentLookup;
+import dev.bethge.shipir.host.ContainerRecreatedEvent;
+import dev.bethge.shipir.compose.DeploymentRunCompletedEvent;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -27,6 +31,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,7 +43,12 @@ import java.util.concurrent.Executor;
 /**
  * Keeps published containers attached to the proxy network. Compose recreates a container on redeploy or image update
  * and the manual connection to {@code shipir-proxy} is lost; this watches the Docker events of every host that has a
- * managed proxy and re-attaches the container of every route whose {@code container_name} matches.
+ * managed proxy and re-attaches the container each route is bound to (by container id, not by name alone).
+ *
+ * <p>A route follows only the containers Shipir knows: a Compose run of its owning deployment (the container of that
+ * project with the routed name) and Shipir's own container recreate rebind it to the new id. A legacy route without an
+ * id is bound once, to the container holding the name at the first pass. Any other container that takes the name is
+ * not attached and the route is shown as detached (the proxy config is rendered without it).
  *
  * <p>Triggers: a container {@code start} event (only that container is looked at, non-routed ones are ignored), every
  * (re)connect of the event stream (full pass over all routes of the host: covers startup and events missed while the
@@ -62,11 +72,27 @@ class ProxyRouteReconciler {
     private static final Duration RECONNECT_INITIAL = Duration.ofSeconds(2);
     private static final Duration RECONNECT_MAX = Duration.ofSeconds(60);
 
+    /** A container whose start was seen. */
+    private record Seen(String name, String project) {
+    }
+
     /** What is waiting to be done for one host. */
     private static final class Pending {
-        final Map<String, String> containerIdByName = new LinkedHashMap<>();
+        final Map<String, Seen> startedById = new LinkedHashMap<>();
+        /** Deployments whose compose run just finished: deployment id to Compose project. */
+        final Map<UUID, String> ranDeployments = new LinkedHashMap<>();
+        /** Containers recreated by Shipir: old id to new id. */
+        final Map<String, String> recreated = new LinkedHashMap<>();
         boolean full;
-        boolean syncProxy;
+    }
+
+    /** What one pass decided; applied at the end. */
+    private static final class Outcome {
+        final Set<ProxyRoute> changed = new LinkedHashSet<>();
+        final Set<String> attach = new LinkedHashSet<>();
+        /** The proxy config must be rendered again (a route was rebound or turned detached). */
+        boolean resync;
+        Map<String, UUID> deployments;
     }
 
     private final DockerHostRepository hosts;
@@ -77,6 +103,7 @@ class ProxyRouteReconciler {
     private final ProxySyncService sync;
     private final NetworkService networks;
     private final ContainerService containers;
+    private final ManagedDeploymentLookup managed;
     private final Executor executor;
     private final Clock clock;
     private final Duration resyncMinInterval;
@@ -88,16 +115,17 @@ class ProxyRouteReconciler {
     @Autowired
     ProxyRouteReconciler(DockerHostRepository hosts, HostEndpointResolver endpoints, DockerEventService events,
                          ProxyInstanceRepository instances, ProxyRouteRepository routes, ProxySyncService sync,
-                         NetworkService networks, ContainerService containers,
+                         NetworkService networks, ContainerService containers, ManagedDeploymentLookup managed,
                          @Value("${shipir.proxy.reconcile.proxy-resync-min-interval:30s}") Duration resyncMinInterval) {
-        this(hosts, endpoints, events, instances, routes, sync, networks, containers,
+        this(hosts, endpoints, events, instances, routes, sync, networks, containers, managed,
                 task -> Thread.ofVirtual().name("proxy-reconcile").start(task), Clock.systemUTC(), resyncMinInterval);
     }
 
     /** Test seam: a direct executor makes the drain run inline. */
     ProxyRouteReconciler(DockerHostRepository hosts, HostEndpointResolver endpoints, DockerEventService events,
                          ProxyInstanceRepository instances, ProxyRouteRepository routes, ProxySyncService sync,
-                         NetworkService networks, ContainerService containers, Executor executor, Clock clock,
+                         NetworkService networks, ContainerService containers, ManagedDeploymentLookup managed,
+                         Executor executor, Clock clock,
                          Duration resyncMinInterval) {
         this.hosts = hosts;
         this.endpoints = endpoints;
@@ -107,6 +135,7 @@ class ProxyRouteReconciler {
         this.sync = sync;
         this.networks = networks;
         this.containers = containers;
+        this.managed = managed;
         this.executor = executor;
         this.clock = clock;
         this.resyncMinInterval = resyncMinInterval;
@@ -178,14 +207,25 @@ class ProxyRouteReconciler {
 
     /** Queues the work one Docker event asks for; never blocks. Package-private for tests. */
     void handle(UUID hostId, DockerEventDto event) {
-        if (event.type() != DockerEventDto.Type.CONTAINER || !"start".equals(event.action())) {
+        if (event.type() != DockerEventDto.Type.CONTAINER || !"start".equals(event.action()) || event.id() == null) {
             return;
         }
-        if (ProxySyncService.PROXY_DEPLOYMENT.equals(event.composeProject())) {
-            enqueue(hostId, p -> p.syncProxy = true);
-        } else if (event.name() != null && event.id() != null) {
-            enqueue(hostId, p -> p.containerIdByName.put(event.name(), event.id()));
-        }
+        enqueue(hostId, p -> p.startedById.put(event.id(), new Seen(event.name(), event.composeProject())));
+    }
+
+    /**
+     * A Compose run of a deployment finished (Shipir's own recreate path for compose containers): its routes follow
+     * the containers of that project that now hold their names. Only queues.
+     */
+    @EventListener
+    void onDeploymentRun(DeploymentRunCompletedEvent event) {
+        enqueue(event.hostId(), p -> p.ranDeployments.put(event.deploymentId(), event.project()));
+    }
+
+    /** Shipir recreated a standalone container: the routes bound to the old id move to the new one. Only queues. */
+    @EventListener
+    void onContainerRecreated(ContainerRecreatedEvent event) {
+        enqueue(event.hostId(), p -> p.recreated.put(event.oldContainerId(), event.newContainerId()));
     }
 
     void requestFullPass(UUID hostId) {
@@ -232,12 +272,22 @@ class ProxyRouteReconciler {
     }
 
     private void reconcile(UUID hostId, Pending work) {
-        if (instances.findByHostId(hostId).isEmpty()) {
+        Optional<ProxyInstance> found = instances.findByHostId(hostId);
+        if (found.isEmpty()) {
             return; // proxy not set up (or removed): nothing to attach to
         }
-        if (work.syncProxy && !resyncDue(hostId)) {
+        ProxyInstance instance = found.get();
+        boolean syncProxy = false;
+        for (var it = work.startedById.entrySet().iterator(); it.hasNext(); ) {
+            var started = it.next();
+            if (instance.isProxyContainer(started.getKey(), started.getValue().project())) {
+                syncProxy = true;
+                it.remove();
+            }
+        }
+        if (syncProxy && !resyncDue(hostId)) {
             log.debug("Proxy config re-sync of host {} skipped, one ran recently", hostId);
-        } else if (work.syncProxy) {
+        } else if (syncProxy) {
             try {
                 sync.sync(hostId);
             } catch (RuntimeException e) {
@@ -246,34 +296,130 @@ class ProxyRouteReconciler {
             // stamped after the sync: start events caused by its own restart are drained later and fall in the window
             lastProxySync.put(hostId, clock.instant());
         }
-        Set<String> routed = new HashSet<>();
-        routes.findByHostId(hostId).forEach(r -> routed.add(r.getContainerName()));
-        Map<String, String> toAttach = new LinkedHashMap<>();
-        work.containerIdByName.forEach((name, id) -> {
-            if (routed.contains(name)) {
-                toAttach.put(name, id);
-            }
-        });
-        if (routed.isEmpty() || (!work.full && toAttach.isEmpty())) {
+        List<ProxyRoute> hostRoutes = routes.findByHostId(hostId);
+        if (hostRoutes.isEmpty()) {
             return;
         }
-        DockerEndpoint endpoint;
-        try {
-            endpoint = endpoints.endpointOf(hosts.findById(hostId).orElseThrow());
-            if (work.full) {
-                List<ContainerDto> all = containers.listContainers(hostId, endpoint);
-                for (ContainerDto c : all) {
-                    if (routed.contains(c.name())
-                            && !ProxySyncService.PROXY_DEPLOYMENT.equals(c.composeProject())) {
-                        toAttach.put(c.name(), c.id());
-                    }
+        Outcome out = new Outcome();
+        // routes follow what Shipir itself recreated
+        work.recreated.forEach((oldId, newId) -> {
+            for (ProxyRoute r : hostRoutes) {
+                if (oldId.equals(r.getContainerId())) {
+                    rebind(out, r, newId);
                 }
             }
-        } catch (RuntimeException e) {
-            log.warn("Proxy reconcile of host {} could not reach Docker: {}", hostId, e.getClass().getSimpleName());
-            return;
+        });
+        DockerEndpoint endpoint = null;
+        List<ContainerDto> listed = List.of();
+        boolean needsList = work.full || !work.ranDeployments.isEmpty();
+        if (needsList || !out.attach.isEmpty() || hasRoutedStart(work, hostRoutes)) {
+            try {
+                endpoint = endpoints.endpointOf(hosts.findById(hostId).orElseThrow());
+                if (needsList) {
+                    listed = containers.listContainers(hostId, endpoint);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Proxy reconcile of host {} could not reach Docker: {}", hostId, e.getClass().getSimpleName());
+                return;
+            }
         }
-        toAttach.forEach((name, id) -> attach(hostId, endpoint, id));
+        List<ContainerDto> all = listed;
+        work.ranDeployments.forEach((deploymentId, project) -> {
+            for (ProxyRoute r : hostRoutes) {
+                if (deploymentId.equals(r.getDeploymentId())) {
+                    followProject(out, instance, r, project, all);
+                }
+            }
+        });
+        work.startedById.forEach((id, seen) -> consider(out, hostId, hostRoutes, id, seen.name(), seen.project()));
+        if (work.full) {
+            for (ContainerDto c : listed) {
+                if (!instance.isProxyContainer(c.id(), c.composeProject())) {
+                    consider(out, hostId, hostRoutes, c.id(), c.name(), c.composeProject());
+                }
+            }
+            // a route whose container is gone stays detached: render the config without it
+            Set<String> present = new HashSet<>();
+            listed.forEach(c -> present.add(c.id()));
+            for (ProxyRoute r : hostRoutes) {
+                if (r.getContainerId() != null && !present.contains(r.getContainerId())) {
+                    out.resync = true;
+                }
+            }
+        }
+        apply(hostId, endpoint, out);
+    }
+
+    private boolean hasRoutedStart(Pending work, List<ProxyRoute> hostRoutes) {
+        Set<String> routed = new HashSet<>();
+        hostRoutes.forEach(r -> routed.add(r.getContainerName()));
+        return work.startedById.values().stream().anyMatch(s -> routed.contains(s.name()));
+    }
+
+    /**
+     * A container with a routed name. The route's own container is attached; a legacy route (no id yet) is bound once,
+     * to the container that holds the name now; any other container is not attached, the route is detached and the
+     * config is rendered without it.
+     */
+    private void consider(Outcome out, UUID hostId, List<ProxyRoute> hostRoutes, String id, String name, String project) {
+        for (ProxyRoute r : hostRoutes) {
+            if (!r.getContainerName().equals(name)) {
+                continue;
+            }
+            if (r.getContainerId() == null) {
+                if (out.deployments == null) {
+                    out.deployments = managed.managedDeploymentIds(hostId);
+                }
+                r.bind(id, project == null ? null : out.deployments.get(project));
+                out.changed.add(r);
+                out.attach.add(id);
+            } else if (r.getContainerId().equals(id)) {
+                out.attach.add(id);
+            } else {
+                out.resync = true;
+            }
+        }
+    }
+
+    /** After a compose run: the container of the deployment's project that holds the route's name is the route's. */
+    private void followProject(Outcome out, ProxyInstance instance, ProxyRoute route, String project,
+                               List<ContainerDto> listed) {
+        for (ContainerDto c : listed) {
+            if (c.name().equals(route.getContainerName()) && project.equals(c.composeProject())
+                    && !instance.isProxyContainer(c.id(), c.composeProject())) {
+                if (!c.id().equals(route.getContainerId())) {
+                    rebind(out, route, c.id());
+                }
+                out.attach.add(c.id());
+            }
+        }
+    }
+
+    private static void rebind(Outcome out, ProxyRoute route, String containerId) {
+        route.bind(containerId, route.getDeploymentId());
+        out.changed.add(route);
+        out.attach.add(containerId);
+        out.resync = true;
+    }
+
+    private void apply(UUID hostId, DockerEndpoint endpoint, Outcome out) {
+        if (!out.changed.isEmpty()) {
+            try {
+                routes.saveAll(out.changed);
+            } catch (RuntimeException e) {
+                log.warn("Could not store the route bindings of host {}: {}", hostId, e.getClass().getSimpleName());
+            }
+        }
+        if (out.resync) {
+            try {
+                sync.sync(hostId);
+            } catch (RuntimeException e) {
+                log.warn("Proxy config re-sync of host {} failed: {}", hostId, e.getClass().getSimpleName());
+            }
+        }
+        if (endpoint != null) {
+            out.attach.forEach(id -> attach(hostId, endpoint, id));
+        }
     }
 
     /**

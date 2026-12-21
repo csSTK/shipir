@@ -199,10 +199,57 @@ class ComposeFilePolicyTest {
     }
 
     @Test
-    void unparsableYamlFailsClosedOnlyWhenAsked() throws IOException {
+    void unparsableYamlIsReportedInBothPasses() throws IOException {
         Files.writeString(compose, "services: [unclosed\n");
         assertThat(ComposeFilePolicy.violations(compose, dir, true)).isNotEmpty();
-        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isEmpty();
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).singleElement()
+                .satisfies(v -> assertThat(ComposeFileUnparseable.isUnparseable(v)).isTrue());
+    }
+
+    private static final String OUTSIDE_SERVICE = "services:\n  a:\n    image: x\n    env_file: /etc/passwd\n";
+
+    /** compose-go loads every document of a file and merges them; Jackson fails on the trailing one. */
+    @Test
+    void lenientPassRefusesAMultiDocumentFileWithAnOutsideEnvFile() throws IOException {
+        Files.writeString(compose, "services:\n  b:\n    image: y\n---\n" + OUTSIDE_SERVICE);
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isNotEmpty();
+    }
+
+    @Test
+    void lenientPassRefusesAMultiDocumentFileWithARemoteInclude() throws IOException {
+        Files.writeString(compose, "services:\n  b:\n    image: y\n---\ninclude: [https://internal-host/x.yaml]\n");
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isNotEmpty();
+    }
+
+    /** Jackson's nesting limit (500) throws for a file go-yaml accepts. */
+    @Test
+    void lenientPassRefusesAFileNestedBeyondJacksonsLimitWithAnOutsideEnvFile() throws IOException {
+        Files.writeString(compose, "x-a: " + "[".repeat(600) + "]".repeat(600) + "\n" + OUTSIDE_SERVICE);
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).isNotEmpty();
+    }
+
+    @Test
+    void lenientPassRefusesAnIncludedFileThatCannotBeParsed() throws IOException {
+        Files.writeString(dir.resolve("inc.yaml"), "services: [unclosed\n");
+        Files.writeString(compose, "include: [inc.yaml]\nservices: {}\n");
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).anyMatch(ComposeFileUnparseable::isUnparseable);
+    }
+
+    /** Refused by the policy's own event-level count, whatever Jackson does with trailing documents. */
+    @Test
+    void lenientPassRefusesAHarmlessSecondDocument() throws IOException {
+        Files.writeString(compose, "services:\n  b:\n    image: y\n---\n{}\n");
+        assertThat(ComposeFilePolicy.violations(compose, dir, false)).singleElement()
+                .satisfies(v -> assertThat(ComposeFileUnparseable.isUnparseable(v)).isTrue());
+        assertThat(ComposeFilePolicy.violations(compose, dir, true)).isNotEmpty();
+    }
+
+    @Test
+    void documentCountCountsDocumentsAtEventLevel() {
+        assertThat(ComposeFilePolicy.documentCount("a: 1\n")).isEqualTo(1);
+        assertThat(ComposeFilePolicy.documentCount("---\na: 1\n")).isEqualTo(1);
+        assertThat(ComposeFilePolicy.documentCount("a: 1\n---\n")).isEqualTo(2);
+        assertThat(ComposeFilePolicy.documentCount("a: 1\n---\nb: 2\n...\n---\nc: 3\n")).isEqualTo(3);
     }
 
     @Test

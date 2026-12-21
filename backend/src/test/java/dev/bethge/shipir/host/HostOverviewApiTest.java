@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.DockerSupport;
 import org.junit.jupiter.api.Test;
 
 import static org.springframework.http.MediaType.APPLICATION_JSON;
@@ -13,6 +14,7 @@ class HostOverviewApiTest extends HostApiTestBase {
 
     @Test
     void localHostIsUpWithVersionResourcesAndCountsForViewer() throws Exception {
+        DockerSupport.assumeAvailable();
         Login admin = login("admin");
         mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON)
                         .content("{\"name\":\"Local\",\"connectionType\":\"LOCAL\"}"))

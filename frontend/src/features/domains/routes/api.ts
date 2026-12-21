@@ -21,8 +21,10 @@ export interface ProxyRoute {
   responseHeaders: Record<string, string>
   /** True when any setting beyond hostname, container and port differs from the simple default. */
   advancedActive: boolean
-  /** Null when the container no longer exists. */
+  /** Null when the route has no container. */
   containerState: string | null
+  /** The container the route was bound to is gone or another container holds its name: nothing is published for it. */
+  detached: boolean
 }
 
 /** A container that can be published. `suggestedPort` is set only when exactly one port is exposed. */
@@ -35,13 +37,13 @@ export interface RouteCandidate {
   published: boolean
 }
 
-export type CertificateStatusName = 'ISSUED' | 'PENDING' | 'FAILED' | 'INTERNAL' | 'CUSTOM'
+export type CertificateStatusName = 'ISSUED' | 'PENDING' | 'FAILED' | 'INTERNAL' | 'CUSTOM' | 'UNIDENTIFIED'
 
 export interface RouteCertificateStatus {
   hostname: string
   status: CertificateStatusName
   notAfter: string | null
-  /** Short sanitized log line, only for FAILED. Render as plain text. */
+  /** Short sanitized log line, only for FAILED and UNIDENTIFIED. Render as plain text. */
   lastError: string | null
 }
 

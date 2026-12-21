@@ -28,6 +28,7 @@ const route = (over: Record<string, unknown> = {}) => ({
   responseHeaders: {},
   advancedActive: false,
   containerState: 'running',
+  detached: false,
   ...over,
 })
 const candidate = (over: Record<string, unknown> = {}) => ({ containerName: 'web', image: 'nginx', state: 'running', ports: [8080], suggestedPort: 8080, published: false, ...over })
@@ -103,11 +104,27 @@ describe('RoutesList', () => {
     expect(document.querySelector('img')).toBeNull()
   })
 
+  it('shows unidentified proxy container as an error with its hint', async () => {
+    statuses = [{ hostname: 'app.example.com', status: 'UNIDENTIFIED', notAfter: null, lastError: 'The proxy container could not be identified; deploy or update the proxy again' }]
+    renderList()
+    expect(await screen.findByText('Proxy not identified')).toBeInTheDocument()
+    expect(screen.getByText('The proxy container could not be identified; deploy or update the proxy again')).toBeInTheDocument()
+    expect(screen.queryByText('RoutesList.status.UNIDENTIFIED')).toBeNull()
+  })
+
   it('flags routes with advanced settings and containers that are gone', async () => {
     routes = [route({ advancedActive: true, containerState: null })]
     renderList()
     expect(await screen.findByText('Advanced settings')).toBeInTheDocument()
     expect(screen.getByText('Container missing')).toBeInTheDocument()
+  })
+
+  it('marks a route whose container was replaced as detached instead of missing', async () => {
+    routes = [route({ containerState: null, detached: true })]
+    renderList()
+    expect(await screen.findByText('Detached')).toBeInTheDocument()
+    expect(screen.getByText('Detached').closest('[tabindex]')).toHaveAccessibleDescription(/Unpublish the domain and publish it again/)
+    expect(screen.queryByText('Container missing')).not.toBeInTheDocument()
   })
 
   it('shows the list without any action for a viewer', async () => {

@@ -12,7 +12,10 @@ import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.DockerEventDto;
 import dev.bethge.shipir.host.DockerHost;
 import dev.bethge.shipir.host.DockerHostRepository;
+import dev.bethge.shipir.compose.DeploymentRunCompletedEvent;
+import dev.bethge.shipir.host.ContainerRecreatedEvent;
 import dev.bethge.shipir.host.HostEndpointResolver;
+import dev.bethge.shipir.host.ManagedDeploymentLookup;
 import dev.bethge.shipir.MutableClock;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -36,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -57,6 +61,7 @@ class ProxyRouteReconcilerTest {
     private final ProxySyncService sync = mock(ProxySyncService.class);
     private final NetworkService networks = mock(NetworkService.class);
     private final ContainerService containers = mock(ContainerService.class);
+    private final ManagedDeploymentLookup managed = mock(ManagedDeploymentLookup.class);
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
     private ProxyRouteReconciler reconciler;
@@ -66,7 +71,7 @@ class ProxyRouteReconcilerTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         reconciler = new ProxyRouteReconciler(hosts, endpoints, mock(DockerEventService.class), instances, routes, sync,
-                networks, containers, Runnable::run, clock, Duration.ofSeconds(30));
+                networks, containers, managed, Runnable::run, clock, Duration.ofSeconds(30));
         DockerHost host = mock(DockerHost.class);
         when(hosts.findById(HOST)).thenReturn(Optional.of(host));
         when(endpoints.endpointOf(host)).thenReturn(ENDPOINT);
@@ -232,7 +237,7 @@ class ProxyRouteReconcilerTest {
     void anEventStormCollapsesIntoOnePassWhileADrainIsRunning() {
         List<Runnable> queued = new ArrayList<>();
         ProxyRouteReconciler deferred = new ProxyRouteReconciler(hosts, endpoints, mock(DockerEventService.class),
-                instances, routes, sync, networks, containers, queued::add, clock, Duration.ofSeconds(30));
+                instances, routes, sync, networks, containers, managed, queued::add, clock, Duration.ofSeconds(30));
 
         for (int i = 0; i < 50; i++) {
             deferred.handle(HOST, start("web", "c1", null));
@@ -241,6 +246,132 @@ class ProxyRouteReconcilerTest {
         assertThat(queued).as("one drain per host").hasSize(1);
         queued.get(0).run();
         verify(networks, times(1)).connectContainer(HOST, ENDPOINT, "shipir-proxy", "c1");
+    }
+
+    private static final UUID DEPLOYMENT = UUID.randomUUID();
+
+    private ProxyRoute boundRoute(String container, String containerId, UUID deployment) {
+        ProxyRoute r = route(container);
+        r.setContainerId(containerId);
+        r.setDeploymentId(deployment);
+        when(routes.findByHostId(HOST)).thenReturn(List.of(r));
+        return r;
+    }
+
+    @Test
+    void aForeignContainerTakingTheNameOfABoundRouteIsNotAttachedAndTheRouteIsRenderedAgainWithoutIt() {
+        ProxyRoute r = boundRoute("web", "c1", null);
+
+        reconciler.handle(HOST, start("web", "c9", "other-project"));
+        reconciler.handle(HOST, start("web", "c8", null));
+
+        verify(networks, never()).connectContainer(any(), any(), anyString(), anyString());
+        assertThat(r.getContainerId()).as("not rebound by a start event").isEqualTo("c1");
+        verify(sync, times(2)).sync(HOST); // re-rendered: the route is detached now
+    }
+
+    @Test
+    void theBoundContainerStartingAgainIsAttached() {
+        boundRoute("web", "c1", null);
+
+        reconciler.handle(HOST, start("web", "c1", null));
+
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "c1");
+    }
+
+    @Test
+    void aLegacyRouteIsBoundOnceToTheContainerHoldingTheNameAndAnotherOneAfterThatIsRefused() {
+        ProxyRoute legacy = route("web");
+        when(routes.findByHostId(HOST)).thenReturn(List.of(legacy));
+        when(managed.managedDeploymentIds(HOST)).thenReturn(Map.of("myapp", DEPLOYMENT));
+
+        reconciler.handle(HOST, start("web", "c1", "myapp"));
+        reconciler.handle(HOST, start("web", "c9", "evil"));
+
+        assertThat(legacy.getContainerId()).isEqualTo("c1");
+        assertThat(legacy.getDeploymentId()).isEqualTo(DEPLOYMENT);
+        verify(routes).saveAll(any());
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "c1");
+        verify(networks, never()).connectContainer(eq(HOST), any(), anyString(), eq("c9"));
+    }
+
+    @Test
+    void aFullPassBindsALegacyRouteAndLeavesAGoneContainersRouteDetachedWithoutAttachingAnotherOne() {
+        ProxyRoute legacy = route("web");
+        ProxyRoute gone = route("api");
+        gone.setContainerId("a1");
+        when(routes.findByHostId(HOST)).thenReturn(List.of(legacy, gone));
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
+                container("w1", "web", null), container("a2", "api", null)));
+
+        reconciler.requestFullPass(HOST);
+
+        assertThat(legacy.getContainerId()).isEqualTo("w1");
+        assertThat(gone.getContainerId()).isEqualTo("a1");
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "w1");
+        verify(networks, never()).connectContainer(eq(HOST), any(), anyString(), eq("a2"));
+        verify(sync).sync(HOST);
+    }
+
+    @Test
+    void aComposeRunOfTheOwningDeploymentRebindsTheRouteToTheRecreatedContainerAndKeepsItWorking() {
+        ProxyRoute r = boundRoute("web", "c1", DEPLOYMENT);
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
+                container("c2", "web", "myapp"), container("x", "web2", "myapp")));
+
+        reconciler.handle(HOST, start("web", "c2", "myapp")); // docker's start event arrives first, route not rebound yet
+        reconciler.onDeploymentRun(new DeploymentRunCompletedEvent(HOST, DEPLOYMENT, "myapp"));
+
+        assertThat(r.getContainerId()).isEqualTo("c2");
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "c2");
+        verify(routes).saveAll(any());
+        verify(sync, atLeastOnce()).sync(HOST); // rendered again
+    }
+
+    @Test
+    void aComposeRunDoesNotRebindToAContainerOfAnotherProjectOrARouteOfAnotherDeployment() {
+        ProxyRoute own = route("web");
+        own.setContainerId("c1");
+        own.setDeploymentId(DEPLOYMENT);
+        ProxyRoute foreignDeployment = route("api");
+        foreignDeployment.setContainerId("a1");
+        foreignDeployment.setDeploymentId(UUID.randomUUID());
+        when(routes.findByHostId(HOST)).thenReturn(List.of(own, foreignDeployment));
+        when(containers.listContainers(HOST, ENDPOINT)).thenReturn(List.of(
+                container("evil", "web", "evil-project"), container("a2", "api", "myapp")));
+
+        reconciler.onDeploymentRun(new DeploymentRunCompletedEvent(HOST, DEPLOYMENT, "myapp"));
+
+        assertThat(own.getContainerId()).isEqualTo("c1");
+        assertThat(foreignDeployment.getContainerId()).isEqualTo("a1");
+        verify(networks, never()).connectContainer(any(), any(), anyString(), anyString());
+    }
+
+    @Test
+    void aContainerRecreateByShipirRebindsTheRouteToTheNewIdAndAttachesIt() {
+        ProxyRoute r = boundRoute("web", "old", null);
+
+        reconciler.onContainerRecreated(new ContainerRecreatedEvent(HOST, "old", "new"));
+
+        assertThat(r.getContainerId()).isEqualTo("new");
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "new");
+        verify(sync, atLeastOnce()).sync(HOST);
+    }
+
+    @Test
+    void theProxyIsRecognisedByItsRecordedIdAndNotByLabelsOnceTheIdIsKnown() {
+        ProxyInstance instance = ProxyInstance.create(HOST, ProxyType.CADDY, "ops@example.com", CertMode.ACME_HTTP);
+        instance.setContainerId("p1");
+        when(instances.findByHostId(HOST)).thenReturn(Optional.of(instance));
+
+        // an unrelated image carrying the proxy's compose labels is an ordinary container
+        reconciler.handle(HOST, start("web", "c1", "shipir-proxy"));
+        verify(sync, never()).sync(HOST);
+        verify(networks).connectContainer(HOST, ENDPOINT, "shipir-proxy", "c1");
+
+        // the recorded container is the proxy, whatever its labels say
+        reconciler.handle(HOST, start("shipir-proxy-caddy-1", "p1", null));
+        verify(sync).sync(HOST);
     }
 
     private static ContainerDto container(String id, String name, String project) {

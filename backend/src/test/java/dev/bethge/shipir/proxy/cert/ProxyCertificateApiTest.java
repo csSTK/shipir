@@ -10,6 +10,7 @@ import dev.bethge.shipir.docker.client.ContainerFileService;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.ExecHandle;
 import dev.bethge.shipir.docker.client.ExecService;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.ContainerFileWrite;
 import jakarta.servlet.http.Cookie;
@@ -80,6 +81,8 @@ class ProxyCertificateApiTest {
     ContainerFileService fileService;
     @MockitoBean
     ExecService exec;
+    @MockitoBean
+    dev.bethge.shipir.docker.client.VolumeService volumes;
 
     UUID hostId;
 
@@ -106,8 +109,14 @@ class ProxyCertificateApiTest {
         jdbc.update("INSERT INTO docker_hosts (name, connection_type, owner_user_id) "
                 + "SELECT 'Cert host', 'LOCAL', id FROM users WHERE username = 'admin'");
         hostId = jdbc.queryForObject("SELECT id FROM docker_hosts", UUID.class);
-        org.mockito.Mockito.reset(containers, fileService, exec);
+        org.mockito.Mockito.reset(containers, fileService, exec, volumes);
         when(containers.listContainers(any(), any())).thenReturn(List.of());
+        when(containers.inspect(any(), any(), any())).thenAnswer(inv -> new ContainerDetailsDto(inv.getArgument(2), "p", "img",
+                "running", Instant.now(), null, 0, null, List.of(), List.of(), false, false, List.of(),
+                List.of(new ContainerDetailsDto.Mount("volume", "shipir-proxy_shipir-proxy-config", "/v", "/etc/shipir-proxy", false)),
+                java.util.Map.of(), List.of(), List.of(), null, null, null));
+        when(volumes.list(any(), any())).thenReturn(List.of(new dev.bethge.shipir.docker.dto.VolumeDto(
+                "shipir-proxy_shipir-proxy-config", "local", "/x", null, true, "shipir-proxy")));
         doAnswer(inv -> {
             Consumer<Throwable> end = inv.getArgument(7);
             end.accept(null);

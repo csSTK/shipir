@@ -44,7 +44,7 @@ class ComposeSecurityPolicyUnhashedPathsTest {
     void setUp() throws IOException {
         files = new ComposeFileRepository(new DeploymentProperties(tmp));
         execution = mock(ComposeExecutionService.class);
-        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class));
+        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class), mock(dev.bethge.shipir.docker.client.NetworkService.class));
         files.write(host, "web", "services: {}\n", null);
         dir = files.deploymentDir(host, "web");
         Files.createDirectories(dir.resolve(".shipir-backups"));
@@ -101,6 +101,29 @@ class ComposeSecurityPolicyUnhashedPathsTest {
         Files.writeString(dir.resolve("compose.yaml"), "include:\n  - .shipir-backups/other.yaml\nservices:\n  x:\n    extends:\n      file: repo/.git/base.yaml\n      service: y\n");
         config("{}");
         assertThat(run()).hasSize(2);
+    }
+
+    /** shipr-miho.4: compose.rollback.yaml is skipped by the graph hash, so a reference to it must stop the hash. */
+    @ParameterizedTest
+    @ValueSource(strings = {"include:\n  - compose.rollback.yaml\nservices: {}\n",
+            "include:\n  - path: ./compose.rollback.yaml\nservices: {}\n",
+            "services:\n  x:\n    extends:\n      file: compose.rollback.yaml\n      service: y\n",
+            "services:\n  x:\n    image: a\n    env_file: compose.rollback.yaml\n",
+            "services:\n  x:\n    image: a\n    env_file: [{path: compose.rollback.yaml}]\n",
+            "services:\n  x:\n    image: a\n    env_file: data/../compose.rollback.yaml\n"})
+    void findsRawReferencesToTheRollbackOverride(String composeYaml) throws IOException {
+        Files.writeString(dir.resolve("compose.yaml"), composeYaml);
+        config("{}");
+        assertThat(run()).isNotEmpty();
+    }
+
+    @Test
+    void findsResolvedConfigFileOfTheRollbackOverride() {
+        // configs.file / bind sources are resolved to absolute paths in `docker compose config` output
+        when(execution.execute(any(), any(), eq(ComposeCommand.CONFIG_JSON), any(), any(), any(), any(), any()))
+                .thenReturn(new ComposeProcessResult(0, false, List.of(
+                        "{\"name\":\"web\",\"services\":{},\"configs\":{\"c\":{\"file\":\"" + dir + "/compose.rollback.yaml\"}}}")));
+        assertThat(run()).hasSize(1);
     }
 
     @Test

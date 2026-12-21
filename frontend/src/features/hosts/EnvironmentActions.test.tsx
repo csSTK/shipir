@@ -184,6 +184,34 @@ describe('environment row actions', () => {
     await gone()
   })
 
+  it('explains that deployment files and volume backups are left on the Shipir server', async () => {
+    renderOverview('ADMIN', (path, method) =>
+      method === 'DELETE' ? { leftovers: ['deployment directories', 'volume backups'] } : withProxy(path, method),
+    )
+    await choose('Delete')
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete environment' })).getByRole('button', { name: 'Delete' }))
+
+    const result = await screen.findByRole('dialog', { name: 'Environment deleted' })
+    expect(result).toHaveTextContent('Deployment directories')
+    expect(result).toHaveTextContent('Volume backups')
+    expect(result).toHaveTextContent(/on the Shipir server/i)
+    expect(result).toHaveTextContent(/data directory/i)
+    expect(result).not.toHaveTextContent(/managed proxy are still on the Docker host/i)
+  })
+
+  it('shows proxy parts under the Docker host note and unknown items as they are', async () => {
+    renderOverview('ADMIN', (path, method) =>
+      method === 'DELETE' ? { leftovers: ['network shipir-proxy', 'volume backups', 'something new'] } : withProxy(path, method),
+    )
+    await choose('Delete')
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete environment' })).getByRole('button', { name: 'Delete' }))
+
+    const result = await screen.findByRole('dialog', { name: 'Environment deleted' })
+    expect(result).toHaveTextContent(/managed proxy.*Docker host/i)
+    expect(result).toHaveTextContent('network shipir-proxy')
+    expect(result).toHaveTextContent('something new')
+  })
+
   it('delete cancel and Escape do nothing', async () => {
     renderOverview('ADMIN')
     await choose('Delete')

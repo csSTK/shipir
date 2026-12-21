@@ -361,6 +361,23 @@ class WriteToolsTest {
         assertThat(auditEntry("DEPLOYMENT_CREATE").get("details").toString()).doesNotContain(ENV_SECRET);
     }
 
+    /** shipr-miho.10: a non-ADMIN may not attach a stored Git credential, through the assistant either. */
+    @Test
+    void createDeploymentFromGitWithCredentialIsRefusedForOperator() {
+        jdbc.update("INSERT INTO git_credentials (name, username, token_ciphertext, token_hint, created_by) "
+                + "SELECT 'cred', 'bob', ?, '...1234', id FROM users WHERE username = 'admin'", new byte[]{1, 2, 3});
+        UUID credentialId = jdbc.queryForObject("SELECT id FROM git_credentials", UUID.class);
+        String args = mapper.writeValueAsString(Map.of("hostId", hostId.toString(), "name", "app", "source", "GIT",
+                "repoUrl", "https://example.com/r.git", "ref", "main", "composePath", "docker-compose.yml",
+                "credentialId", credentialId.toString()));
+
+        ToolResult result = confirmed("create_deployment", args, Role.OPERATOR);
+
+        assertThat(result.error()).isTrue();
+        assertThat(result.content()).contains("ADMIN_REQUIRED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments WHERE name = 'app'", Integer.class)).isZero();
+    }
+
     @Test
     void createDeploymentFromGitStoresTheSourceAndIsAuditedViaAi() {
         jdbc.update("INSERT INTO git_credentials (name, username, token_ciphertext, token_hint, created_by) "
@@ -371,7 +388,7 @@ class WriteToolsTest {
                 "repoUrl", "https://example.com/r.git", "ref", "main", "composePath", "docker-compose.yml",
                 "credentialId", credentialId.toString()));
 
-        ToolResult result = confirmed("create_deployment", args, Role.OPERATOR);
+        ToolResult result = confirmed("create_deployment", args, Role.ADMIN);
 
         assertThat(result.error()).as(result.content()).isFalse();
         Map<String, Object> row = jdbc.queryForMap("SELECT source_type, git_repo_url, git_ref, git_compose_path, "
@@ -381,7 +398,7 @@ class WriteToolsTest {
         assertThat(row.get("git_ref")).isEqualTo("main");
         assertThat(row.get("git_compose_path")).isEqualTo("docker-compose.yml");
         assertThat(row.get("git_credential_id")).isEqualTo(credentialId);
-        assertAuditedViaAi("DEPLOYMENT_CREATE", Role.OPERATOR);
+        assertAuditedViaAi("DEPLOYMENT_CREATE", Role.ADMIN);
     }
 
     @Test
@@ -412,7 +429,7 @@ class WriteToolsTest {
         String args = mapper.writeValueAsString(Map.of("hostId", hostId.toString(), "name", "app", "source", "GIT",
                 "repoUrl", "https://example.com/r.git", "ref", "main", "composePath", "compose.yaml",
                 "credentialId", unknown.toString()));
-        ToolResult result = confirmed("create_deployment", args, Role.OPERATOR);
+        ToolResult result = confirmed("create_deployment", args, Role.ADMIN);
         assertThat(result.error()).isTrue();
         assertThat(result.content()).contains("CREDENTIAL_NOT_FOUND");
     }

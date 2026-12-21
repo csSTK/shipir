@@ -19,7 +19,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -102,6 +104,12 @@ class PasswordResetServiceTest {
 
     private String wrong(String code) {
         return code.equals("000000") ? "000001" : "000000";
+    }
+
+    private int failedAttemptsOf(String name) {
+        return jdbc.queryForObject("""
+                SELECT coalesce(sum(c.failed_attempts), 0) FROM password_reset_codes c
+                JOIN users u ON u.id = c.user_id WHERE u.username = ?""", Integer.class, name);
     }
 
     private String createExternalUser() {
@@ -263,9 +271,88 @@ class PasswordResetServiceTest {
                 WHERE u.username = ?""", String.class, username);
         assertThat(hashes).hasSize(1);
         assertThat(hashes.get(0)).hasSize(64).matches("[0-9a-f]{64}").isNotEqualTo(code);
-        assertThat(code).matches("\\d{6}");
     }
 
+
+    @Test
+    void issuedCodeIsA256BitUrlSafeRandomToken() {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 3; i++) {
+            String code = requestCode();
+            // 32 random bytes as unpadded base64url = 43 characters
+            assertThat(code).matches("[A-Za-z0-9_-]{43}");
+            assertThat(seen.add(code)).isTrue();
+            clock.advance(Duration.ofMinutes(1));
+        }
+    }
+
+    @Test
+    void attackerLoopOver24HoursStaysWithinTheAccountBudget() {
+        Instant end = clock.instant().plus(Duration.ofHours(24)).minusSeconds(1);
+        int guesses = 0;
+        while (clock.instant().isBefore(end)) {
+            int before = sender.codes.size();
+            service.requestReset(username);
+            String guess = sender.codes.size() > before ? wrong(sender.last()) : "x";
+            for (int i = 0; i < 5; i++) {
+                try {
+                    service.confirmReset(username, guess, NEW_PASSWORD);
+                } catch (InvalidResetCodeException expected) {
+                    guesses++;
+                }
+            }
+            clock.advance(Duration.ofMinutes(16));
+        }
+
+        assertThat(failedAttemptsOf(username)).isEqualTo(10);
+        assertThat(sender.codes).hasSize(5);
+        assertThat(guesses).isGreaterThan(10); // later guesses were refused without being counted as attempts
+    }
+    @Test
+    void correctCodeIsRefusedOnceGuessBudgetIsSpentAndWorksAgainAfter24Hours() {
+        String first = requestCode();
+        for (int i = 0; i < 5; i++) {
+            assertThatThrownBy(() -> service.confirmReset(username, wrong(first), NEW_PASSWORD))
+                    .isInstanceOf(InvalidResetCodeException.class);
+        }
+        clock.advance(Duration.ofMinutes(16));
+        String second = requestCode();
+        for (int i = 0; i < 5; i++) {
+            assertThatThrownBy(() -> service.confirmReset(username, wrong(second), NEW_PASSWORD))
+                    .isInstanceOf(InvalidResetCodeException.class);
+        }
+        clock.advance(Duration.ofMinutes(16));
+        String third = requestCode();
+
+        assertThatThrownBy(() -> service.confirmReset(username, third, NEW_PASSWORD))
+                .isInstanceOf(InvalidResetCodeException.class);
+        assertThat(failedAttemptsOf(username)).isEqualTo(10);
+        assertThat(encoder.matches(OLD_PASSWORD, user().getPasswordHash())).isTrue();
+
+        clock.advance(Duration.ofHours(24));
+        String fresh = requestCode();
+        service.confirmReset(username, fresh, NEW_PASSWORD);
+        assertThat(encoder.matches(NEW_PASSWORD, user().getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void issuedCodesPerAccountAreBudgetedOver24HoursAndResetAfterwards() {
+        for (int i = 0; i < 8; i++) {
+            service.requestReset(username);
+            clock.advance(Duration.ofMinutes(1));
+        }
+        assertThat(sender.codes).hasSize(5);
+
+        clock.advance(Duration.ofHours(24));
+        service.requestReset(username);
+        assertThat(sender.codes).hasSize(6);
+    }
+
+    @Test
+    void noOpSenderDoesNotDeliver() {
+        assertThat(new NoOpPasswordResetCodeSender().deliversCodes()).isFalse();
+        assertThat(sender.deliversCodes()).isTrue();
+    }
     @Test
     void codeNeverAppearsInLogs(CapturedOutput output) {
         String code = requestCode();

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.docker.client;
 
+import dev.bethge.shipir.DockerSupport;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -59,7 +60,7 @@ class ContainerRecreateIntegrationTest {
     void setUp() throws Exception {
         Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
                 "No Docker daemon available, skipping Docker integration test");
-        String socket = "unix://" + DockerClientFactory.instance().getRemoteDockerUnixSocketPath();
+        String socket = DockerSupport.socket();
         manager = new DockerHostConnectionManager(new DockerProperties(socket, Duration.ofSeconds(3), Duration.ofSeconds(30)));
         service = new ContainerServiceImpl(manager);
         endpoint = manager.localEndpoint();

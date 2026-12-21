@@ -8,10 +8,17 @@ import { VulnerabilityScanDialog } from './VulnerabilityScanDialog.tsx'
 import { EditTagsDialog } from './EditTagsDialog.tsx'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import i18n from 'i18next'
+import i18n, { type TFunction } from 'i18next'
 import './EnvironmentActions.css'
 
 const NAME_MAX = 100
+
+/** Leftovers the backend reports for files on the Shipir server; anything else is a part of the proxy on the Docker host. */
+function serverLeftoverLabel(item: string, t: TFunction): string | null {
+  if (item === 'deployment directories') return t('EnvironmentActions.leftoverDeploymentDirectories')
+  if (item === 'volume backups') return t('EnvironmentActions.leftoverVolumeBackups')
+  return null
+}
 
 function renameMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -103,25 +110,42 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
   }
 
   if (leftovers) {
+    const serverItems = leftovers.filter((item) => serverLeftoverLabel(item, t) !== null)
+    const hostItems = leftovers.filter((item) => serverLeftoverLabel(item, t) === null)
     return (
       <Dialog
         open={open}
         onOpenChange={(next) => !next && finish()}
         title={t('EnvironmentActions.environmentDeleted')}
-        description={t('EnvironmentActions.proxyLeftovers', { name: env.name })}
+        description={t('EnvironmentActions.leftovers', { name: env.name })}
         footer={
           <Button variant="primary" onClick={finish}>
             {t('EnvironmentActions.done')}
           </Button>
         }
       >
-        <ul className="env-leftovers">
-          {leftovers.map((item) => (
-            <li key={item}>
-              <code>{item}</code>
-            </li>
-          ))}
-        </ul>
+        {hostItems.length > 0 && (
+          <>
+            <p>{t('EnvironmentActions.proxyLeftovers')}</p>
+            <ul className="env-leftovers">
+              {hostItems.map((item) => (
+                <li key={item}>
+                  <code>{item}</code>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {serverItems.length > 0 && (
+          <>
+            <p>{t('EnvironmentActions.serverLeftovers')}</p>
+            <ul className="env-leftovers">
+              {serverItems.map((item) => (
+                <li key={item}>{serverLeftoverLabel(item, t)}</li>
+              ))}
+            </ul>
+          </>
+        )}
       </Dialog>
     )
   }
