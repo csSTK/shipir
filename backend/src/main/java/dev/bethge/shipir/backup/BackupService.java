@@ -1,5 +1,6 @@
 package dev.bethge.shipir.backup;
 
+import dev.bethge.shipir.common.util.DeletedHostMarkers;
 import dev.bethge.shipir.audit.AuditLogEntry;
 import dev.bethge.shipir.audit.AuditRecord;
 import dev.bethge.shipir.audit.AuditService;
@@ -294,6 +295,10 @@ public class BackupService {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (base.relativize(file).getNameCount() == 2
+                        && file.getFileName().toString().equals(DeletedHostMarkers.MARKER)) {
+                    return FileVisitResult.CONTINUE; // leftover marker of a deleted environment: never exported
+                }
                 if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
                     try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                         tar.file(entryName(file), attrs.size(),

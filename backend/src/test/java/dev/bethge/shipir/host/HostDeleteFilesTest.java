@@ -150,4 +150,62 @@ class HostDeleteFilesTest extends HostApiTestBase {
             Files.setPosixFilePermissions(lockedBackups, writable);
         }
     }
+
+    @Test
+    void failingDeleteTransactionLeavesNoMarkerInEitherDirectory() throws Exception {
+        UUID host = insertTcpHost("rollback");
+        write(STACKS.resolve(host + "/app/.env"), "SECRET=1");
+        write(BACKUPS.resolve(host + "/data/data-20260101T000000Z.tar"), "tar");
+        jdbc.execute("CREATE FUNCTION fail_host_delete() RETURNS trigger LANGUAGE plpgsql AS "
+                + "$$ BEGIN RAISE EXCEPTION 'blocked'; END $$");
+        jdbc.execute("CREATE TRIGGER fail_host_delete BEFORE DELETE ON docker_hosts "
+                + "FOR EACH ROW EXECUTE FUNCTION fail_host_delete()");
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> mvc.perform(login("admin").write(delete("/api/hosts/" + host)))); // 5xx: the delete failed
+        } finally {
+            jdbc.execute("DROP TRIGGER fail_host_delete ON docker_hosts");
+            jdbc.execute("DROP FUNCTION fail_host_delete()");
+        }
+
+        assertThat(STACKS.resolve(host + "/app/.env")).exists();
+        assertThat(STACKS.resolve(host + "/.shipir-deleted")).doesNotExist();
+        assertThat(BACKUPS.resolve(host + "/.shipir-deleted")).doesNotExist();
+    }
+
+    @Test
+    void deletingAnUnknownHostMarksNothing() throws Exception {
+        UUID unknown = UUID.randomUUID();
+        write(STACKS.resolve(unknown + "/app/.env"), "SECRET=1");
+        write(BACKUPS.resolve(unknown + "/data/x.tar"), "tar");
+
+        mvc.perform(login("admin").write(delete("/api/hosts/" + unknown))).andExpect(status().is4xxClientError());
+
+        assertThat(STACKS.resolve(unknown + "/.shipir-deleted")).doesNotExist();
+        assertThat(BACKUPS.resolve(unknown + "/.shipir-deleted")).doesNotExist();
+    }
+
+    @Test
+    void leftoverDirectoriesOfASuccessfulDeleteCarryTheMarker() throws Exception {
+        UUID host = insertTcpHost("stuck-marked");
+        Path app = STACKS.resolve(host + "/app");
+        write(app.resolve(".env"), "SECRET=1");
+        Path data = BACKUPS.resolve(host + "/data");
+        write(data.resolve("data-20260101T000000Z.tar"), "tar");
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> readOnly =
+                java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x");
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> writable =
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        Files.setPosixFilePermissions(app, readOnly);
+        Files.setPosixFilePermissions(data, readOnly);
+        try {
+            mvc.perform(login("admin").write(delete("/api/hosts/" + host))).andExpect(status().isOk());
+
+            assertThat(STACKS.resolve(host + "/.shipir-deleted")).exists();
+            assertThat(BACKUPS.resolve(host + "/.shipir-deleted")).exists();
+        } finally {
+            Files.setPosixFilePermissions(app, writable);
+            Files.setPosixFilePermissions(data, writable);
+        }
+    }
 }

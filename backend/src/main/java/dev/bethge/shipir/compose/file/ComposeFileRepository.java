@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.file;
 
+import dev.bethge.shipir.common.util.DeletedHostMarkers;
 import dev.bethge.shipir.common.util.PathValidationUtil;
 import dev.bethge.shipir.common.util.SecureFiles;
 import dev.bethge.shipir.compose.DeploymentException;
@@ -152,6 +153,46 @@ public class ComposeFileRepository {
             throw new IllegalArgumentException("hostId is required");
         }
         deleteTree(hostId.toString(), "Could not delete host directory");
+    }
+
+    /**
+     * Marks {@code <base>/<hostId>} as the directory of a deleted environment (see {@link DeletedHostMarkers}) and records
+     * the ids of its deployments, so a leftover can be swept later. No-op if the directory does not exist.
+     */
+    public void markHostDeleted(UUID hostId, java.util.Collection<UUID> deploymentIds) {
+        try {
+            DeletedHostMarkers.mark(baseDir, hostId, deploymentIds, seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not mark the host directory", e);
+        }
+    }
+
+    /** Host directories carrying a deleted-environment marker (read-only; links never followed). */
+    public java.util.List<DeletedHostMarkers.Marked> listDeletedHosts() {
+        try {
+            return DeletedHostMarkers.list(baseDir, seam);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not list the deployments base directory: {}", e.getClass().getSimpleName());
+            return java.util.List.of();
+        }
+    }
+
+    /** Removes the marker of a host directory whose host exists again (no link followed); true if one was removed. */
+    public boolean clearDeletedMarker(UUID hostId) {
+        try {
+            return DeletedHostMarkers.removeMarker(baseDir, hostId, seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not remove the marker", e);
+        }
+    }
+
+    /** Removes the host directory only if it is still marked as deleted; false if gone or unmarked. */
+    public boolean deleteDeletedHost(UUID hostId) {
+        try {
+            return DeletedHostMarkers.deleteIfMarked(baseDir, hostId, seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete host directory", e);
+        }
     }
 
     /** Removes the Git staging area of the deployment (no-op if there is none), links unlinked and never followed. */

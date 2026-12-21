@@ -111,6 +111,18 @@ class BackupApiTest extends BackupTestBase {
     }
 
     @Test
+    void backupHoldsNoDeletedEnvironmentMarker() throws Exception {
+        Path host = Files.createDirectories(BackupTestBase.STACKS.resolve("h4/web"));
+        Files.writeString(host.resolve("compose.yaml"), "services: {}\n");
+        Files.writeString(BackupTestBase.STACKS.resolve("h4/.shipir-deleted"), "");
+
+        Map<String, byte[]> files = decryptAndUntar(download(login("admin"), PASSPHRASE), PASSPHRASE);
+
+        assertThat(files).containsKey("stacks/h4/web/compose.yaml");
+        assertThat(files.keySet()).noneMatch(n -> n.contains(".shipir-deleted"));
+    }
+
+    @Test
     void wrongPassphraseCannotDecrypt() throws Exception {
         byte[] archive = download(login("admin"), PASSPHRASE);
         assertThatThrownBy(() -> decryptAndUntar(archive, "another passphrase!"))

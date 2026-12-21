@@ -41,12 +41,23 @@ class HostFilesRemoval {
             log.warn("Could not remove the deployment directories of deleted host {}: {}", hostId, e.toString());
             leftovers.add("deployment directories");
         }
+        markBackups(hostId); // after the commit; removed with the directory when the delete works
         try {
             backups.deleteHost(hostId);
         } catch (RuntimeException e) {
+            markBackups(hostId); // the partial delete may have removed the marker already
             log.warn("Could not remove the stored volume backups of deleted host {}: {}", hostId, e.toString());
             leftovers.add("volume backups");
         }
         return leftovers;
+    }
+
+    private void markBackups(UUID hostId) {
+        try {
+            backups.markHostDeleted(hostId); // so OrphanedBackupsSweep removes a leftover later
+        } catch (RuntimeException e) {
+            log.warn("Could not mark the volume backups of host {} for the leftover sweep: {}", hostId,
+                    e.getClass().getSimpleName());
+        }
     }
 }

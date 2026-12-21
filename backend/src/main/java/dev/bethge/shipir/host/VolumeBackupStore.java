@@ -1,5 +1,6 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.common.util.DeletedHostMarkers;
 import dev.bethge.shipir.common.util.PathValidationException;
 import dev.bethge.shipir.common.util.PathValidationUtil;
 import dev.bethge.shipir.common.util.SecureFiles;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.DirectoryNotEmptyException;
@@ -233,6 +235,43 @@ class VolumeBackupStore {
             // nothing stored for this host
         } catch (IOException e) {
             throw new HostException(HttpStatus.INTERNAL_SERVER_ERROR, "BACKUP_STORE_FAILED", "The stored backups could not be deleted");
+        }
+    }
+
+    /** Marks {@code <dir>/<hostId>} as the backups of a deleted environment (see {@link DeletedHostMarkers}); no-op if absent. */
+    void markHostDeleted(UUID hostId) {
+        try {
+            DeletedHostMarkers.mark(properties.dir().toAbsolutePath().normalize(), hostId, List.of(), seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not mark the backup directory", e);
+        }
+    }
+
+    /** Host directories carrying a deleted-environment marker (links never followed); empty if the store cannot be read. */
+    List<DeletedHostMarkers.Marked> listDeletedHosts() {
+        try {
+            return DeletedHostMarkers.list(properties.dir().toAbsolutePath().normalize(), seam);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not list the volume backup directory: {}", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /** Removes the marker of a host directory whose host exists again (no link followed); true if one was removed. */
+    boolean clearDeletedMarker(UUID hostId) {
+        try {
+            return DeletedHostMarkers.removeMarker(properties.dir().toAbsolutePath().normalize(), hostId, seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not remove the marker", e);
+        }
+    }
+
+    /** Removes the host's backup directory only if it is still marked as deleted; false if gone or unmarked. */
+    boolean deleteDeletedHost(UUID hostId) {
+        try {
+            return DeletedHostMarkers.deleteIfMarked(properties.dir().toAbsolutePath().normalize(), hostId, seam);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the backup directory", e);
         }
     }
 

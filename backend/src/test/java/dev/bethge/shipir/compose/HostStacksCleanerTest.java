@@ -128,4 +128,41 @@ class HostStacksCleanerTest {
         assertThat(locks.awaitAcquire(first, Duration.ZERO)).isFalse();
         assertThat(locks.awaitAcquire(second, Duration.ZERO)).isFalse();
     }
+
+    @Test
+    void marksTheHostDirectoryWithTheDeploymentIdsSoALeftoverIsSweptLater() {
+        locks.acquire(first);
+        try (Pending pending = cleaner(Duration.ofMillis(50)).begin(host)) {
+            assertThatThrownBy(pending::removeAfterCommit).isInstanceOf(IllegalStateException.class);
+        }
+        assertThat(stacks.resolve(host + "/one/.env")).exists();
+
+        dev.bethge.shipir.host.DockerHostRepository hosts = mock(dev.bethge.shipir.host.DockerHostRepository.class);
+        OrphanedStacksSweep sweep = new OrphanedStacksSweep(files, hosts, locks);
+        assertThat(sweep.sweep(java.time.Instant.now())).as("run still busy").isZero();
+
+        locks.release(first);
+        assertThat(sweep.sweep(java.time.Instant.now())).isEqualTo(1);
+        assertThat(stacks.resolve(host.toString())).doesNotExist();
+    }
+
+    @Test
+    void writesNoMarkerBeforeTheDeleteCommitted() {
+        try (Pending pending = cleaner(Duration.ofSeconds(1)).begin(host)) {
+            assertThat(stacks.resolve(host + "/.shipir-deleted")).doesNotExist();
+        }
+        assertThat(stacks.resolve(host + "/.shipir-deleted")).doesNotExist();
+    }
+
+    @Test
+    void leavesAMarkerOnlyWhenARunKeepsTheDirectoryAlive() {
+        locks.acquire(first);
+        try (Pending pending = cleaner(Duration.ofMillis(50)).begin(host)) {
+            pending.removeAfterCommit();
+        } catch (IllegalStateException expected) {
+            // run still busy
+        }
+
+        assertThat(stacks.resolve(host + "/.shipir-deleted")).exists();
+    }
 }
