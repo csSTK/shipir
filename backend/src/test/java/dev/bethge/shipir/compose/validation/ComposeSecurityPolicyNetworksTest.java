@@ -203,4 +203,93 @@ class ComposeSecurityPolicyNetworksTest {
         assertThat(run()).isEmpty();
         verify(networks, never()).list(any(), any());
     }
+
+    @Test
+    void deniesExistingOwnNetworkWhoseRealDriverIsNotBridge() {
+        config("{\"n\":{\"name\":\"web_lan\"},\"e\":{\"name\":\"web_ext\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(net("web_lan", "macvlan", "web"), net("web_ext", "ipvlan", "web")));
+        assertThat(run()).containsExactly("network n: network web_lan uses driver macvlan (only bridge)",
+                "network e: network web_ext uses driver ipvlan (only bridge)");
+    }
+
+    @Test
+    void allowsExistingAdminCreatedNetworkOfAnyDriverLikeNetworkMode() {
+        config("{\"e\":{\"name\":\"admin_lan\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(
+                new NetworkDto("1", "admin_lan", "macvlan", "local", null, false, 0, null, "admin-created")));
+        assertThat(run()).isEmpty();
+    }
+
+    @Test
+    void deniesBridgeDriverOptionsAndIpamOptions() {
+        config("{\"a\":{\"name\":\"web_a\",\"driver\":\"bridge\",\"driver_opts\":{\"com.docker.network.bridge.name\":\"docker0\"}},"
+                + "\"b\":{\"name\":\"web_b\",\"ipam\":{\"driver\":\"custom\"}},"
+                + "\"c\":{\"name\":\"web_c\",\"ipam\":{\"options\":{\"k\":\"v\"}}}}");
+        assertThat(run()).containsExactly("network a: driver_opts not allowed",
+                "network b: ipam driver custom not allowed", "network c: ipam options not allowed");
+    }
+
+    @Test
+    void allowsEmptyIpamDefaultIpamDriverAndSubnetConfig() {
+        config("{\"a\":{\"name\":\"web_a\",\"ipam\":{}},\"b\":{\"name\":\"web_b\",\"driver_opts\":{},"
+                + "\"ipam\":{\"driver\":\"default\",\"config\":[{\"subnet\":\"10.9.0.0/24\"}]}}}");
+        assertThat(run()).isEmpty();
+    }
+
+    @Test
+    void deniesNetworkNameThatIsAnIdOrIdPrefixOfAnotherNetwork() {
+        String id = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        config("{\"f\":{\"name\":\"" + id + "\",\"external\":true},\"p\":{\"name\":\"a1b2c3d4\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(new NetworkDto(id, "foreign", "bridge", "local", null, false, 0, "other")));
+        assertThat(run()).containsExactly("network f: name " + id + " is the id of another network",
+                "network p: name a1b2c3d4 is the id of another network");
+        configWithMode(id);
+        assertThat(run()).containsExactly("a: network_mode " + id + " is the id of another network");
+    }
+
+    private static final String OTHER_ID = "cafe00112233445566778899aabbccddeeff00112233445566778899aabbccdd";
+
+    @Test
+    void allowsHexLookingNameOfAnExistingNetworkEvenIfAnotherIdStartsWithIt() {
+        config("{\"n\":{\"name\":\"cafe\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(
+                new NetworkDto("1", "cafe", "bridge", "local", null, false, 0, "web"),
+                new NetworkDto(OTHER_ID, "foreign", "bridge", "local", null, false, 0, "other")));
+        assertThat(run()).isEmpty();
+    }
+
+    @Test
+    void allowsDeclaredNewNetworkWithHexLookingNameEvenIfAnotherIdStartsWithIt() {
+        config("{\"n\":{\"name\":\"cafe\"}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(new NetworkDto(OTHER_ID, "foreign", "bridge", "local", null, false, 0, "other")));
+        assertThat(run()).isEmpty();
+    }
+
+    @Test
+    void deniesExternalOrNetworkModeNameThatExistsOnlyAsAnIdPrefix() {
+        config("{\"n\":{\"name\":\"cafe\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(new NetworkDto(OTHER_ID, "foreign", "bridge", "local", null, false, 0, "other")));
+        assertThat(run()).containsExactly("network n: name cafe is the id of another network");
+        configWithMode("cafe");
+        assertThat(run()).containsExactly("a: network_mode cafe is the id of another network");
+    }
+
+    @Test
+    void deniesFullIdOfAnotherNetworkEvenWhenSomeNetworkHasThatName() {
+        config("{\"n\":{\"name\":\"" + OTHER_ID + "\"}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(
+                new NetworkDto(OTHER_ID, "foreign", "bridge", "local", null, false, 0, "other"),
+                new NetworkDto("2", OTHER_ID, "bridge", "local", null, false, 0, "web")));
+        assertThat(run()).containsExactly("network n: name " + OTHER_ID + " is the id of another network");
+    }
+
+    @Test
+    void deniesExistingNetworkWithUnknownDriverFailClosed() {
+        config("{\"n\":{\"name\":\"web_x\"},\"e\":{\"name\":\"web_y\",\"external\":true}}");
+        when(networks.list(host, endpoint)).thenReturn(List.of(net("web_x", null, "web"), net("web_y", "", "web")));
+        assertThat(run()).containsExactly("network n: the driver of network web_x is unknown (only bridge networks are allowed)",
+                "network e: the driver of network web_y is unknown (only bridge networks are allowed)");
+        configWithMode("web_x");
+        assertThat(run()).containsExactly("a: the driver of network web_x is unknown (only bridge networks are allowed)");
+    }
 }

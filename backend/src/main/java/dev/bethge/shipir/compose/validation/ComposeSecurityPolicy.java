@@ -218,21 +218,57 @@ public class ComposeSecurityPolicy {
         checked.forEach((key, network) -> {
             NetworkDto found = existing.stream().filter(n -> network.name().equals(n.name())).findFirst().orElse(null);
             boolean own = found != null && ownedBy(found, deploymentName);
-            if (network.external() && !own) {
+            if (isIdOfOtherNetwork(network.name(), existing, network.external())) {
+                violations.add("network " + key + ": name " + network.name() + " is the id of another network");
+            } else if (network.external() && !own) {
                 violations.add("network " + key + ": external network " + network.name() + " does not belong to this deployment");
             } else if (!network.external() && found != null && !own) {
                 violations.add("network " + key + ": network " + network.name() + " belongs to another deployment or is not managed by Compose");
+            } else if (found != null && !isBridgeOrAdminCreated(found)) {
+                violations.add(driverViolation("network " + key + ": ", "network " + network.name(), found));
             }
         });
         modes.forEach((service, name) -> {
             NetworkDto found = existing.stream().filter(n -> name.equals(n.name())).findFirst().orElse(null);
-            if (found == null || !ownedBy(found, deploymentName)) {
+            if (isIdOfOtherNetwork(name, existing, true)) {
+                violations.add(service + ": network_mode " + name + " is the id of another network");
+            } else if (found == null || !ownedBy(found, deploymentName)) {
                 violations.add(service + ": network_mode " + name + " does not belong to this deployment");
-            } else if (!"bridge".equals(found.driver()) && !NetworkCreateSpec.ADMIN_CREATED_ROLE.equals(found.role())) {
-                violations.add(service + ": network_mode " + name + " uses driver " + found.driver() + " (only bridge)");
+            } else if (!isBridgeOrAdminCreated(found)) {
+                violations.add(driverViolation(service + ": ", "network_mode " + name, found));
             }
         });
         return violations;
+    }
+
+    private static boolean isBridgeOrAdminCreated(NetworkDto network) {
+        return "bridge".equals(network.driver()) || NetworkCreateSpec.ADMIN_CREATED_ROLE.equals(network.role());
+    }
+
+    /** Violation for an existing network that is neither bridge nor admin-created; an unknown driver is refused too (fail closed). */
+    private static String driverViolation(String prefix, String subject, NetworkDto network) {
+        String driver = network.driver();
+        if (driver == null || driver.isBlank()) {
+            return prefix + "the driver of network " + network.name() + " is unknown (only bridge networks are allowed)";
+        }
+        return prefix + subject + " uses driver " + driver + " (only bridge)";
+    }
+
+    /**
+     * Docker resolves a network reference by full ID first, then by exact name, then by ID prefix, so a hex name could attach to
+     * another network (shipr-kqbc.99). A full ID of another network is always denied. An ID prefix only counts when it would
+     * really be resolved as one: no network has exactly that name and the reference is looked up ({@code lookedUp}: external
+     * network or {@code network_mode}); a declared network that does not exist yet is created and then found by its name.
+     */
+    private static boolean isIdOfOtherNetwork(String name, List<NetworkDto> existing, boolean lookedUp) {
+        if (!name.matches("[0-9a-fA-F]+")) {
+            return false;
+        }
+        if (existing.stream().anyMatch(n -> name.equalsIgnoreCase(n.id()) && !name.equals(n.name()))) {
+            return true;
+        }
+        return lookedUp && existing.stream().noneMatch(n -> name.equals(n.name()))
+                && existing.stream().anyMatch(n -> n.id() != null && n.id().startsWith(name));
     }
 
     /** The network carries this project's Compose label or the role label Shipir sets on networks an ADMIN created. */
@@ -282,6 +318,20 @@ public class ComposeSecurityPolicy {
         String driver = network.path("driver").asString("");
         if (!driver.isEmpty() && !"bridge".equals(driver)) {
             violations.add(prefix + "driver " + driver + " not allowed (only bridge)");
+        }
+        if (!network.path("external").asBoolean(false)) {
+            // Manual network creation takes neither driver options nor IPAM options (e.g. bridge.name=docker0 would reuse the host bridge).
+            if (network.path("driver_opts").size() > 0 && (driver.isEmpty() || "bridge".equals(driver))) {
+                violations.add(prefix + "driver_opts not allowed");
+            }
+            JsonNode ipam = network.path("ipam");
+            String ipamDriver = ipam.path("driver").asString("");
+            if (!ipamDriver.isEmpty() && !"default".equals(ipamDriver)) {
+                violations.add(prefix + "ipam driver " + ipamDriver + " not allowed");
+            }
+            if (ipam.path("options").size() > 0) {
+                violations.add(prefix + "ipam options not allowed");
+            }
         }
     }
 
