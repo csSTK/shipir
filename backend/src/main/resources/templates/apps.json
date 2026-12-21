@@ -1101,31 +1101,31 @@
     "description": "Time series database, version 2. Open port 8087 after the first deploy and sign in with the user and password below. The API token below is for clients.",
     "env": [
       {
-        "key": "DOCKER_INFLUXDB_INIT_USERNAME",
+        "key": "INFLUXDB_INIT_USERNAME",
         "description": "Admin user name",
         "secret": false,
         "defaultValue": "admin"
       },
       {
-        "key": "DOCKER_INFLUXDB_INIT_PASSWORD",
+        "key": "INFLUXDB_INIT_PASSWORD",
         "description": "Admin password (at least 8 characters)",
         "secret": true,
         "generate": true
       },
       {
-        "key": "DOCKER_INFLUXDB_INIT_ORG",
+        "key": "INFLUXDB_INIT_ORG",
         "description": "Initial organization",
         "secret": false,
         "defaultValue": "shipir"
       },
       {
-        "key": "DOCKER_INFLUXDB_INIT_BUCKET",
+        "key": "INFLUXDB_INIT_BUCKET",
         "description": "Initial bucket",
         "secret": false,
         "defaultValue": "default"
       },
       {
-        "key": "DOCKER_INFLUXDB_INIT_ADMIN_TOKEN",
+        "key": "INFLUXDB_INIT_ADMIN_TOKEN",
         "description": "Admin API token",
         "secret": true,
         "generate": true
@@ -1150,23 +1150,23 @@
             },
             {
               "key": "DOCKER_INFLUXDB_INIT_USERNAME",
-              "ref": "DOCKER_INFLUXDB_INIT_USERNAME"
+              "ref": "INFLUXDB_INIT_USERNAME"
             },
             {
               "key": "DOCKER_INFLUXDB_INIT_PASSWORD",
-              "ref": "DOCKER_INFLUXDB_INIT_PASSWORD"
+              "ref": "INFLUXDB_INIT_PASSWORD"
             },
             {
               "key": "DOCKER_INFLUXDB_INIT_ORG",
-              "ref": "DOCKER_INFLUXDB_INIT_ORG"
+              "ref": "INFLUXDB_INIT_ORG"
             },
             {
               "key": "DOCKER_INFLUXDB_INIT_BUCKET",
-              "ref": "DOCKER_INFLUXDB_INIT_BUCKET"
+              "ref": "INFLUXDB_INIT_BUCKET"
             },
             {
               "key": "DOCKER_INFLUXDB_INIT_ADMIN_TOKEN",
-              "ref": "DOCKER_INFLUXDB_INIT_ADMIN_TOKEN"
+              "ref": "INFLUXDB_INIT_ADMIN_TOKEN"
             }
           ],
           "volumes": [
