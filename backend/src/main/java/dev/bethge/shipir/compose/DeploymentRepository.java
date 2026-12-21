@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,6 +15,10 @@ import java.util.UUID;
 public interface DeploymentRepository extends JpaRepository<Deployment, UUID> {
 
     List<Deployment> findByHostIdOrderByNameAsc(UUID hostId);
+
+    /** Ids of the system-managed deployments of the given hosts, in one query. */
+    @Query("select d.id from Deployment d where d.hostId in :hostIds and d.systemManaged = true")
+    List<UUID> findSystemManagedIdsByHostIdIn(@Param("hostIds") Collection<UUID> hostIds);
 
     List<Deployment> findByAutoUpdateEnabledTrue();
 

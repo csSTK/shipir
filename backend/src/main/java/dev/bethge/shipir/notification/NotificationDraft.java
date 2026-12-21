@@ -13,24 +13,23 @@ import java.util.UUID;
 /**
  * What an event of the new notification types means for notifications and webhooks: type, target (host, deployment,
  * container) and a message that contains no secrets (only names, step and exit/error codes). {@code deploymentId} and
- * the container fields are null where not applicable.
+ * the container fields are null where not applicable. {@code adminOnly}: only ADMINs may receive the in-app notification
+ * (set when the target is unsure to be a normal deployment, e.g. the system-managed proxy's image); notifications of a
+ * system-managed deployment are restricted in {@link NotificationService} whatever this flag says.
  */
 record NotificationDraft(NotificationType type, UUID hostId, String hostName, UUID deploymentId, String deploymentName,
                          String containerId, String containerName, String message, Integer exitCode, String errorCode,
-                         Instant occurredAt, Vulnerabilities vulnerabilities) {
+                         Instant occurredAt, Vulnerabilities vulnerabilities, boolean adminOnly) {
 
-    /**
-     * The extra fields of {@code VULNERABILITIES_FOUND}: the scanned image ID and the new CVE IDs only (webhook), and
-     * whether only ADMINs may receive the in-app notification (the image may belong to the system-managed proxy).
-     */
-    record Vulnerabilities(String imageId, List<String> cveIds, boolean adminOnly) {
+    /** The extra fields of {@code VULNERABILITIES_FOUND}: the scanned image ID and the new CVE IDs only (webhook). */
+    record Vulnerabilities(String imageId, List<String> cveIds) {
     }
 
     NotificationDraft(NotificationType type, UUID hostId, String hostName, UUID deploymentId, String deploymentName,
                       String containerId, String containerName, String message, Integer exitCode, String errorCode,
                       Instant occurredAt) {
         this(type, hostId, hostName, deploymentId, deploymentName, containerId, containerName, message, exitCode,
-                errorCode, occurredAt, null);
+                errorCode, occurredAt, null, false);
     }
 
     private static final int MAX_MESSAGE = 500;
@@ -124,7 +123,7 @@ record NotificationDraft(NotificationType type, UUID hostId, String hostName, UU
                 : "of deployment \"%s\" on \"%s\"".formatted(deploymentName, hostName);
         return new NotificationDraft(NotificationType.VULNERABILITIES_FOUND, hostId, hostName, deploymentId,
                 deploymentName, null, null, cap("Image \"%s\" %s has %s".formatted(image, where, count)), null, null,
-                occurredAt, new Vulnerabilities(imageId, List.copyOf(cveIds), adminOnly));
+                occurredAt, new Vulnerabilities(imageId, List.copyOf(cveIds)), adminOnly);
     }
 
     private static String cap(String message) {

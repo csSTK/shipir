@@ -18,22 +18,28 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
 
     long countByUserIdAndReadAtIsNull(UUID userId);
 
+    /** Never visible to a non-ADMIN: the ones about a system-managed deployment ({@code restricted}, never empty). A deleted
+     * deployment leaves its rows without id (ON DELETE SET NULL), so the proxy's are recognised by {@code proxyName}. */
+    String RESTRICTED = "((n.deploymentId is not null and n.deploymentId not in :restricted) or "
+            + "(n.deploymentId is null and (n.deploymentName is null or n.deploymentName <> :proxyName)))";
+
     /**
      * Notifications the user may see: everything of {@code fullHosts}; on {@code partialHosts} (deployment grants
      * only) host events and the ones of {@code deploymentIds}. Collections must not be empty.
      */
     String VISIBLE = "n.userId = :userId and (n.hostId in :fullHosts or (n.hostId in :partialHosts and "
-            + "(n.type in :hostTypes or n.deploymentId in :deploymentIds))) and (:unreadOnly = false or n.readAt is null)";
+            + "(n.type in :hostTypes or n.deploymentId in :deploymentIds))) and "
+            + RESTRICTED + " and (:unreadOnly = false or n.readAt is null)";
 
     @Query("select n from Notification n where " + VISIBLE)
     Page<Notification> findVisible(UUID userId, Collection<UUID> fullHosts, Collection<UUID> partialHosts,
                                    Collection<NotificationType> hostTypes, Collection<UUID> deploymentIds,
-                                   boolean unreadOnly, Pageable pageable);
+                                   Collection<UUID> restricted, String proxyName, boolean unreadOnly, Pageable pageable);
 
     @Query("select count(n) from Notification n where " + VISIBLE + " and n.readAt is null")
     long countVisibleUnread(UUID userId, Collection<UUID> fullHosts, Collection<UUID> partialHosts,
                             Collection<NotificationType> hostTypes, Collection<UUID> deploymentIds,
-                            boolean unreadOnly);
+                            Collection<UUID> restricted, String proxyName, boolean unreadOnly);
 
     /** Idempotent: an already read notification keeps its original read time. Returns 1 if owned by the user. */
     @Modifying
@@ -48,9 +54,10 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
     @Modifying
     @Query("update Notification n set n.readAt = :now where n.readAt is null and n.userId = :userId and "
             + "(n.hostId in :fullHosts or (n.hostId in :partialHosts and "
-            + "(n.type in :hostTypes or n.deploymentId in :deploymentIds)))")
+            + "(n.type in :hostTypes or n.deploymentId in :deploymentIds))) and " + RESTRICTED)
     int markVisibleRead(UUID userId, Instant now, Collection<UUID> fullHosts, Collection<UUID> partialHosts,
-                        Collection<NotificationType> hostTypes, Collection<UUID> deploymentIds);
+                        Collection<NotificationType> hostTypes, Collection<UUID> deploymentIds,
+                        Collection<UUID> restricted, String proxyName);
 
     /** Bulk delete for the retention purge; returns the number of deleted rows. */
     @Modifying

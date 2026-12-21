@@ -5,6 +5,8 @@ import dev.bethge.shipir.host.ManagedDeploymentLookup;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,11 @@ class ManagedDeploymentIndex implements ManagedDeploymentLookup {
     public Set<String> systemManagedNames(UUID hostId) {
         return deployments.findByHostIdOrderByNameAsc(hostId).stream().filter(Deployment::isSystemManaged)
                 .map(Deployment::getName).collect(Collectors.toSet());
+    }
+
+    @Override
+    public Set<UUID> systemManagedDeploymentIds(Collection<UUID> hostIds) {
+        return hostIds.isEmpty() ? Set.of() : new HashSet<>(deployments.findSystemManagedIdsByHostIdIn(hostIds));
     }
 
     /**

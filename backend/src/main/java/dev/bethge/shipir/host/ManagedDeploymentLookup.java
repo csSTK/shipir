@@ -1,5 +1,7 @@
 package dev.bethge.shipir.host;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,5 +25,22 @@ public interface ManagedDeploymentLookup {
      */
     default List<String> systemManagedComposeFiles(UUID hostId) {
         return List.of();
+    }
+
+    /**
+     * Ids of the system-managed deployments (the managed proxy) on any of the hosts. The default asks per host; an
+     * implementation that can do it in one query should override it.
+     */
+    default Set<UUID> systemManagedDeploymentIds(Collection<UUID> hostIds) {
+        Set<UUID> ids = new HashSet<>();
+        for (UUID hostId : hostIds) {
+            Set<String> names = systemManagedNames(hostId);
+            managedDeploymentIds(hostId).forEach((name, id) -> {
+                if (names.contains(name)) {
+                    ids.add(id);
+                }
+            });
+        }
+        return ids;
     }
 }
