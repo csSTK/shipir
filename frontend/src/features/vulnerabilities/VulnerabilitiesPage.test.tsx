@@ -200,6 +200,26 @@ describe('VulnerabilitiesPage', () => {
     expect(await screen.findByText('A scan is already running for this environment.')).toBeInTheDocument()
   })
 
+  it('names the wait from Retry-After on 429 SCAN_COOLDOWN', async () => {
+    mockApi({
+      report: report([container()]),
+      scan: () => Promise.reject(new ApiError(429, 'too many', 'SCAN_COOLDOWN', undefined, undefined, 180)),
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
+    expect(await screen.findByText('A scan ran recently. You can scan again in 3 minutes.')).toBeInTheDocument()
+  })
+
+  it('says a scan ran recently on 429 SCAN_COOLDOWN without a Retry-After', async () => {
+    mockApi({
+      report: report([container()]),
+      scan: () => Promise.reject(new ApiError(429, 'too many', 'SCAN_COOLDOWN')),
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
+    expect(await screen.findByText('A scan ran recently. Try again in a few minutes.')).toBeInTheDocument()
+  })
+
   it('explains that scanning is turned off on 409 SCAN_DISABLED', async () => {
     mockApi({
       report: report([container()]),

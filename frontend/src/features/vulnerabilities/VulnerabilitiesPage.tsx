@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, ShieldCheck } from 'lucide-react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../shared/api/client.ts'
@@ -243,8 +244,16 @@ function loadError(error: unknown, t: (key: string) => string): string {
   return t('VulnerabilitiesPage.couldNotLoad')
 }
 
-function scanError(error: unknown, t: (key: string) => string): string {
+/** The wait of a Scan now cooldown, from `Retry-After`: whole minutes from one minute on (rounded up), else seconds. */
+function cooldownMessage(seconds: number | undefined, t: TFunction<'vulnerabilities'>): string {
+  if (seconds === undefined) return t('VulnerabilitiesPage.cooldownSoon')
+  if (seconds < 60) return t('VulnerabilitiesPage.cooldownSeconds', { count: Math.max(1, seconds) })
+  return t('VulnerabilitiesPage.cooldownMinutes', { count: Math.ceil(seconds / 60) })
+}
+
+function scanError(error: unknown, t: TFunction<'vulnerabilities'>): string {
   if (error instanceof ApiError) {
+    if (error.code === 'SCAN_COOLDOWN') return cooldownMessage(error.retryAfterSeconds, t)
     if (error.code === 'SCAN_RUNNING') return t('VulnerabilitiesPage.alreadyRunning')
     if (error.code === 'SCAN_DISABLED') return t('VulnerabilitiesPage.scanOff')
     if (error.status === 403) return t('VulnerabilitiesPage.notAllowed')

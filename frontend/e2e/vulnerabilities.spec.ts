@@ -66,6 +66,17 @@ test('shows a 409 SCAN_RUNNING as a clear message', async ({ page, api }) => {
   await expect(page.getByText('A scan is already running for this environment.')).toBeVisible()
 })
 
+test('shows a 429 SCAN_COOLDOWN as a clear message', async ({ page, api }) => {
+  // the mock fixture sends no headers, so this is the text without a Retry-After; the wait text is a unit test
+  api.mock('POST', '/api/hosts/a/vulnerabilities/scan', {
+    status: 429,
+    body: { code: 'SCAN_COOLDOWN', message: 'recent' },
+  })
+  await page.goto('/environments/a/vulnerabilities')
+  await page.getByRole('button', { name: 'Scan now' }).click()
+  await expect(page.getByText('A scan ran recently. Try again in a few minutes.')).toBeVisible()
+})
+
 const scanHost = (enabled: boolean) => ({
   id: 'a',
   name: 'Local',

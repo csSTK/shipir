@@ -63,6 +63,8 @@ shipir:
     cron: "0 30 3 * * *"
     # a scan whose image ID no running container has used for this long is deleted
     unused-retention: 30d
+    # wait per host after a finished Scan now before the next one is accepted (429 SCAN_COOLDOWN, all roles); 0s turns it off
+    scan-now-cooldown: 5m
   uptime:
     # HTTP uptime checks of managed deployments. Targets go through the egress policy (shipir.egress.*): private
     # ranges are refused unless shipir.egress.allow-private-ranges is on; link-local and metadata always.
