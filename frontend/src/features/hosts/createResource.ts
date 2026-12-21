@@ -50,6 +50,8 @@ export function describeCreateError(
         return i18n.t('hosts:createResource.onlyAdministratorsMayUseThese')
       case 'RESOURCE_NOT_FOUND':
         return i18n.t('hosts:createResource.theImageOrNetworkWas')
+      case 'CONTAINER_IMAGE_CHANGED':
+        return i18n.t('hosts:createResource.theImageChangedWhileThe')
       case 'CONTAINER_START_FAILED':
         return i18n.t('hosts:createResource.theContainerCouldNotBe')
     }

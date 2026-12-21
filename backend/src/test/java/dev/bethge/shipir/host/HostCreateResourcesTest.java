@@ -143,6 +143,17 @@ class HostCreateResourcesTest extends HostApiTestBase {
 
 
     @Test
+    void aMovedImageTagIsReportedAsAConflictWithItsOwnCode() throws Exception {
+        String host = localHostId();
+        Login op = login("operator");
+        when(containers.createContainer(any(), any(), any()))
+                .thenThrow(new DockerConnectionException(DockerErrorCode.IMAGE_CHANGED, "x", null));
+
+        mvc.perform(create(op, host, "containers", "{'image':'busybox','name':'web'}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONTAINER_IMAGE_CHANGED"));
+    }
+
+    @Test
     void onlyAnAdminCreatedNetworkGetsTheRoleLabel() throws Exception {
         String host = localHostId();
         when(networks.createNetwork(any(), any(), any())).thenReturn(new CreatedResourceDto("net1", "backend"));

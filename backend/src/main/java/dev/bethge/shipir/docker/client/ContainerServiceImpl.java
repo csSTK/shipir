@@ -20,6 +20,7 @@ import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.command.HealthState;
 import com.github.dockerjava.api.command.HealthStateLog;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -46,6 +47,7 @@ import java.util.Collections;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -74,6 +76,7 @@ public class ContainerServiceImpl implements ContainerService {
     private static final Pattern LEFTOVER_NAME =
             Pattern.compile("(.+)" + OLD_NAME_MARKER + "[0-9a-f]{8}(" + WAS_RUNNING_SUFFIX + ")?");
 
+    private static final String SHIPIR_LABEL_PREFIX = "dev.bethge.shipir.";
     static final String PROJECT_LABEL = "com.docker.compose.project";
     static final String SERVICE_LABEL = "com.docker.compose.service";
     static final String WORKING_DIR_LABEL = "com.docker.compose.project.working_dir";
@@ -319,7 +322,7 @@ public class ContainerServiceImpl implements ContainerService {
     @Override
     public CreatedResourceDto createContainer(UUID hostId, DockerEndpoint endpoint, ContainerCreateSpec spec) {
         return calls.call(hostId, endpoint, client -> {
-            String id = createFrom(client, spec, spec.name(), HostConfig.newHostConfig(), null, null, null, null);
+            String id = createFrom(client, spec, spec.name(), HostConfig.newHostConfig(), null, null, null, null, null);
             if (spec.start()) {
                 try {
                     client.startContainerCmd(id).exec();
@@ -338,6 +341,79 @@ public class ContainerServiceImpl implements ContainerService {
     }
 
     /**
+     * Manual create never sets {@code dev.bethge.shipir.*} labels, so one on the container came from an image (Docker
+     * merges image labels into the inspected config) or was set by Shipir on the container itself. Every such key the
+     * new image or, on recreate, the old container's image carries is blanked; a key found on the old container but on
+     * neither image is the container's own and survives. The old image is looked up by its id, never by tag (a tag can
+     * be moved to a label-free image); if it cannot be inspected, every old prefixed key goes (fail closed).
+     */
+    private static void blankImageProvidedShipirLabels(DockerClient client, InspectImageResponse newImage,
+                                                       ContainerConfig old, String oldImageId, Map<String, String> labels) {
+        Set<String> imageKeys = shipirLabelKeys(newImage);
+        if (old != null) {
+            Set<String> oldImageKeys = null;
+            if (oldImageId != null) {
+                try {
+                    oldImageKeys = shipirLabelKeys(client.inspectImageCmd(oldImageId).exec());
+                } catch (RuntimeException e) {
+                    oldImageKeys = null; // fail closed below
+                }
+            }
+            if (oldImageKeys != null) {
+                imageKeys.addAll(oldImageKeys);
+            } else if (old.getLabels() != null) {
+                for (String key : old.getLabels().keySet()) {
+                    if (key.startsWith(SHIPIR_LABEL_PREFIX)) {
+                        imageKeys.add(key);
+                    }
+                }
+            }
+        }
+        for (String key : imageKeys) {
+            labels.put(key, "");
+        }
+    }
+
+    private static Set<String> shipirLabelKeys(InspectImageResponse image) {
+        var config = image.getConfig();
+        Map<String, String> imageLabels = config == null ? null : config.getLabels();
+        Set<String> keys = new HashSet<>();
+        if (imageLabels != null) {
+            for (String key : imageLabels.keySet()) {
+                if (key.startsWith(SHIPIR_LABEL_PREFIX)) {
+                    keys.add(key);
+                }
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * The new image was inspected (for its labels) before the create; a tag can move in between. If the created
+     * container does not run the inspected image, its image labels were never blanked: it is removed again.
+     */
+    private static void requireInspectedImage(DockerClient client, String containerId, InspectImageResponse inspected) {
+        try {
+            String expected = inspected.getId();
+            String actual = client.inspectContainerCmd(containerId).exec().getImageId();
+            if (expected != null && expected.equals(actual)) {
+                return;
+            }
+            // different, or not comparable: fail closed
+            throw new DockerConnectionException(DockerErrorCode.IMAGE_CHANGED,
+                    "The image changed while the container was being created.", null);
+        } catch (RuntimeException failure) {
+            try {
+                client.removeContainerCmd(containerId).withForce(true).withRemoveVolumes(true).exec();
+            } catch (RuntimeException removeFailed) {
+                log.warn("Could not remove the unverified new container {}: {}", containerId, removeFailed.toString());
+                failure.addSuppressed(removeFailed);
+            }
+            throw failure;
+        }
+    }
+
+    /**
      * Creates (does not start) a container from {@code spec} under {@code name}. {@code host} is the base host config
      * (fresh for create, the old container's for recreate, so settings the spec does not model survive); everything the
      * spec models is set on it explicitly. {@code old} (recreate only) supplies what the spec does not model: labels,
@@ -345,7 +421,8 @@ public class ContainerServiceImpl implements ContainerService {
      * and healthcheck (with a new image these would pin the old image's defaults).
      */
     private static String createFrom(DockerClient client, ContainerCreateSpec spec, String name, HostConfig host,
-                                     ContainerConfig old, String oldId, List<InspectContainerResponse.Mount> oldMounts,
+                                     ContainerConfig old, String oldId, String oldImageId,
+                                     List<InspectContainerResponse.Mount> oldMounts,
                                      Map<String, ContainerNetwork> oldNetworks) {
         host.withPrivileged(spec.privileged()).withMounts(List.of());
         Ports bindings = new Ports();
@@ -379,6 +456,8 @@ public class ContainerServiceImpl implements ContainerService {
             labels.putAll(old.getLabels());
         }
         labels.putAll(BLANKED_COMPOSE_LABELS);
+        InspectImageResponse newImage = client.inspectImageCmd(spec.image()).exec();
+        blankImageProvidedShipirLabels(client, newImage, old, oldImageId, labels);
         cmd.withLabels(labels);
         if (old != null) {
             if (old.getHostName() != null && oldId != null && !oldId.startsWith(old.getHostName())) {
@@ -401,6 +480,7 @@ public class ContainerServiceImpl implements ContainerService {
         } catch (ConflictException e) {
             throw new DockerConnectionException(DockerErrorCode.NAME_TAKEN, "The container name is taken.", e);
         }
+        requireInspectedImage(client, id, newImage);
         if (!spec.hostNetwork()) {
             try {
                 attachNetworks(client, id, spec.networks(), oldNetworks);
@@ -484,7 +564,7 @@ public class ContainerServiceImpl implements ContainerService {
             String newId = null;
             List<String> addedVolumes;
             try {
-                newId = createFrom(client, spec, newName, baseHost, old.getConfig(), old.getId(), old.getMounts(),
+                newId = createFrom(client, spec, newName, baseHost, old.getConfig(), old.getId(), old.getImageId(), old.getMounts(),
                         old.getNetworkSettings() == null ? null : old.getNetworkSettings().getNetworks());
                 addedVolumes = volumesAddedByNewImage(client, newId, old.getMounts());
             } catch (RuntimeException e) {

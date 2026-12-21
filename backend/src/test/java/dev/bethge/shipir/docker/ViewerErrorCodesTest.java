@@ -18,7 +18,7 @@ class ViewerErrorCodesTest {
             DockerErrorCode.UPDATE_REJECTED, DockerErrorCode.INVALID_STATE, DockerErrorCode.INVALID_PATH,
             DockerErrorCode.INVALID_VOLUME_NAME, DockerErrorCode.INVALID_ARCHIVE, DockerErrorCode.SIZE_LIMIT_EXCEEDED,
             DockerErrorCode.DIRECTORY_TOO_LARGE, DockerErrorCode.DIRECTORY_EXEC_UNAVAILABLE,
-            DockerErrorCode.BUILTIN_NETWORK, DockerErrorCode.IN_USE);
+            DockerErrorCode.BUILTIN_NETWORK, DockerErrorCode.IN_USE, DockerErrorCode.IMAGE_CHANGED);
 
     /** Say something about the connection itself (or what answered): collapsed for non-admins. */
     private static final Set<DockerErrorCode> COLLAPSED = EnumSet.of(

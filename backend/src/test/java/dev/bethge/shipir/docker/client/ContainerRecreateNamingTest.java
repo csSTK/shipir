@@ -69,6 +69,8 @@ class ContainerRecreateNamingTest {
                         ? invocation.getMock() : null;
         });
         when(client.createContainerCmd(any())).thenReturn(create);
+        when(client.inspectImageCmd(any()).exec().getId()).thenReturn("sha256:A");
+        when(client.inspectContainerCmd("new1").exec().getImageId()).thenReturn("sha256:A");
 
         when(client.renameContainerCmd(any())).thenAnswer(inv -> {
             String id = inv.getArgument(0);

@@ -15,7 +15,7 @@ public final class ViewerErrorCodes {
     private static final Set<DockerErrorCode> PASS_THROUGH = EnumSet.of(
             DockerErrorCode.PULL_FAILED, DockerErrorCode.PUSH_FAILED, DockerErrorCode.BUILD_FAILED,
             DockerErrorCode.NAME_TAKEN, DockerErrorCode.START_FAILED, DockerErrorCode.RECREATE_FAILED,
-            DockerErrorCode.UPDATE_REJECTED, DockerErrorCode.INVALID_STATE, DockerErrorCode.INVALID_PATH,
+            DockerErrorCode.UPDATE_REJECTED, DockerErrorCode.IMAGE_CHANGED, DockerErrorCode.INVALID_STATE, DockerErrorCode.INVALID_PATH,
             DockerErrorCode.INVALID_VOLUME_NAME, DockerErrorCode.INVALID_ARCHIVE, DockerErrorCode.SIZE_LIMIT_EXCEEDED,
             DockerErrorCode.DIRECTORY_TOO_LARGE, DockerErrorCode.DIRECTORY_EXEC_UNAVAILABLE,
             DockerErrorCode.BUILTIN_NETWORK, DockerErrorCode.IN_USE);

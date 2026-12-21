@@ -107,6 +107,7 @@ class DockerCallSupport {
             case DIRECTORY_TOO_LARGE -> "The directory is too large to list.";
             case DIRECTORY_EXEC_UNAVAILABLE -> "The directory can only be listed with a running container that has find.";
             case RECREATE_FAILED -> "The container could not be recreated.";
+            case IMAGE_CHANGED -> "The image changed while the container was being created.";
             case UPDATE_REJECTED -> "The daemon refused the new resource limits.";
             case INVALID_VOLUME_NAME -> "The volume name is not valid.";
             case INVALID_ARCHIVE -> "The archive is not a safe archive.";

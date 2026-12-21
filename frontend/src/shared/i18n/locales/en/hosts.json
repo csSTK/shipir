@@ -138,6 +138,7 @@
   "createResource.theKindSettingsAreInvalid": "The {{kind}} settings are invalid.",
   "createResource.onlyAdministratorsMayUseThese": "Only administrators may use these options.",
   "createResource.theImageOrNetworkWas": "The image or network was not found on this environment. Pull the image first.",
+  "createResource.theImageChangedWhileThe": "The image changed while the container was being created. Please try again.",
   "createResource.theContainerCouldNotBe": "The container could not be started and was removed again.",
   "createResource.youAreNotAllowedTo": "You are not allowed to create this.",
   "deleteResource.thisResourceNoLongerExists": "This resource no longer exists. The list was refreshed.",

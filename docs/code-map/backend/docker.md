@@ -27,4 +27,5 @@
 - backend/src/main/java/dev/bethge/shipir/docker/client/{OneShotContainerService,OneShotContainerServiceImpl}.java: runs a digest-pinned one-shot container, CapDrop ALL, optional named volume, removed
 - backend/src/main/java/dev/bethge/shipir/docker/dto/{OneShotSpec,OneShotResult}.java: one-shot request (digest-pinned image, limits, socket flag, optional named volume) and result
 - backend/src/test/java/dev/bethge/shipir/docker/client/{OneShotContainerServiceTest,OneShotContainerServiceIntegrationTest}.java: spec and volume validation; real busybox runs incl. volume reuse
-- backend/src/test/java/dev/bethge/shipir/docker/client/ContainerCreateComposeLabelsTest.java: create and recreate blank the com.docker.compose.* identity labels an image carries
+- backend/src/test/java/dev/bethge/shipir/docker/client/ContainerCreateComposeLabelsTest.java: create and recreate blank the com.docker.compose.* and image-provided dev.bethge.shipir.* labels
+- backend/src/test/java/dev/bethge/shipir/docker/client/VolumeArchiveInUseTest.java: only the exact Shipir helper label value is skipped by the volume in-use check

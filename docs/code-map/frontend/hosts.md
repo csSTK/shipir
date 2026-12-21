@@ -9,6 +9,6 @@
 - frontend/src/features/hosts/{EnvironmentDashboard.tsx,EnvironmentDashboard.css,EnvironmentDashboard.test.tsx}: `/environments/:id` dashboard: status, resource tiles, usage history, disk usage, clean up
 - frontend/src/features/hosts/{PruneDialog.tsx,PruneDialog.css,PruneDialog.test.tsx,prune.ts}: prune dialog with live preview and result summary
 - frontend/src/features/hosts/{DiskUsageCard.tsx,DiskUsageCard.css,DiskUsageCard.test.tsx,diskUsage.ts}: disk usage card: stacked bar per category, largest items, refresh
-- frontend/src/features/hosts/{createResource.ts,deleteResource.ts,deleteResource.test.ts,deleteRowActions.tsx}: create and delete mutations for containers, networks, volumes, images and the row delete menu
+- frontend/src/features/hosts/{createResource.ts,createResource.test.ts,deleteResource.ts,deleteResource.test.ts,deleteRowActions.tsx}: create and delete mutations for containers, networks, volumes, images and the row delete menu
 - frontend/src/features/hosts/{DeleteResourceDialog.tsx,DeleteResourceDialog.css,DeleteResources.test.tsx}: delete confirmation with force option and managed-resource warning
 - frontend/src/features/hosts/{resources.ts,format.ts,format.test.ts}: `ENV_RESOURCES` for sidebar and tiles, size formatting and count plurals

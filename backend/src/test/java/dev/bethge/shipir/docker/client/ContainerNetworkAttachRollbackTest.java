@@ -50,6 +50,8 @@ class ContainerNetworkAttachRollbackTest {
                         : CreateContainerCmd.class.isAssignableFrom(invocation.getMethod().getReturnType())
                         ? invocation.getMock() : null);
         when(client.createContainerCmd(any())).thenReturn(create);
+        when(client.inspectImageCmd(any()).exec().getId()).thenReturn("sha256:A");
+        when(client.inspectContainerCmd("new1").exec().getImageId()).thenReturn("sha256:A");
 
         // the second network is connected after create and the daemon refuses it
         attachError = new InternalServerErrorException("network gone");

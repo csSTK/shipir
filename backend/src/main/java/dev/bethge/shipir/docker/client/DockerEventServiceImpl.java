@@ -70,7 +70,7 @@ public class DockerEventServiceImpl implements DockerEventService {
                 attributes == null || attributes.get(COMPOSE_PROJECT_LABEL) == null || attributes.get(COMPOSE_PROJECT_LABEL).isBlank() ? null : attributes.get(COMPOSE_PROJECT_LABEL), time,
                 attributes == null ? null : parseInt(attributes.get("exitCode")),
                 attributes == null ? null : attributes.get("signal"),
-                attributes == null ? null : attributes.get(OneShotSpec.ROLE_LABEL),
+                attributes == null || attributes.get(OneShotSpec.ROLE_LABEL) == null || attributes.get(OneShotSpec.ROLE_LABEL).isBlank() ? null : attributes.get(OneShotSpec.ROLE_LABEL),
                 attributes == null ? null : attributes.get("image"));
     }
 

@@ -131,9 +131,9 @@ public class VolumeArchiveServiceImpl implements VolumeArchiveService {
         client.inspectVolumeCmd(name).exec();
     }
 
-    private static boolean inUse(DockerClient client, String name) {
+    static boolean inUse(DockerClient client, String name) {
         return client.listContainersCmd().withShowAll(true).exec().stream()
-                .filter(c -> c.getLabels() == null || !c.getLabels().containsKey(HELPER_LABEL))
+                .filter(c -> c.getLabels() == null || !HELPER_LABEL_VALUE.equals(c.getLabels().get(HELPER_LABEL)))
                 .map(Container::getMounts)
                 .filter(Objects::nonNull)
                 .flatMap(List::stream)

@@ -941,6 +941,10 @@ public class HostResourcesService {
                 throw new HostException(HttpStatus.CONFLICT, "CONTAINER_RECREATE_FAILED",
                         "The container could not be recreated (e.g. a port is in use); the previous container was kept");
             }
+            if (e.getCode() == DockerErrorCode.IMAGE_CHANGED) {
+                throw new HostException(HttpStatus.CONFLICT, "CONTAINER_IMAGE_CHANGED",
+                        "The image changed while the container was being created. Try again.");
+            }
             if (e.getCode() == DockerErrorCode.UPDATE_REJECTED) {
                 throw new HostException(HttpStatus.CONFLICT, "RESOURCES_REJECTED",
                         "The Docker daemon refused the new limits (e.g. memory below current usage)");
