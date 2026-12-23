@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/api.ts'
+import { widenText } from './fixtures/wide-text.ts'
 
 // The status badge of a table row must sit fully inside its cell: the table cell clips overflow, so a badge wider
 // than its column shows a cut-off right edge. Checked with layout boxes, not pixels, at a phone and a laptop width.
@@ -28,6 +29,8 @@ const hook = {
   lastDeliveryStatus: null,
 }
 const me = { username: 'u', role: 'ADMIN', setupRequired: false }
+
+test.beforeEach(({ page }) => widenText(page))
 
 /** Returns how far the badge's box sticks out of its table cell (0 when it fits). */
 async function overflowOfCell(badge: import('@playwright/test').Locator): Promise<number> {

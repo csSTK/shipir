@@ -160,6 +160,39 @@ describe('ResourceTable', () => {
       vi.restoreAllMocks()
     })
 
+    describe('fit columns', () => {
+      const fitting = columns.map((c) => (c.id === 'size' ? { ...c, fit: true } : c))
+
+      // jsdom has no layout: cells are 128px wide inside a 160px column, their content is `content` wide
+      function mockLayout(content: number) {
+        vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(content)
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(160)
+        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(128)
+      }
+
+      afterEach(() => vi.restoreAllMocks())
+
+      it('widens a fit column whose content is cut off', () => {
+        mockLayout(150)
+        setup({ columns: fitting })
+        expect(sizeHandle()).toHaveAttribute('aria-valuenow', '183')
+        expect(screen.getByRole('separator', { name: 'Resize Plain column' })).toHaveAttribute('aria-valuenow', '160')
+      })
+
+      it('keeps the default width when the content fits', () => {
+        mockLayout(128)
+        setup({ columns: fitting })
+        expect(sizeHandle()).toHaveAttribute('aria-valuenow', '160')
+      })
+
+      it('keeps a width the user set on a fit column', () => {
+        window.localStorage.setItem('shipir.table.things', JSON.stringify({ widths: { size: 96 } }))
+        mockLayout(150)
+        setup({ columns: fitting })
+        expect(sizeHandle()).toHaveAttribute('aria-valuenow', '96')
+      })
+    })
+
     it('restores saved widths after a reload', () => {
       const first = setup()
       fireEvent.keyDown(sizeHandle(), { key: 'ArrowRight' })

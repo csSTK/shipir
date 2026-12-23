@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/api.ts'
+import { widenText } from './fixtures/wide-text.ts'
 
 test('opens settings from the user menu, changes password, toggles a preference', async ({ page, api }) => {
   api.mock('GET', '/api/auth/me', { body: { username: 'pat', role: 'OPERATOR', setupRequired: false } })
@@ -36,6 +37,7 @@ test('empty cards use empty states and the password checklist is spaced (layout 
   api.mock('GET', '/api/hosts/overview', { body: [] })
   api.mock('GET', '/api/account/tokens', { body: [] })
   api.mock('GET', '/api/notifications/preferences', { body: [] })
+  await widenText(page)
   await page.setViewportSize({ width: 375, height: 800 })
   await page.goto('/account')
 
@@ -50,9 +52,22 @@ test('empty cards use empty states and the password checklist is spaced (layout 
   expect(first!.height).toBeGreaterThanOrEqual(28)
   expect(second!.y - (first!.y + first!.height)).toBeGreaterThan(0)
 
-  const submit = await page.getByRole('button', { name: 'Change password' }).boundingBox()
+  // Change password is as wide as its label needs and right-aligned, not a full-width bar. The width of the label
+  // depends on the font, so compare with the button's own content width, not with a share of the card.
+  const submitButton = page.getByRole('button', { name: 'Change password' })
+  const contentWidth = await submitButton.evaluate((el) => {
+    const copy = el.cloneNode(true) as HTMLElement
+    copy.style.cssText = 'position: absolute; width: max-content'
+    el.parentElement!.append(copy)
+    const width = copy.getBoundingClientRect().width
+    copy.remove()
+    return width
+  })
+  const submit = await submitButton.boundingBox()
   const card = await page.locator('.account__form').boundingBox()
-  expect(submit!.width).toBeLessThan(card!.width / 2)
+  expect(submit!.width).toBeLessThanOrEqual(contentWidth + 1)
+  expect(submit!.width).toBeLessThan(card!.width - 40)
+  expect(submit!.x + submit!.width).toBeGreaterThan(card!.x + card!.width - 40)
 
   // Enable 2FA is a normal-sized, right-aligned action, not a full-width bar.
   const enable = await page.getByRole('button', { name: 'Enable two-factor authentication' }).boundingBox()

@@ -349,9 +349,10 @@ export function UsersSettingsPage({ currentUsername }: { currentUsername: string
       id: 'status',
       header: t('UsersSettingsPage.status'),
       sortValue: (u) => (u.disabled ? 1 : 0),
-      // Fits the longest badge label ("Deaktiviert" in German) with cell padding; narrower would clip the pill.
+      // Narrower would clip the pill; `fit` widens it for a wider system font.
       defaultWidth: 140,
       minWidth: 140,
+      fit: true,
       render: (u) => <Badge tone={u.disabled ? 'bad' : 'ok'}>{u.disabled ? t('UsersSettingsPage.disabled') : t('UsersSettingsPage.active')}</Badge>,
     },
     {

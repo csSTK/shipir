@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures/api.ts'
 import { mockCommon, mockContainerDetails } from './fixtures/visual-data.ts'
+import { widenText } from './fixtures/wide-text.ts'
 
 // Smoke check, no pixel baselines: each main page renders in light and dark at phone, laptop and wide
 // viewports without a page-level horizontal scrollbar. Screenshots are attached for manual review.
@@ -29,9 +30,10 @@ const viewports = [
 ]
 const schemes = ['light', 'dark'] as const
 
-test.beforeEach(({ api }) => {
+test.beforeEach(async ({ page, api }) => {
   mockCommon(api)
   mockContainerDetails(api)
+  await widenText(page)
 })
 
 for (const scheme of schemes) {

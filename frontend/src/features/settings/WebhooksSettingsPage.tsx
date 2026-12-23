@@ -151,9 +151,10 @@ export function WebhooksSettingsPage() {
       id: 'status',
       header: tr('WebhooksSettingsPage.status'),
       sortValue: (w) => (w.enabled ? 0 : 1),
-      // Fits the longest badge label ("Deaktiviert" in German) with cell padding; narrower would clip the pill.
+      // Narrower would clip the pill; `fit` widens it for a wider system font.
       defaultWidth: 140,
       minWidth: 140,
+      fit: true,
       render: (w) => <Badge tone={w.enabled ? 'ok' : 'muted'}>{w.enabled ? tr('WebhooksSettingsPage.enabled') : tr('WebhooksSettingsPage.disabled')}</Badge>,
     },
     { id: 'delivery', header: tr('WebhooksSettingsPage.lastDelivery'), defaultWidth: 260, flex: true, render: (w) => deliveryText(w) },
