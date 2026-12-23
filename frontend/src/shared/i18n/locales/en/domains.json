@@ -12,6 +12,7 @@
   "DomainsPage.adminOnly": "Only administrators can set up the reverse proxy. Ask an administrator to set it up, then you can publish containers here.",
   "DomainsPage.readyText": "The reverse proxy is managed by Shipir and routes your domains to your containers.",
   "DomainsPage.openDeployment": "Open proxy deployment",
+  "DomainsPage.redeployNeeded": "The running proxy may be behind its stored configuration. Open the proxy deployment and deploy the proxy again.",
   "DomainsPage.status.RUNNING": "Running",
   "DomainsPage.status.STOPPED": "Stopped",
   "DomainsPage.status.ERROR": "Error",

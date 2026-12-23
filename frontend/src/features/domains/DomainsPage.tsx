@@ -66,6 +66,11 @@ function Ready({ instance, hostId, isAdmin, canPublish }: { instance: ProxyInsta
           {status ? <Badge tone={STATUS_TONE[status] ?? 'muted'}>{t(`DomainsPage.status.${status}`)}</Badge> : <Badge tone="warn">{t('DomainsPage.status.MISSING')}</Badge>}
         </div>
         <p className="domains__panel-text">{t('DomainsPage.readyText')}</p>
+        {instance.redeployNeeded && (
+          <p role="status" className="domains__pending">
+            {t('DomainsPage.redeployNeeded')}
+          </p>
+        )}
         {status && (
           <div>
             <Button asChild>

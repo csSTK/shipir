@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -70,6 +71,52 @@ class ManagedProxyTemplatesTest {
             String stored = "services:\n  traefik:\n    image: " + image + "\n";
             assertThat(templates.pinImage(ProxyType.TRAEFIK, stored)).as(image).isEqualTo(stored);
         }
+    }
+
+    /** A template bump adds its tag to the shipped list; the earlier entries stay, so old stored files keep being pinned. */
+    @Test
+    void theCurrentTemplateImageIsInTheShippedList() {
+        for (ProxyType type : ProxyType.values()) {
+            String image = templates.yaml(type).lines().map(String::strip).filter(l -> l.startsWith("image:")).findFirst()
+                    .orElseThrow().substring("image:".length()).strip();
+            String[] parts = image.split("@");
+            assertThat(ManagedProxyTemplates.SHIPPED.get(type)).as(type.name()).containsEntry(parts[0], parts[1]);
+        }
+    }
+
+    @Test
+    void pinPinsEveryShippedTagOfAnOlderTemplateToItsOwnDigest() {
+        Map<String, String> shipped = Map.of("traefik:v3.0.0", "sha256:" + "1".repeat(64), "traefik:v3.5.3",
+                "sha256:" + "2".repeat(64));
+        assertThat(ManagedProxyTemplates.pin("services:\n  t:\n    image: traefik:v3.0.0\n", shipped))
+                .isEqualTo("services:\n  t:\n    image: traefik:v3.0.0@sha256:" + "1".repeat(64) + "\n");
+    }
+
+    @Test
+    void pinCoversAnchoredAndFlowStyleImageLines() {
+        for (String stored : List.of("services:\n  t:\n    image: &img traefik:v3.5.3\n",
+                "services:\n  t: {image: traefik:v3.5.3, restart: always}\n",
+                "services: {t: {image: 'traefik:v3.5.3'}}\n")) {
+            assertThat(templates.pin(stored)).as(stored).contains("traefik:v3.5.3@sha256:d6be");
+        }
+    }
+
+    @Test
+    void pinCoversTheOtherDockerHubSpellingsOfAShippedTag() {
+        for (String image : List.of("docker.io/library/traefik:v3.5.3", "library/traefik:v3.5.3",
+                "index.docker.io/library/traefik:v3.5.3", "registry-1.docker.io/library/traefik:v3.5.3",
+                "docker.io/traefik:v3.5.3")) {
+            assertThat(templates.pin("services:\n  t:\n    image: " + image + "\n")).as(image)
+                    .contains("image: " + image + "@sha256:d6be");
+        }
+        String variable = "services:\n  t:\n    image: ${IMAGE:-traefik:v3.5.3}\n";
+        assertThat(templates.pin(variable)).isEqualTo(variable);
+    }
+
+    @Test
+    void pinLeavesCommentsAndAdminImagesAlone() {
+        String stored = "services:\n  t:\n    # image: traefik:v3.5.3\n    image: registry.example/traefik:v3.5.3\n";
+        assertThat(templates.pin(stored)).isEqualTo(stored);
     }
 
     @Test

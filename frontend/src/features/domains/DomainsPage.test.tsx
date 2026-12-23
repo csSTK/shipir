@@ -67,6 +67,16 @@ describe('DomainsPage', () => {
     expect(ENV_RESOURCES.map((r) => r.slug)).toContain('domains')
   })
 
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('shows a pending redeploy only while one is due (%s)', async (redeployNeeded, count) => {
+    mockApi('ADMIN', { instance: { ...instance, redeployNeeded }, setupBlockedReason: null })
+    renderPage()
+    await screen.findByRole('link', { name: 'Open proxy deployment' })
+    expect(screen.queryAllByText(/deploy the proxy again/i)).toHaveLength(count)
+  })
+
   it('explains an existing proxy in plain language and offers no setup form', async () => {
     mockApi('ADMIN', { instance: null, setupBlockedReason: 'EXISTING_PROXY' })
     renderPage()

@@ -14,6 +14,8 @@ export interface ProxyInstance {
   dnsCredentialsHint: string | null
   deploymentId: string
   deploymentStatus: 'STOPPED' | 'RUNNING' | 'ERROR' | null
+  /** ADMIN only: the running proxy may differ from what a deploy would start. */
+  redeployNeeded?: boolean
 }
 
 /** `GET /api/hosts/{id}/proxy/managed`: the instance, or null together with why a setup is not possible. */

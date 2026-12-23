@@ -50,6 +50,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +102,8 @@ class ProxyApiTest {
     }
 
     @Autowired
+    dev.bethge.shipir.compose.DeploymentService deploymentService;
+    @Autowired
     MockMvc mvc;
     @Autowired
     JdbcTemplate jdbc;
@@ -129,6 +132,8 @@ class ProxyApiTest {
 
     UUID hostId;
     final List<ComposeCommand> commands = new CopyOnWriteArrayList<>();
+    /** The compose file on disk at the time of each {@code up}. */
+    final List<String> upFiles = new CopyOnWriteArrayList<>();
     volatile List<ContainerDto> containerList = List.of();
     volatile List<NetworkDto> networkList = List.of();
 
@@ -150,6 +155,7 @@ class ProxyApiTest {
                 + "SELECT 'Proxy host', 'LOCAL', id FROM users WHERE username = 'admin'");
         hostId = jdbc.queryForObject("SELECT id FROM docker_hosts", UUID.class);
         commands.clear();
+        upFiles.clear();
         containerList = List.of();
         networkList = List.of(new NetworkDto("n0", "bridge", "bridge", "local", null, false, 0));
         org.mockito.Mockito.reset(containers, networks, fileService, exec, volumes, runs);
@@ -174,9 +180,13 @@ class ProxyApiTest {
                 return new ComposeProcessResult(0, false,
                         List.of(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(config)));
             }
+            if (command == ComposeCommand.UP_SERVICE) {
+                upFiles.add(composeFiles.readCompose(h, name).orElse(""));
+            }
             if (command == ComposeCommand.UP || command == ComposeCommand.DOWN) {
                 commands.add(command);
                 if (command == ComposeCommand.UP) {
+                    upFiles.add(composeFiles.readCompose(h, name).orElse(""));
                     String service = composeFiles.readCompose(h, name).orElse("").contains("caddy:") ? "caddy" : "traefik";
                     containerList = List.of(new ContainerDto("proxy1", "shipir-proxy-" + service + "-1", "img",
                             "running", "Up", null, Instant.now(), List.of("80:80/tcp", "443:443/tcp"),
@@ -185,7 +195,8 @@ class ProxyApiTest {
                     containerList = List.of();
                 }
             }
-            return new ComposeProcessResult(0, false, List.of());
+            return new ComposeProcessResult(0, false,
+                    command == ComposeCommand.CONFIG_SERVICES ? List.of("traefik") : List.of());
         };
         org.mockito.Mockito.doAnswer(fake).when(execution).execute(any(), any(), any(), any(), any());
         org.mockito.Mockito.doAnswer(fake).when(execution).execute(any(), any(), any(), any(), any(), any());
@@ -603,6 +614,173 @@ class ProxyApiTest {
         assertThat(composeFiles.readEnv(hostId, "shipir-proxy").orElseThrow()).contains("ADMIN_ADDED=").contains("kept");
     }
 
+    // ---- every run of a stored bare tag uses the pinned image (shipr-sdai.142) -----------------------------
+
+    private static final String PINNED = "image: traefik:v3.5.3@sha256:";
+
+    private UUID proxyDeploymentId() {
+        return jdbc.queryForObject("SELECT id FROM deployments", UUID.class);
+    }
+
+    private String deploymentUrl(String path) {
+        return "/api/hosts/" + hostId + "/managed-deployments/" + proxyDeploymentId() + path;
+    }
+
+    private void awaitIdle() {
+        await().atMost(Duration.ofSeconds(15)).ignoreExceptions()
+                .until(() -> deploymentService.whileNoRunInProgress(proxyDeploymentId(), () -> true));
+    }
+
+    private void runProxy(String path) throws Exception {
+        mvc.perform(login("admin").write(post(deploymentUrl(path)))).andExpect(status().isAccepted());
+        awaitIdle();
+    }
+
+    private void setUpStoredUnpinned() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        storeUnpinnedCompose();
+        upFiles.clear();
+    }
+
+    private String latestVersionYaml() {
+        return jdbc.queryForObject("SELECT yaml_content FROM deployment_versions ORDER BY created_at DESC LIMIT 1",
+                String.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/deploy", "/start", "/pull-update", "/services/traefik/up"})
+    void everyRunOfAProxyStoredWithTheBareTagUsesThePinnedImage(String path) throws Exception {
+        setUpStoredUnpinned();
+
+        runProxy(path);
+
+        assertThat(upFiles).hasSize(1).allSatisfy(file -> assertThat(file).contains(PINNED));
+    }
+
+    @Test
+    void rollingBackToABareTagVersionRunsAndStoresThePinnedImage() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        runProxy("/deploy");
+        storeUnpinnedCompose();
+        upFiles.clear();
+        UUID first = jdbc.queryForObject("SELECT id FROM deployment_versions ORDER BY created_at LIMIT 1", UUID.class);
+
+        runProxy("/versions/" + first + "/rollback");
+
+        assertThat(upFiles).hasSize(1).allSatisfy(file -> assertThat(file).contains(PINNED));
+        assertThat(latestVersionYaml()).contains(PINNED);
+    }
+
+    @Test
+    void deployingAnAdminsOwnProxyImageLeavesItAlone() throws Exception {
+        setUpStoredUnpinned();
+        jdbc.update("UPDATE deployment_versions SET yaml_content = replace(yaml_content, 'traefik:v3.5.3', 'traefik:v3.4.0')");
+
+        runProxy("/deploy");
+
+        assertThat(upFiles).hasSize(1).allSatisfy(file -> assertThat(file).contains("image: traefik:v3.4.0\n"));
+    }
+
+    private void expectRedeployNeeded(String username, boolean needed) throws Exception {
+        mvc.perform(login(username).write(get(url()))).andExpect(jsonPath("$.instance.redeployNeeded").value(needed));
+    }
+
+    @Test
+    void theHostViewShowsAPendingRedeployToAdminsUntilTheProxyIsDeployed() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        grant("viewer", "VIEW");
+        expectRedeployNeeded("admin", false);
+        storeUnpinnedCompose();
+
+        expectRedeployNeeded("admin", true);
+        expectRedeployNeeded("viewer", false);
+
+        runProxy("/deploy");
+        expectRedeployNeeded("admin", false);
+    }
+
+    private void failUp() throws Exception {
+        org.mockito.stubbing.Answer<ComposeProcessResult> failing = inv -> new ComposeProcessResult(1, false, List.of("boom"));
+        org.mockito.Mockito.doAnswer(failing).when(execution).execute(any(), any(), eq(ComposeCommand.UP), any(), any());
+        org.mockito.Mockito.doAnswer(failing).when(execution).execute(any(), any(), eq(ComposeCommand.UP), any(), any(), any());
+        org.mockito.Mockito.doAnswer(failing).when(execution).execute(any(), any(), eq(ComposeCommand.UP), any(), any(), any(), any());
+        org.mockito.Mockito.doAnswer(failing).when(execution).execute(any(), any(), eq(ComposeCommand.UP), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aFailedDeployOfThePinnedVersionKeepsThePendingRedeploy() throws Exception {
+        setUpStoredUnpinned();
+        failUp();
+
+        runProxy("/deploy");
+
+        expectRedeployNeeded("admin", true);
+    }
+
+    /** What a restart of Shipir during a run leaves behind: started, never succeeded, status unchanged. */
+    @Test
+    void aRunThatNeverEndedKeepsThePendingRedeploy() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        jdbc.update("UPDATE deployment_versions SET deploy_succeeded_at = NULL");
+
+        expectRedeployNeeded("admin", true);
+    }
+
+    @Test
+    void aSettingsChangeThatOnlyStoresADraftIsAPendingRedeploy() throws Exception {
+        setUpStoredUnpinned();
+
+        mvc.perform(login("admin").write(put(url())).contentType(APPLICATION_JSON).content("{\"defaultCertMode\":\"INTERNAL\"}"))
+                .andExpect(status().isOk());
+
+        expectRedeployNeeded("admin", true);
+    }
+
+    // ---- removal never deletes volumes of others (shipr-sdai.141) ------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void removingAProxyKeepsForeignVolumesOfItsNamesAndClaimsNothingAboutThem(boolean withHost, CapturedOutput output)
+            throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-config", "squatter"),
+                volume("shipir-proxy_shipir-proxy-acme", null)));
+
+        if (withHost) {
+            deleteHost("?removeProxy=true").andExpect(jsonPath("$.leftovers").isEmpty());
+            verify(volumes).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-data"));
+        } else {
+            mvc.perform(login("admin").write(delete(url()))).andExpect(status().isNoContent());
+        }
+
+        verify(volumes, never()).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-config"));
+        verify(volumes, never()).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-acme"));
+        assertThat(output.getOut()).contains("Keeping volume shipir-proxy_shipir-proxy-config on host " + hostId)
+                .contains("Keeping volume shipir-proxy_shipir-proxy-acme on host " + hostId);
+    }
+
+    @Test
+    void theConfigVolumeStaysWhenItsOwnerCannotBeChecked() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        awaitIdle();
+        volumesUnreachable();
+
+        mvc.perform(login("admin").write(delete(url()))).andExpect(status().isNoContent());
+
+        verify(volumes, never()).removeVolume(any(), any(), any());
+    }
+
     @Test
     void credentialsCanBeRemovedExplicitlyButNotWhileTheDnsChallengeIsTheDefault() throws Exception {
         setup(TRAEFIK_DNS);
@@ -926,7 +1104,7 @@ class ProxyApiTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"", "?removeProxy=true"})
-    void aForeignVolumeOfTheProxysNameIsNeitherRemovedNorClaimed(String query) throws Exception {
+    void aForeignVolumeOfTheProxysNameIsNeitherRemovedNorClaimed(String query, CapturedOutput output) throws Exception {
         setUpAndRemoveProxy();
         when(volumes.list(any(), any())).thenReturn(List.of(volume(ACME_VOLUME, null),
                 volume("shipir-proxy_shipir-proxy-data", "squatter")));
@@ -934,6 +1112,9 @@ class ProxyApiTest {
         deleteHost(query).andExpect(jsonPath("$.leftovers").isEmpty());
 
         verify(volumes, never()).removeVolume(any(), any(), any());
+        if (!query.isEmpty()) {
+            assertThat(output.getOut()).contains("Keeping volume " + ACME_VOLUME + " on host " + hostId);
+        }
     }
 
     private void volumesUnreachable() {

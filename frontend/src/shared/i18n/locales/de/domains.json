@@ -12,6 +12,7 @@
   "DomainsPage.adminOnly": "Nur Administratoren können den Reverse-Proxy einrichten. Bitte einen Administrator darum, dann kannst du hier Container veröffentlichen.",
   "DomainsPage.readyText": "Der Reverse-Proxy wird von Shipir verwaltet und leitet deine Domains an deine Container weiter.",
   "DomainsPage.openDeployment": "Proxy-Deployment öffnen",
+  "DomainsPage.redeployNeeded": "Der laufende Proxy entspricht möglicherweise nicht der gespeicherten Konfiguration. Öffne das Proxy-Deployment und deploye den Proxy erneut.",
   "DomainsPage.status.RUNNING": "Läuft",
   "DomainsPage.status.STOPPED": "Gestoppt",
   "DomainsPage.status.ERROR": "Fehler",

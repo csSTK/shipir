@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
 import { Button, Card, Checkbox, IconButton, Select, TextField } from '../../shared/ui/index.ts'
 import { DeployOutput } from '../deployments/deploy-output/DeployOutput.tsx'
-import { useUpdateProxy, type CertMode, type ProxyInstance, type ProxyUpdateRequest } from './api.ts'
+import { useRefreshProxy, useUpdateProxy, type CertMode, type ProxyInstance, type ProxyUpdateRequest } from './api.ts'
 import { describeProxyError } from './domainErrors.ts'
 import './ProxySettingsPanel.css'
 
@@ -40,6 +40,7 @@ const emptyRow = (): Row => ({ key: nextKey++, name: '', value: '' })
 export function ProxySettingsPanel({ hostId, instance }: { hostId: string; instance: ProxyInstance }) {
   const { t } = useTranslation('domains')
   const update = useUpdateProxy(hostId)
+  const refresh = useRefreshProxy(hostId)
   const traefik = instance.type === 'TRAEFIK'
   const stored = instance.dnsCredentialsHint !== null
   const [mode, setMode] = useState<CertMode>(instance.defaultCertMode)
@@ -164,7 +165,7 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
           </Button>
         </div>
       </form>
-      {runId && <DeployOutput title={t('ProxySettingsPanel.runTitle')} runId={runId} />}
+      {runId && <DeployOutput title={t('ProxySettingsPanel.runTitle')} runId={runId} onFinished={() => void refresh()} />}
     </Card>
   )
 }

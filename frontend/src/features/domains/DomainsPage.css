@@ -57,6 +57,13 @@
   background: var(--color-bad-soft);
   color: var(--color-bad);
 }
+.domains__pending {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
 .domains__anchor {
   scroll-margin-top: var(--space-5);
 }

@@ -75,6 +75,17 @@ test('an admin sets up the proxy from empty to ready', async ({ page, api }) => 
   await expect(page.getByRole('heading', { name: 'Traefik' })).toBeVisible()
 })
 
+test('an admin sees that the proxy still needs a redeploy', async ({ page, api }) => {
+  signIn(api, 'ADMIN')
+  api.mock('GET', PATH, { body: { instance: { ...instance, redeployNeeded: true }, setupBlockedReason: null } })
+  api.mock('GET', `${PATH.replace('managed', 'certificates')}`, { body: [] })
+  api.mock('GET', `${PATH.replace('managed', 'routes')}`, { body: [] })
+  api.mock('GET', `${PATH.replace('managed', 'routes/status')}`, { body: [] })
+  await page.goto('/environments/a/domains')
+  await expect(page.getByText(/deploy the proxy again/i)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open proxy deployment' })).toBeVisible()
+})
+
 test('a blocked environment explains why and offers no form', async ({ page, api }) => {
   signIn(api, 'ADMIN')
   api.mock('GET', PATH, { body: { instance: null, setupBlockedReason: 'EXISTING_PROXY' } })

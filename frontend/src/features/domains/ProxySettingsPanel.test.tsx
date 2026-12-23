@@ -10,6 +10,9 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
   ...(await importActual<typeof import('../../shared/api/client.ts')>()),
   apiFetch: (...args: unknown[]) => apiFetch(...args),
 }))
+vi.mock('../deployments/deploy-output/DeployOutput.tsx', () => ({
+  DeployOutput: ({ onFinished }: { onFinished?: (r: 'DONE') => void }) => <button onClick={() => onFinished?.('DONE')}>finish run</button>,
+}))
 afterEach(() => {
   cleanup()
   apiFetch.mockReset()
@@ -44,6 +47,19 @@ describe('ProxySettingsPanel', () => {
     expect(screen.getByText(/CF_…2f9a/)).toBeInTheDocument()
     expect(screen.getByLabelText('DNS provider')).toHaveValue('cloudflare')
     expect(screen.queryByLabelText('Variable value')).not.toBeInTheDocument()
+  })
+
+  it('reloads the proxy state when the redeploy it started finishes', async () => {
+    renderPanel(instance({ dnsProvider: null, dnsCredentialsHint: null }))
+    apiFetch.mockResolvedValue({ instance: instance(), runId: 'run-1' })
+    type(screen.getByLabelText('DNS provider'), 'cloudflare')
+    type(screen.getByLabelText('Variable name'), 'CF_TOKEN')
+    type(screen.getByLabelText('Variable value'), 'x')
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    const finish = await screen.findByRole('button', { name: 'finish run' })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    fireEvent.click(finish)
+    expect(invalidate).toHaveBeenCalled()
   })
 
   it('hides the DNS challenge for Caddy', () => {

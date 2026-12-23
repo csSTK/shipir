@@ -91,13 +91,14 @@ public class DeploymentRunService {
     private final GitRepositoryService git;
     private final ComposeValidationService validation;
     private final ApplicationEventPublisher events;
+    private final SystemManagedImagePin imagePin;
 
     DeploymentRunService(DeploymentService deploymentService, DeploymentRepository deployments, DeploymentVersionRepository versions,
                            UserRepository users, ComposeFileRepository files, ComposeExecutionService execution,
                            ComposeOutputStreamService streams, AuditService audit, SecretCipher cipher, Clock clock,
                            DeploymentLocks locks, PlatformTransactionManager txManager,
                            GitRepositoryService git, ComposeValidationService validation,
-                           ApplicationEventPublisher events) {
+                           ApplicationEventPublisher events, SystemManagedImagePin imagePin) {
         this.deploymentService = deploymentService;
         this.deployments = deployments;
         this.versions = versions;
@@ -113,6 +114,7 @@ public class DeploymentRunService {
         this.git = git;
         this.validation = validation;
         this.events = events;
+        this.imagePin = imagePin;
     }
 
     @Auditable(action = "DEPLOYMENT_DEPLOY", targetType = "DEPLOYMENT", targetId = "#id")
@@ -293,6 +295,11 @@ public class DeploymentRunService {
             try {
                 files.write(hostId, deployment.getName(), version.getYamlContent(), envText);
                 enforceRunPolicy(deployment, endpoint, username, userId != null ? userId : version.getCreatedBy(), version);
+                // after the gate, which compares the files with what was approved; only Shipir's own digest is added
+                String runnable = runnableYaml(deployment, version.getYamlContent());
+                if (!runnable.equals(version.getYamlContent())) {
+                    files.write(hostId, deployment.getName(), runnable, envText);
+                }
                 if (service != null) {
                     deploymentService.requireService(deployment, endpoint, service);
                     services = List.of(service);
@@ -479,6 +486,11 @@ public class DeploymentRunService {
                 DeploymentVersion current = history.stream().filter(DeploymentVersion::isDeploySucceeded).findFirst()
                         .or(() -> history.stream().findFirst()).orElse(null);
                 enforceRunPolicy(deployment, endpoint, SYSTEM_USER, current != null ? current.getCreatedBy() : null, current);
+                // what ran before the pin may be any local image under that tag: nothing to go back to
+                if (current != null && !runnableYaml(deployment, current.getYamlContent()).equals(current.getYamlContent())) {
+                    log.warn("Image rollback of deployment {} refused: its stored image is not pinned", deploymentId);
+                    return false;
+                }
                 Path override = files.writeRollbackOverride(deployment.getHostId(), deployment.getName(), yaml);
                 ComposeProcessResult result = deploymentService.runCompose(deployment, ComposeCommand.UP, endpoint,
                         line -> { }, override, null);
@@ -688,7 +700,7 @@ public class DeploymentRunService {
             if (!pullGit) {
                 alignCheckout(deployment, source);
             }
-            String yaml = checkout == null ? source.getYamlContent() : checkout.composeYaml();
+            String yaml = checkout == null ? runnableYaml(deployment, source.getYamlContent()) : checkout.composeYaml();
             VersionSource versionSource = rollbackTo != null ? VersionSource.ROLLBACK
                     : pullGit ? VersionSource.GIT : source.getSource();
             String commitSha = checkout == null ? source.getCommitSha() : checkout.commitSha();
@@ -812,6 +824,11 @@ public class DeploymentRunService {
             log.warn("Could not write audit entry DEPLOYMENT_RESTORE_FAILED for deployment {}: {}", deployment.getId(),
                     auditError.toString());
         }
+    }
+
+    /** The text a run of this deployment uses: a system-managed one gets the digests of the images Shipir shipped. */
+    private String runnableYaml(Deployment deployment, String yaml) {
+        return deployment.isSystemManaged() ? imagePin.pin(yaml) : yaml;
     }
 
     /**

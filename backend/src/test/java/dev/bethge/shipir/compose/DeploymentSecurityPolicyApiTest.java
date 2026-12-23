@@ -246,6 +246,17 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
         assertThat(commands).containsExactly(ComposeCommand.UP);
     }
 
+    @Test
+    void rollbackImagesNeverBringsBackTheImagesOfAProxyStoredWithTheBareShippedTag() throws Exception {
+        UUID id = deployedAdminPrivileged("rbproxy");
+        jdbc.update("UPDATE deployments SET system_managed = TRUE WHERE id = ?", id);
+        jdbc.update("UPDATE deployment_versions SET yaml_content = ? WHERE deployment_id = ?",
+                "services:\n  x:\n    image: traefik:v3.5.3\n", id);
+        commands.clear();
+        assertThat(runs.rollbackImages(id, Map.of("x", "alpine@sha256:" + "a".repeat(64)))).isFalse();
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
+    }
+
     /**
      * An ADMIN-authored version deployed successfully, then a newer OPERATOR-authored one was started but failed
      * (deployed_at set, deploy_succeeded_at null). System runs must follow the succeeded version's author.

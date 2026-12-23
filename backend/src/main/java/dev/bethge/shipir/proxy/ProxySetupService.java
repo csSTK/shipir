@@ -10,6 +10,7 @@ import dev.bethge.shipir.compose.DeploymentRepository;
 import dev.bethge.shipir.compose.DeploymentRunService;
 import dev.bethge.shipir.compose.DeploymentService;
 import dev.bethge.shipir.compose.DeploymentStatus;
+import dev.bethge.shipir.compose.DeploymentVersionRepository;
 import dev.bethge.shipir.compose.dto.DeploymentCreateRequest;
 import dev.bethge.shipir.compose.dto.DeploymentDetailResponse;
 import dev.bethge.shipir.compose.dto.DeploymentRunResponse;
@@ -48,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Sets up, changes and removes the managed reverse proxy of a host. The proxy is an ordinary Compose deployment
@@ -85,6 +87,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
     private final ProxyRouteRepository routes;
     private final DeploymentRepository deploymentRepository;
     private final DeploymentService deployments;
+    private final DeploymentVersionRepository versions;
     private final DeploymentRunService runs;
     private final ManagedProxyTemplates templates;
     private final ProxySyncService sync;
@@ -98,7 +101,9 @@ public class ProxySetupService implements ManagedProxyRemoval {
     ProxySetupService(ProxyInstanceRepository instances, ProxyRouteRepository routes,
                       DeploymentRepository deploymentRepository, DeploymentService deployments, DeploymentRunService runs,
                       ManagedProxyTemplates templates, ProxySyncService sync, ProxyHostAccess access,
-                      HostResourcesService resources, HostPortsService ports, NetworkService networks, VolumeService volumes, SecretCipher cipher) {
+                      HostResourcesService resources, HostPortsService ports, NetworkService networks, VolumeService volumes, SecretCipher cipher,
+                      DeploymentVersionRepository versions) {
+        this.versions = versions;
         this.instances = instances;
         this.routes = routes;
         this.deploymentRepository = deploymentRepository;
@@ -272,8 +277,8 @@ public class ProxySetupService implements ManagedProxyRemoval {
 
     /**
      * Stops and deletes the proxy deployment, detaches the routed containers from the proxy network and deletes the
-     * instance with its routes. Uploaded certificates stay. The config volume (it holds the decrypted certificate keys) is deleted; the certificate
-     * storage volumes (Traefik ACME, Caddy data) and the network stay.
+     * instance with its routes. Uploaded certificates stay. The config volume (it holds the decrypted certificate keys) is deleted
+     * unless the proxy's project did not create it; the certificate storage volumes (Traefik ACME, Caddy data) and the network stay.
      */
     @Auditable(action = "PROXY_REMOVE", targetType = "PROXY", targetId = "#hostId")
     public void remove(UUID hostId) {
@@ -284,7 +289,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
         });
     }
 
-    /** Returns whether the config volume is gone (a failure there never fails the removal). */
+    /** Returns whether no config volume of ours is left (a failure there never fails the removal). */
     private boolean removeLocked(UUID hostId) {
         ProxyInstance instance = instances.findByHostId(hostId).orElseThrow(ProxySetupService::notFound);
         if (instance.getDeploymentId() != null) {
@@ -347,7 +352,11 @@ public class ProxySetupService implements ManagedProxyRemoval {
         List<String> leftovers = new ArrayList<>();
         try {
             DockerEndpoint endpoint = access.endpoint(hostId);
+            Set<String> foreign = foreignVolumes(hostId, endpoint);
             for (String volume : VOLUMES) {
+                if (foreign.contains(volume)) {
+                    continue; // not ours: neither removed nor reported
+                }
                 // the normal removal above already tried the config volume
                 boolean gone = CONFIG_VOLUME.equals(volume) ? configVolumeGone : removeVolumeQuietly(hostId, endpoint, volume);
                 if (!gone) {
@@ -380,11 +389,12 @@ public class ProxySetupService implements ManagedProxyRemoval {
                 if (instances.findByHostId(hostId).isPresent()) {
                     return List.<String>of();
                 }
+                DockerEndpoint endpoint = access.endpoint(hostId);
+                logKept(hostId, foreignVolumes(hostId, endpoint));
                 List<String> own = listOwnVolumes(hostId);
                 if (own.isEmpty()) {
                     return List.<String>of();
                 }
-                DockerEndpoint endpoint = access.endpoint(hostId);
                 return own.stream().filter(v -> !removeVolumeQuietly(hostId, endpoint, v)).map(v -> "volume " + v).toList();
             });
         } catch (RuntimeException e) {
@@ -449,7 +459,23 @@ public class ProxySetupService implements ManagedProxyRemoval {
 
     /** The config volume holds the decrypted certificate keys; the certificate storage volumes stay. Best effort. */
     private boolean removeConfigVolume(UUID hostId, DockerEndpoint endpoint) {
+        try {
+            Set<String> foreign = foreignVolumes(hostId, endpoint);
+            logKept(hostId, foreign);
+            if (foreign.contains(CONFIG_VOLUME)) {
+                return true;
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not check the owner of the proxy config volume on host {}: {}", hostId,
+                    e.getClass().getSimpleName());
+            return false;
+        }
         return removeVolumeQuietly(hostId, endpoint, CONFIG_VOLUME);
+    }
+
+    private static void logKept(UUID hostId, Set<String> foreign) {
+        foreign.forEach(name -> log.warn("Keeping volume {} on host {}: the managed proxy's project did not create it",
+                name, hostId));
     }
 
     /** EXISTING_PROXY, PORTS_IN_USE, UNKNOWN (caller does not see the whole host) or null (a setup is possible). */
@@ -491,20 +517,25 @@ public class ProxySetupService implements ManagedProxyRemoval {
      * these names; this catches volumes from before that rule. Fails closed when the volumes cannot be listed.
      */
     private void requireNoForeignVolumes(UUID hostId, DockerEndpoint endpoint) {
-        List<String> foreign;
+        Set<String> foreign;
         try {
-            foreign = volumes.list(hostId, endpoint).stream()
-                    .filter(v -> VOLUMES.contains(v.name()))
-                    .filter(v -> !ProxySyncService.PROXY_DEPLOYMENT.equals(v.composeProject()))
-                    .map(v -> v.name()).toList();
+            foreign = foreignVolumes(hostId, endpoint);
         } catch (DockerConnectionException e) {
             throw access.dockerFailure(e);
         }
         if (!foreign.isEmpty()) {
             throw new ProxyException(HttpStatus.CONFLICT, "PROXY_VOLUME_FOREIGN", "The volume " + String.join(", ", foreign)
                     + " already exists but was not created by the managed proxy, so it may be readable by others. Check what uses it,"
-                    + " delete it on the Volumes page, then set up the proxy again.", foreign);
+                    + " delete it on the Volumes page, then set up the proxy again.", List.copyOf(foreign));
         }
+    }
+
+    /** Existing volumes of the proxy's names that its own Compose project did not create. */
+    private Set<String> foreignVolumes(UUID hostId, DockerEndpoint endpoint) {
+        return volumes.list(hostId, endpoint).stream()
+                .filter(v -> VOLUMES.contains(v.name()))
+                .filter(v -> !ProxySyncService.PROXY_DEPLOYMENT.equals(v.composeProject()))
+                .map(v -> v.name()).collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private void ensureNetwork(UUID hostId, DockerEndpoint endpoint) {
@@ -605,7 +636,15 @@ public class ProxySetupService implements ManagedProxyRemoval {
         DeploymentStatus status = i.getDeploymentId() == null ? null
                 : deploymentRepository.findById(i.getDeploymentId()).map(d -> d.getStatus()).orElse(null);
         return new ProxyInstanceView(i.getType(), i.getAcmeEmail(), i.getDefaultCertMode(), i.getDnsProvider(),
-                i.getDnsCredentialsHint(), i.getDeploymentId(), status);
+                i.getDnsCredentialsHint(), i.getDeploymentId(), status, redeployNeeded(i.getDeploymentId()));
+    }
+
+    private boolean redeployNeeded(UUID deploymentId) {
+        return deploymentId != null && access.isAdmin() && versions.findByDeploymentIdOrderByCreatedAtDesc(deploymentId)
+                .stream().findFirst()
+                // only a successful run proves what runs: a failed or interrupted one leaves the old container
+                .map(v -> !v.isDeploySucceeded() || !templates.pin(v.getYamlContent()).equals(v.getYamlContent()))
+                .orElse(false);
     }
 
     private static ProxyException fromDeployment(DeploymentException e) {

@@ -1,6 +1,10 @@
 package dev.bethge.shipir.proxy;
 
+import dev.bethge.shipir.compose.SystemManagedImagePin;
 import dev.bethge.shipir.compose.generator.model.ProxyType;
+import dev.bethge.shipir.host.ImageReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
@@ -19,10 +23,19 @@ import java.util.regex.Pattern;
  * their configuration and certificate data in named volumes; neither mounts the Docker socket.
  */
 @Component
-public class ManagedProxyTemplates {
+public class ManagedProxyTemplates implements SystemManagedImagePin {
 
-    private static final Pattern PINNED_IMAGE =
-            Pattern.compile("(?m)^[ \\t]*image:[ \\t]*([^\\s@]+)@(sha256:[0-9a-f]{64})[ \\t]*$");
+    private static final Logger log = LoggerFactory.getLogger(ManagedProxyTemplates.class);
+
+    /**
+     * Every image the managed templates have named, with its digest. A version bump ADDS the new tag and keeps the old
+     * ones: stored files of earlier releases still name them.
+     */
+    static final Map<ProxyType, Map<String, String>> SHIPPED = Map.of(
+            ProxyType.TRAEFIK, Map.of("traefik:v3.5.3",
+                    "sha256:d6be8725d21b45bdd84b93ea01438256e0e3c94aa8fa51834fe87f37cd5d4af8"),
+            ProxyType.CADDY, Map.of("caddy:2.10.2-alpine",
+                    "sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d"));
 
     private static final Map<ProxyType, String> RESOURCES = Map.of(
             ProxyType.TRAEFIK, "templates/proxy/managed-traefik.yaml",
@@ -41,19 +54,49 @@ public class ManagedProxyTemplates {
         }
     }
 
+    /** {@link #pinImage} for every proxy type; applied to every run of the system-managed proxy deployment. */
+    @Override
+    public String pin(String storedYaml) {
+        String result = storedYaml;
+        for (Map<String, String> shipped : SHIPPED.values()) {
+            result = pin(result, shipped);
+        }
+        return result;
+    }
+
     /**
      * A compose file stored before the templates named a digest runs whatever local image carries the tag: puts the
-     * template's digest on that exact tag. Any other image (another version, or one an admin chose) stays as it is.
+     * digest on that exact tag, for every tag the templates of this type ever named. Any other image (another version,
+     * or one an admin chose) stays as it is.
      */
     String pinImage(ProxyType type, String storedYaml) {
-        Matcher pinned = PINNED_IMAGE.matcher(yaml(type));
-        if (!pinned.find()) {
-            return storedYaml;
+        return pin(storedYaml, SHIPPED.get(type));
+    }
+
+    /** A literal {@code image:} value in block or flow style, plain, quoted or anchored; never a variable or a digest. */
+    private static final Pattern IMAGE_VALUE = Pattern.compile("(?m)((?:^|[{,])[ \\t]*[\"']?image[\"']?[ \\t]*:[ \\t]*"
+            + "(?:&[^\\s,\\[\\]{}]+[ \\t]+)?)([\"']?)([A-Za-z0-9._/:-]+)\\2(?=[ \\t]*(?:#.*)?$|[ \\t]*[,}\\]])");
+    /** The ways to write Docker Hub in front of an official image. */
+    private static final String HUB_PREFIX =
+            "(?:(?:(?:index\\.|registry-1\\.|registry\\.hub\\.)?docker\\.(?:io|com)/)?(?:library/)?)";
+
+    /** Puts the digest on every spelling of a shipped tag; a spelling it cannot rewrite is only logged. */
+    static String pin(String storedYaml, Map<String, String> shipped) {
+        String result = storedYaml;
+        for (Map.Entry<String, String> image : shipped.entrySet()) {
+            String tag = image.getKey();
+            String canonical = ImageReference.parse(tag).key();
+            result = IMAGE_VALUE.matcher(result).replaceAll(match -> {
+                ImageReference named = ImageReference.parse(match.group(3));
+                String value = named != null && named.key().equals(canonical)
+                        ? match.group(3) + "@" + image.getValue() : match.group(3);
+                return Matcher.quoteReplacement(match.group(1) + match.group(2) + value + match.group(2));
+            });
+            Pattern bare = Pattern.compile("(?m)^[^#\\n]*(?<![\\w./-])" + HUB_PREFIX + Pattern.quote(tag) + "(?![\\w.@-])");
+            if (bare.matcher(result).find()) {
+                log.warn("A proxy compose file names {} in a form Shipir does not pin", tag);
+            }
         }
-        String tagged = pinned.group(1);
-        Pattern unpinned = Pattern.compile("(?m)^([ \\t]*image:[ \\t]*)([\"']?)" + Pattern.quote(tagged)
-                + "\\2([ \\t]*(?:#.*)?)$");
-        return unpinned.matcher(storedYaml)
-                .replaceAll("$1$2" + Matcher.quoteReplacement(tagged + "@" + pinned.group(2)) + "$2$3");
+        return result;
     }
 }
