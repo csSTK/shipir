@@ -66,6 +66,7 @@ public class VolumeBackupScheduleService {
             throw new HostException(HttpStatus.BAD_REQUEST, "INVALID_SCHEDULE", "Invalid backup schedule", violations);
         }
         systemManaged.requireNotSystemManagedVolume(hostId, request.volumeName());
+        systemManaged.requireNoHostAccessVolume(hostId, request.volumeName());
         if (schedules.existsByHostIdAndVolumeName(hostId, request.volumeName())) {
             throw new HostException(HttpStatus.CONFLICT, "SCHEDULE_EXISTS", SCHEDULE_EXISTS);
         }

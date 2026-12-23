@@ -90,6 +90,7 @@ class ContainerServiceHostSettingsTest {
             "GroupAdd | {'GroupAdd':['docker']}",
             "Annotations | {'Annotations':{'run.oci.keep_original_groups':'1'}}",
             "LxcConf | {'LxcConf':[{'Key':'lxc.utsname','Value':'x'}]}",
+            "VolumeDriver | {'VolumeDriver':'rclone'}",
             "MaskedPaths | {'MaskedPaths':[]}",
             "ReadonlyPaths | {'ReadonlyPaths':['/proc/bus']}",
     })
@@ -102,6 +103,8 @@ class ContainerServiceHostSettingsTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
+            "{'VolumeDriver':''}",
+            "{'VolumeDriver':'local'}",
             "{'IpcMode':'private','CgroupnsMode':'private','Runtime':'runc','PidMode':'','UTSMode':'','UsernsMode':''}",
             "{'IpcMode':'shareable','CapAdd':null,'Devices':[],'DeviceCgroupRules':null,'SecurityOpt':null,'VolumesFrom':null}",
             "{'IpcMode':'none','CapDrop':['ALL'],'SecurityOpt':['no-new-privileges'],'CgroupParent':'','GroupAdd':[]}",

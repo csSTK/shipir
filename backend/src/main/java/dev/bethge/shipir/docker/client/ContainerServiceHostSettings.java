@@ -19,11 +19,12 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>replaced by the recreate, so never carried over: Privileged, Binds, Mounts, PortBindings, NetworkMode,
  * RestartPolicy;</li>
- * <li>reported here when set to something other than the daemon's default: the checks below (MaskedPaths and
+ * <li>reported here when set to something other than the daemon's default: the checks below (VolumeDriver, because
+ * the daemon creates a not yet existing named volume with it; MaskedPaths and
  * ReadonlyPaths are unknown to docker-java but are sent back as raw values);</li>
  * <li>carried over without a check, because they only limit or tune the container: the memory, CPU, block IO and PID
  * limits, ulimits, OOM settings, ShmSize, Tmpfs, StorageOpt, DiskQuota, CapDrop, ReadonlyRootfs, Init, AutoRemove,
- * PublishAllPorts, Links, Dns*, ExtraHosts, LogConfig, VolumeDriver, Isolation, ConsoleSize, ContainerIDFile.</li>
+ * PublishAllPorts, Links, Dns*, ExtraHosts, LogConfig, Isolation, ConsoleSize, ContainerIDFile.</li>
  * </ul>
  */
 final class ContainerServiceHostSettings {
@@ -64,11 +65,12 @@ final class ContainerServiceHostSettings {
             add(found, "Runtime", isForeignRuntime(host.getRuntime(), daemon));
             add(found, "GroupAdd", isSet(host.getGroupAdd()));
             add(found, "Annotations", isSet(host.getAnnotations()));
+            add(found, "VolumeDriver", isSet(host.getVolumeDriver()) && !"local".equals(host.getVolumeDriver()));
             add(found, "LxcConf", host.getLxcConf() != null && host.getLxcConf().length > 0);
             add(found, "MaskedPaths", isUnprotected(host, "MaskedPaths", MASKED_PATHS));
             add(found, "ReadonlyPaths", isUnprotected(host, "ReadonlyPaths", READONLY_PATHS));
         }
-        add(found, "VolumeOptions", hasAnonymousVolumeWithOptions(client, container.getMounts()));
+        add(found, "VolumeOptions", hasHostAccessAnonymousVolume(client, container.getMounts()));
         return found;
     }
 
@@ -114,16 +116,16 @@ final class ContainerServiceHostSettings {
     }
 
     /**
-     * A recreate binds the old anonymous volumes into the new container. One created with driver options (e.g. a bind of
-     * a host directory) gives the same access as a bind mount.
+     * A recreate binds the old anonymous volumes into the new container. One whose driver or options reach the host
+     * (e.g. a bind of a host directory, see {@link VolumeServiceHostAccess}) gives the same access as a bind mount.
      */
-    private static boolean hasAnonymousVolumeWithOptions(DockerClient client, List<InspectContainerResponse.Mount> mounts) {
+    private static boolean hasHostAccessAnonymousVolume(DockerClient client, List<InspectContainerResponse.Mount> mounts) {
         if (mounts == null) {
             return false;
         }
         return mounts.stream()
                 .map(InspectContainerResponse.Mount::getName)
                 .filter(name -> name != null && ANONYMOUS_VOLUME.matcher(name).matches())
-                .anyMatch(name -> isSet(client.inspectVolumeCmd(name).exec().getOptions()));
+                .anyMatch(name -> VolumeServiceHostAccess.grants(client.inspectVolumeCmd(name).exec()));
     }
 }

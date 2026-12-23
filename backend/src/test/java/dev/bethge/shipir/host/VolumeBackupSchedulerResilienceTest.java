@@ -36,8 +36,8 @@ class VolumeBackupSchedulerResilienceTest {
 
         new VolumeBackupScheduler(repo, scheduleService, backups, mock(VolumeBackupStore.class), Clock.fixed(now, ZoneOffset.UTC)).runDue();
 
-        verify(backups).storeScheduledBackup(eq(host), eq("one"), anyInt());
-        verify(backups).storeScheduledBackup(eq(host), eq("two"), anyInt());
+        verify(backups).storeScheduledBackup(eq(host), eq("one"), anyInt(), any());
+        verify(backups).storeScheduledBackup(eq(host), eq("two"), anyInt(), any());
         verify(scheduleService, times(2)).recordRun(any(), anyBoolean());
     }
 

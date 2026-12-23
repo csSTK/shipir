@@ -321,7 +321,8 @@ public class HostResourcesService {
         Set<String> managed = managedDeployments.managedDeploymentIds(hostId).keySet();
         Set<String> restricted = systemManaged.restrictedProjects(hostId);
         return call(hostId, (id, endpoint) -> {
-            List<PruneCandidateDto> allVolumes = withoutProjects(volumes.listPrunable(id, endpoint), restricted);
+            List<PruneCandidateDto> allVolumes = systemManaged.withoutHostAccessVolumes(hostId,
+                    withoutProjects(volumes.listPrunable(id, endpoint), restricted));
             List<PruneCandidateDto> keptVolumes = filterVolumes(allVolumes, managed, includeManagedVolumes);
             return new PrunePreviewResponse(
                     PrunePreviewResponse.Category.of(withoutProjects(containers.listPrunable(id, endpoint), restricted)),
@@ -355,8 +356,8 @@ public class HostResourcesService {
                 c = removeAll(withoutProjects(containers.listPrunable(id, endpoint), restricted), cid -> containers.removeContainer(id, endpoint, cid, false));
             }
             if (request.pruneVolumes()) {
-                v = removeAll(filterVolumes(withoutProjects(volumes.listPrunable(id, endpoint), restricted), managed,
-                        request.withManagedVolumes()),
+                v = removeAll(filterVolumes(systemManaged.withoutHostAccessVolumes(hostId,
+                        withoutProjects(volumes.listPrunable(id, endpoint), restricted)), managed, request.withManagedVolumes()),
                         name -> volumes.removeVolume(id, endpoint, name));
             }
             if (request.pruneNetworks()) {
@@ -482,6 +483,7 @@ public class HostResourcesService {
         requireOperate(hostId);
         validateResourceId(name);
         systemManaged.requireNotSystemManagedVolume(hostId, name);
+        systemManaged.requireNoHostAccessVolume(hostId, name);
         call(hostId, (id, endpoint) -> {
             volumes.removeVolume(id, endpoint, name);
             return null;
@@ -611,7 +613,7 @@ public class HostResourcesService {
 
     /**
      * Creates (and optionally starts) a container. Host-level OPERATE; privileged mode, host networking and bind mounts
-     * additionally need ADMIN (403 ADMIN_REQUIRED). 400 INVALID_CONTAINER_SPEC lists every violation, 409 NAME_TAKEN,
+     * and volumes that reach the host additionally need ADMIN (403 ADMIN_REQUIRED). 400 INVALID_CONTAINER_SPEC lists every violation, 409 NAME_TAKEN,
      * 404 RESOURCE_NOT_FOUND (image/network missing), 409 CONTAINER_START_FAILED (created, not started: removed again).
      */
     @Auditable(action = "CONTAINER_CREATE", targetType = "CONTAINER",
@@ -622,7 +624,7 @@ public class HostResourcesService {
         return call(hostId, (id, endpoint) -> containers.createContainer(id, endpoint, spec));
     }
 
-    /** The create validation, the ADMIN gate and the system-managed volume gate, shared by create, duplicate and recreate so none can be weaker. */
+    /** The create validation, the ADMIN gate and the volume gates, shared by create, duplicate and recreate so none can be weaker. */
     private ContainerCreateSpec authorizedSpec(UUID hostId, CreateContainerRequest request) {
         ContainerCreateSpec spec = validateContainer(request);
         boolean bind = spec.mounts().stream().anyMatch(m -> "BIND".equals(m.type()));
@@ -636,6 +638,7 @@ public class HostResourcesService {
                     // Docker creates a missing named volume on first mount, so the reserved names count here too
                     requireNotReservedVolume(source);
                     systemManaged.requireNotSystemManagedVolume(hostId, source);
+                    systemManaged.requireNoHostAccessVolume(hostId, source);
                 });
         return spec;
     }

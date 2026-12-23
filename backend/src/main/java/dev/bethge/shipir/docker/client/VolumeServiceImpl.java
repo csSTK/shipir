@@ -97,6 +97,28 @@ public class VolumeServiceImpl implements VolumeService {
     }
 
     @Override
+    public boolean grantsHostAccess(UUID hostId, DockerEndpoint endpoint, String name) {
+        return calls.call(hostId, endpoint, client -> {
+            try {
+                return VolumeServiceHostAccess.grants(client.inspectVolumeCmd(name).exec());
+            } catch (NotFoundException missing) {
+                return false;
+            }
+        });
+    }
+
+    @Override
+    public Set<String> listHostAccessVolumes(UUID hostId, DockerEndpoint endpoint) {
+        return calls.call(hostId, endpoint, client -> {
+            ListVolumesResponse response = client.listVolumesCmd().exec();
+            List<InspectVolumeResponse> volumes = response == null ? null : response.getVolumes();
+            if (volumes == null) return Set.<String>of();
+            return volumes.stream().filter(VolumeServiceHostAccess::grants).map(InspectVolumeResponse::getName)
+                    .collect(Collectors.toSet());
+        });
+    }
+
+    @Override
     public List<PruneCandidateDto> listPrunable(UUID hostId, DockerEndpoint endpoint) {
         return calls.call(hostId, endpoint, client -> {
             Set<String> mounted = client.listContainersCmd().withShowAll(true).exec().stream()

@@ -103,6 +103,35 @@ class SystemManagedGuard {
         }
     }
 
+    /**
+     * 403 ADMIN_REQUIRED when a non-ADMIN would have Shipir mount an existing volume that reaches the host
+     * ({@link VolumeService#grantsHostAccess}, e.g. a bind of a host directory): that is a bind mount in effect. Unlike
+     * the rest of this guard it concerns every volume of the host; a volume that does not exist yet passes.
+     */
+    void requireNoHostAccessVolume(UUID hostId, String volume) {
+        if (!access.isAdmin() && volumeReachesHost(hostId, volume)) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "The volume " + volume + " has a driver or driver options that reach the host; only the ADMIN role may use it");
+        }
+    }
+
+    /** {@link VolumeService#grantsHostAccess} without a role check, for runs that have no caller. 502 if not inspectable. */
+    boolean volumeReachesHost(UUID hostId, String volume) {
+        return call(hostId, (id, endpoint) -> volumes.grantsHostAccess(id, endpoint, volume));
+    }
+
+    /**
+     * Prune candidates without the volumes that reach the host (unchanged for ADMIN): deleting one would release its
+     * name, and with it the guard on archives already stored under that name.
+     */
+    List<PruneCandidateDto> withoutHostAccessVolumes(UUID hostId, List<PruneCandidateDto> candidates) {
+        if (access.isAdmin() || candidates.isEmpty()) {
+            return candidates;
+        }
+        Set<String> reaching = call(hostId, volumes::listHostAccessVolumes);
+        return candidates.stream().filter(c -> !reaching.contains(c.name())).toList();
+    }
+
     /** Volumes of the host the caller must not touch: labelled with, or mounted by a container of, a system-managed project. */
     Set<String> restrictedVolumeNames(UUID hostId) {
         Set<String> projects = restrictedProjects(hostId);

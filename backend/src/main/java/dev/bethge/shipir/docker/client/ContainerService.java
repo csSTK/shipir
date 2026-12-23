@@ -79,7 +79,7 @@ public interface ContainerService {
     /**
      * Docker {@code HostConfig} settings of the container that give it access to the host and that
      * {@link #recreateContainer} would carry over (names as in {@code docker inspect}, plus {@code VolumeOptions} for an
-     * anonymous volume with driver options); empty for a plain container. Privileged mode, binds, mounts, ports,
+     * anonymous volume whose driver or options reach the host, see {@link VolumeService#grantsHostAccess}); empty for a plain container. Privileged mode, binds, mounts, ports,
      * network mode and restart policy are not listed: the spec replaces them. Pass the full id to judge the same
      * container that is recreated afterwards. Throws {@code DockerConnectionException}, NOT_FOUND if unknown.
      */

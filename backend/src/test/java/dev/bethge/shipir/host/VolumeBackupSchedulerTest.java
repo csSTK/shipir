@@ -1,6 +1,12 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.SetupGateFixture;
+import dev.bethge.shipir.auth.Role;
+import dev.bethge.shipir.auth.User;
+import dev.bethge.shipir.docker.client.VolumeService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.client.VolumeArchiveService;
@@ -28,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The scheduled run: due selection, file storage, retention, failure isolation, system audit. */
@@ -52,6 +59,9 @@ class VolumeBackupSchedulerTest extends HostApiTestBase {
     @MockitoBean
     VolumeArchiveService archives;
 
+    @MockitoBean
+    VolumeService volumes;
+
     @Autowired
     VolumeBackupScheduler scheduler;
 
@@ -65,6 +75,104 @@ class VolumeBackupSchedulerTest extends HostApiTestBase {
         jdbc.update("DELETE FROM audit_log");
         SetupGateFixture.resetWithAdminHost(jdbc, "local");
         hostId = jdbc.queryForObject("SELECT id FROM docker_hosts WHERE name = 'local'", UUID.class);
+    }
+
+    @AfterEach
+    void removeExtraCreators() {
+        jdbc.update("DELETE FROM volume_backup_schedules");
+        jdbc.update("DELETE FROM users WHERE username = 'sched-creator'");
+    }
+
+    private UUID userId(String username) {
+        return jdbc.queryForObject("SELECT id FROM users WHERE username = ?", UUID.class, username);
+    }
+
+    /** A due schedule whose creator is a fresh user with the given role. */
+    private UUID scheduleBy(Role creator, String volume) {
+        users.save(new User("sched-creator", "x", creator));
+        UUID id = schedule(volume, 6, 3, Instant.now().minusSeconds(60));
+        jdbc.update("UPDATE volume_backup_schedules SET created_by = ? WHERE id = ?", userId("sched-creator"), id);
+        return id;
+    }
+
+    private void hostDirectoryVolume() {
+        when(volumes.grantsHostAccess(any(), any(), eq("hostdir"))).thenReturn(true);
+        when(archives.backup(any(), any(), any(), any(), anyLong()))
+                .thenAnswer(inv -> new ByteArrayInputStream("host-files".getBytes()));
+    }
+
+    private void assertNothingStored(UUID schedule) throws IOException {
+        assertThat(row(schedule).get("last_status")).isEqualTo("FAILED");
+        assertThat(tarFiles("hostdir")).isEmpty();
+        verifyNoInteractions(archives);
+        assertThat(jdbc.queryForList("SELECT outcome FROM audit_log WHERE action = 'VOLUME_BACKUP'", String.class))
+                .containsExactly("FAILURE");
+    }
+
+    @Test
+    void anOperatorsScheduleStoresNothingFromAHostAccessVolume() throws Exception {
+        hostDirectoryVolume();
+        UUID id = scheduleBy(Role.OPERATOR, "hostdir");
+
+        scheduler.runDue();
+
+        assertNothingStored(id);
+    }
+
+    @Test
+    void anAdminsScheduleKeepsBackingUpAHostAccessVolume() throws Exception {
+        hostDirectoryVolume();
+        UUID id = scheduleBy(Role.ADMIN, "hostdir");
+
+        scheduler.runDue();
+
+        assertThat(row(id).get("last_status")).isEqualTo("SUCCESS");
+        assertThat(tarFiles("hostdir")).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE users SET role = 'OPERATOR'", "UPDATE users SET disabled_at = now()"})
+    void aCreatorWhoIsNoLongerAnEnabledAdminIsRefused(String change) throws Exception {
+        hostDirectoryVolume();
+        UUID id = scheduleBy(Role.ADMIN, "hostdir");
+        jdbc.update(change + " WHERE username = 'sched-creator'");
+
+        scheduler.runDue();
+
+        assertNothingStored(id);
+    }
+
+    @Test
+    void anUnknownCreatorIsRefused() {
+        hostDirectoryVolume();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> service.storeScheduledBackup(hostId, "hostdir", 3, UUID.randomUUID()))
+                .isInstanceOfSatisfying(HostException.class, e -> assertThat(e.code()).isEqualTo("ADMIN_REQUIRED"));
+        verifyNoInteractions(archives);
+    }
+
+    @Test
+    void aVolumeThatCannotBeInspectedIsNotBackedUpForANonAdmin() throws Exception {
+        hostDirectoryVolume();
+        when(volumes.grantsHostAccess(any(), any(), eq("hostdir")))
+                .thenThrow(new DockerConnectionException(DockerErrorCode.UNREACHABLE, "x", null));
+        UUID id = scheduleBy(Role.OPERATOR, "hostdir");
+
+        scheduler.runDue();
+
+        assertNothingStored(id);
+    }
+
+    @Test
+    void anOperatorsScheduleOfAPlainVolumeRuns() throws Exception {
+        hostDirectoryVolume();
+        UUID id = scheduleBy(Role.OPERATOR, "plain");
+
+        scheduler.runDue();
+
+        assertThat(row(id).get("last_status")).isEqualTo("SUCCESS");
+        assertThat(tarFiles("plain")).hasSize(1);
     }
 
     private UUID schedule(String volume, int interval, int keep, Instant nextRun) {
@@ -192,7 +300,7 @@ class VolumeBackupSchedulerTest extends HostApiTestBase {
         try {
             when(archives.backup(any(), any(), eq("data"), any(), anyLong())).thenReturn(new ByteArrayInputStream("x".getBytes()));
 
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.storeScheduledBackup(hostId, "data", 3))
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.storeScheduledBackup(hostId, "data", 3, userId("admin")))
                     .isInstanceOfSatisfying(HostException.class, e -> assertThat(e.code()).isEqualTo("BACKUP_STORE_FAILED"));
             try (Stream<Path> s = Files.list(outside)) {
                 assertThat(s.count()).isZero();

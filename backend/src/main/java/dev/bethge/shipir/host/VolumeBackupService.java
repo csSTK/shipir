@@ -2,6 +2,8 @@ package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.common.util.PathValidationException;
 import dev.bethge.shipir.audit.Auditable;
+import dev.bethge.shipir.auth.Role;
+import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.common.security.EncryptionKeyMissingException;
 import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.docker.DockerConnectionException;
@@ -34,7 +36,7 @@ import java.util.regex.Pattern;
 /**
  * Backup (tar download) and restore (tar upload) of a named volume, plus the unattended backup used by schedules.
  * ADMIN/OPERATOR via SecurityConfig, and host-level OPERATE here: 404 when the host is not visible, 403 without it.
- * Volumes of the system-managed proxy are ADMIN only ({@link SystemManagedGuard}).
+ * Volumes of the system-managed proxy and volumes that reach the host are ADMIN only ({@link SystemManagedGuard}).
  * Archive contents never reach the audit log or the logs.
  */
 @Service
@@ -57,10 +59,12 @@ public class VolumeBackupService {
     private final VolumeBackupProperties properties;
     private final Clock clock;
     private final SystemManagedGuard systemManaged;
+    private final UserRepository users;
 
     VolumeBackupService(DockerHostRepository hosts, HostEndpointResolver endpoints, VolumeArchiveService archives,
                         VolumeBackupStore store, CurrentAccess access, VolumeBackupProperties properties, Clock clock,
-                        SystemManagedGuard systemManaged) {
+                        SystemManagedGuard systemManaged, UserRepository users) {
+        this.users = users;
         this.systemManaged = systemManaged;
         this.hosts = hosts;
         this.endpoints = endpoints;
@@ -77,6 +81,7 @@ public class VolumeBackupService {
         requireOperate(hostId);
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
+        systemManaged.requireNoHostAccessVolume(hostId, volume);
         long max = properties.maxBytes().toBytes();
         InputStream content = call(hostId, (id, endpoint) ->
                 archives.backup(id, endpoint, volume, properties.helperImage(), max));
@@ -93,6 +98,7 @@ public class VolumeBackupService {
         requireOperate(hostId);
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
+        systemManaged.requireNoHostAccessVolume(hostId, volume);
         if (file == null || file.isEmpty()) {
             throw new HostException(HttpStatus.BAD_REQUEST, "INVALID_ARCHIVE", "The upload is empty");
         }
@@ -108,12 +114,19 @@ public class VolumeBackupService {
 
     /**
      * Unattended run of a schedule: writes the archive to the store and applies retention. Audited as the system
-     * user; no permission check (the schedule itself was created by a permitted user).
+     * user; no permission check (the schedule itself was created by a permitted user), except that a volume that reaches
+     * the host is only backed up while the schedule's creator is an enabled ADMIN.
      */
     @Auditable(action = "VOLUME_BACKUP", targetType = "VOLUME", targetId = "#volume", username = "'system'",
             details = "{'scheduled': true}")
-    public void storeScheduledBackup(UUID hostId, String volume, int keep) {
+    public void storeScheduledBackup(UUID hostId, String volume, int keep, UUID createdBy) {
         validateVolumeName(volume);
+        boolean adminCreator = users.findById(createdBy)
+                .filter(u -> u.getRole() == Role.ADMIN && !u.isDisabled()).isPresent();
+        if (!adminCreator && systemManaged.volumeReachesHost(hostId, volume)) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "The volume reaches the host; only a schedule of an ADMIN may back it up");
+        }
         long max = properties.maxBytes().toBytes();
         try (InputStream content = call(hostId, (id, endpoint) ->
                 archives.backup(id, endpoint, volume, properties.helperImage(), max))) {
@@ -137,6 +150,7 @@ public class VolumeBackupService {
         requireOperate(hostId);
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
+        systemManaged.requireNoHostAccessVolume(hostId, volume);
         return new VolumeBackupDownload(openStored(hostId, volume, fileName), fileName);
     }
 
@@ -160,6 +174,7 @@ public class VolumeBackupService {
         requireOperate(hostId);
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
+        systemManaged.requireNoHostAccessVolume(hostId, volume);
         long max = properties.maxBytes().toBytes();
         // The archive is read from disk exactly once, into a private copy; the restore pipeline (which opens its source
         // twice, to validate and to stream) works on the copy. A file swapped or rewritten in the backup directory

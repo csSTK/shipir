@@ -79,6 +79,10 @@ public class VolumeBackupSchedule {
         return volumeName;
     }
 
+    public UUID getCreatedBy() {
+        return createdBy;
+    }
+
     public int getIntervalHours() {
         return intervalHours;
     }

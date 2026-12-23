@@ -60,7 +60,8 @@ class VolumeBackupScheduler {
             for (VolumeBackupSchedule schedule : schedules.findByNextRunAtLessThanEqualOrderByNextRunAt(clock.instant())) {
                 boolean success = true;
                 try {
-                    backups.storeScheduledBackup(schedule.getHostId(), schedule.getVolumeName(), schedule.getKeepCount());
+                    backups.storeScheduledBackup(schedule.getHostId(), schedule.getVolumeName(), schedule.getKeepCount(),
+                            schedule.getCreatedBy());
                 } catch (RuntimeException e) {
                     success = false;
                     log.warn("Scheduled backup of volume {} on host {} failed: {}", schedule.getVolumeName(),
