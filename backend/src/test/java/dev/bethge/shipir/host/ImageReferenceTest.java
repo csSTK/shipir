@@ -29,4 +29,16 @@ class ImageReferenceTest {
         assertThat(ImageReference.parse("a b")).isNull();
         assertThat(ImageReference.parse(null)).isNull();
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"my__proxy", "caddy--dns", "caddy---dns", "a.b_c-d"})
+    void acceptsEveryPathSeparatorDockerAccepts(String name) {
+        assertThat(ImageReference.parse(name + ":1").key()).isEqualTo("docker.io/library/" + name + ":1");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"a___b:1", "a..b:1", "a._b:1", "-a:1", "a-:1"})
+    void rejectsSeparatorsDockerRejects(String raw) {
+        assertThat(ImageReference.parse(raw)).isNull();
+    }
 }

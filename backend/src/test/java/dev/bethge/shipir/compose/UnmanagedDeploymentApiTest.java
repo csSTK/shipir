@@ -89,6 +89,19 @@ class UnmanagedDeploymentApiTest extends DeploymentTestBase {
         assertThat(audit()).containsExactly("DEPLOYMENT_REMOVE_UNMANAGED:FAILURE:managed");
     }
 
+    /** The managed proxy's project name stays reserved after the proxy is removed: down -v would drop its certificates. */
+    @ParameterizedTest
+    @ValueSource(strings = {"shipir-proxy", "shipir-proxy_x"})
+    void operatorCanNotRemoveTheReservedProjectButAdminCan(String name) throws Exception {
+        mvc.perform(login("operator").write(delete(url(name) + "?removeVolumes=true")))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("RESERVED_NAME"));
+        mvc.perform(login("operator").write(delete(url(name)))).andExpect(status().isForbidden());
+        verify(execution, never()).executeProject(any(), any(), any(), any());
+
+        mvc.perform(login("admin").write(delete(url(name) + "?removeVolumes=true"))).andExpect(status().isNoContent());
+        verify(execution).executeProject(eq(name), eq(ComposeCommand.DOWN_VOLUMES), any(), any());
+    }
+
     @Test
     void failingDownReturns502WithOutputTail() throws Exception {
         when(execution.executeProject(anyString(), any(), any(), any()))

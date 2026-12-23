@@ -51,7 +51,8 @@ import java.util.stream.Stream;
  *
  * <p><b>Roles.</b> A Dockerfile build executes arbitrary {@code RUN} steps on the daemon, which is root-equivalent on the
  * host, so building is ADMIN only (SecurityConfig). Tag and push are ADMIN/OPERATOR like the neighbouring image pull:
- * they only rename or upload an image that already exists on the host. On top of the role the host-level OPERATE check
+ * they only rename or upload an image that already exists on the host. A non-ADMIN may not tag an image with a
+ * reference the managed proxy runs ({@link SystemManagedGuard}). On top of the role the host-level OPERATE check
  * of every other write applies.
  *
  * <p><b>Secrets.</b> Build arguments end up in the image history, so they must not hold secrets (documented for the UI);
@@ -89,11 +90,13 @@ class ImageBuildService {
     private final GitRepositoryService git;
     private final ImageBuildProperties properties;
     private final EgressPolicy egress;
+    private final SystemManagedGuard systemManaged;
     private final Set<UUID> buildingHosts = ConcurrentHashMap.newKeySet();
 
     ImageBuildService(DockerHostRepository hosts, HostEndpointResolver endpoints, ImageService images, CurrentAccess access,
                       RunOutput streams, RegistryAuthSource registryAuths, GitRepositoryService git,
-                      ImageBuildProperties properties, EgressPolicy egress) {
+                      ImageBuildProperties properties, EgressPolicy egress, SystemManagedGuard systemManaged) {
+        this.systemManaged = systemManaged;
         this.egress = egress;
         this.hosts = hosts;
         this.endpoints = endpoints;
@@ -243,6 +246,7 @@ class ImageBuildService {
         if (request == null || !ImageReferenceRules.isValidRepositoryAndTag(request.repository(), request.tag())) {
             throw invalidReference();
         }
+        systemManaged.requireNotProxyImageReference(hostId, request.repository() + ":" + request.tag());
         call(hostId, (id, endpoint) -> {
             images.tag(id, endpoint, imageId, request.repository(), request.tag());
             return null;

@@ -1,6 +1,7 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.common.exception.CodedException;
+import dev.bethge.shipir.common.util.ReservedNames;
 import dev.bethge.shipir.common.security.EncryptionKeyMissingException;
 import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.docker.DockerConnectionException;
@@ -23,17 +24,22 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiFunction;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The managed proxy deployment is system-managed: its containers and volumes (certificate keys, DNS config) are
  * ADMIN only, whatever host-level or deployment grants a caller has. This is the one place that decides which
  * containers and volumes of a host belong to a system-managed project; services that act on a container or volume by id
- * ask it. ADMIN callers are never looked up. Fails closed: if the owner cannot be determined (Docker unreachable) the
+ * ask it. The proxy's volumes and image references stay protected after the proxy is removed (and before it is set up):
+ * reserved volume names, volumes labelled with the reserved project and the templates' images need no proxy deployment.
+ * ADMIN callers are never looked up. Fails closed: if the owner cannot be determined (Docker unreachable) the
  * caller gets a 502, not access.
  */
 @Component
@@ -96,11 +102,20 @@ class SystemManagedGuard {
         requireNotSystemManaged(hostId, details);
     }
 
-    /** 403 when the volume belongs to a system-managed project (label) or is mounted by one of its containers. */
+    /** 403 when the caller is not ADMIN and the volume is one of the proxy's ({@link #isProxyVolume}). */
     void requireNotSystemManagedVolume(UUID hostId, String volume) {
-        if (restrictedVolumeNames(hostId).contains(volume)) {
+        if (!access.isAdmin() && isProxyVolume(hostId, volume)) {
             throw forbidden();
         }
+    }
+
+    /**
+     * True for a reserved volume name ({@link ReservedNames#isReservedVolume}, also before the volume exists), a volume
+     * labelled with the proxy's or a system-managed project, or one mounted by such a project's container. No role
+     * check, for runs that have no caller. 502 if the host cannot be asked.
+     */
+    boolean isProxyVolume(UUID hostId, String volume) {
+        return ReservedNames.isReservedVolume(volume) || proxyVolumeNames(hostId).contains(volume);
     }
 
     /**
@@ -132,21 +147,40 @@ class SystemManagedGuard {
         return candidates.stream().filter(c -> !reaching.contains(c.name())).toList();
     }
 
-    /** Volumes of the host the caller must not touch: labelled with, or mounted by a container of, a system-managed project. */
-    Set<String> restrictedVolumeNames(UUID hostId) {
-        Set<String> projects = restrictedProjects(hostId);
-        if (projects.isEmpty()) {
+    /** The volumes of {@code volumeNames} the caller must not touch, see {@link #isProxyVolume} (empty for ADMIN). */
+    Set<String> restrictedVolumeNames(UUID hostId, Collection<String> volumeNames) {
+        if (access.isAdmin() || volumeNames.isEmpty()) {
             return Set.of();
         }
+        Set<String> proxy = proxyVolumeNames(hostId);
+        return volumeNames.stream().filter(n -> ReservedNames.isReservedVolume(n) || proxy.contains(n))
+                .collect(Collectors.toSet());
+    }
+
+    /** Prune candidates without reserved names and volumes of the proxy project (unchanged for ADMIN). */
+    List<PruneCandidateDto> withoutReservedVolumes(List<PruneCandidateDto> candidates) {
+        if (access.isAdmin()) {
+            return candidates;
+        }
+        return candidates.stream().filter(c -> !ReservedNames.isReservedVolume(c.name())
+                && !ReservedNames.PROXY_DEPLOYMENT.equals(c.composeProject())).toList();
+    }
+
+    /** Existing volumes labelled with, or mounted by a container of, the proxy's or a system-managed project. */
+    private Set<String> proxyVolumeNames(UUID hostId) {
+        Set<String> systemManaged = managed.systemManagedNames(hostId);
+        Set<String> labels = new HashSet<>(systemManaged);
+        labels.add(ReservedNames.PROXY_DEPLOYMENT);
         Set<String> names = new HashSet<>();
         try {
             for (VolumeDto v : call(hostId, volumes::list)) {
-                if (v.composeProject() != null && projects.contains(v.composeProject())) {
+                if (v.composeProject() != null && labels.contains(v.composeProject())) {
                     names.add(v.name());
                 }
             }
-            for (ContainerDto c : call(hostId, containers::listContainers)) {
-                if (c.composeProject() == null || !projects.contains(c.composeProject())) {
+            List<ContainerDto> all = systemManaged.isEmpty() ? List.of() : call(hostId, containers::listContainers);
+            for (ContainerDto c : all) {
+                if (c.composeProject() == null || !systemManaged.contains(c.composeProject())) {
                     continue;
                 }
                 ContainerDetailsDto details = call(hostId, (id, endpoint) -> containers.inspect(id, endpoint, c.id()));
@@ -231,6 +265,39 @@ class SystemManagedGuard {
         List<ImageDto> all = call(hostId, images::list);
         return candidates.stream().filter(c -> all.stream().noneMatch(i -> i.id().equals(c.id())
                 && isRestrictedImage(i, used))).toList();
+    }
+
+    /**
+     * 403 when a non-ADMIN would put a local image under a reference the managed proxy runs: an image of the bundled
+     * templates or of its stored compose file, also before a proxy exists. The next proxy deploy does not pull, so it
+     * would run whatever carries that name. Fails closed: a target that cannot be parsed is refused, and a stored
+     * reference that cannot be resolved or parsed gives 409 PROXY_IMAGE_UNRESOLVED.
+     */
+    void requireNotProxyImageReference(UUID hostId, String reference) {
+        if (access.isAdmin()) {
+            return;
+        }
+        Set<String> protectedKeys = new HashSet<>();
+        Stream.concat(storedProxyResources(hostId).images().stream(), ManagedProxyTemplateResources.images().stream())
+                .forEach(configured -> {
+                    ImageReference parsed = ImageReference.parse(configured);
+                    if (parsed != null) {
+                        protectedKeys.add(parsed.key());
+                    } else if (!isDigestOnly(configured)) {
+                        log.warn("Image tag on host {} blocked: a managed proxy compose image reference is unresolved", hostId);
+                        throw new HostException(HttpStatus.CONFLICT, "PROXY_IMAGE_UNRESOLVED",
+                                "The proxy's image reference cannot be resolved, so image tagging is blocked for now. Ask an admin.");
+                    }
+                });
+        ImageReference wanted = ImageReference.parse(reference);
+        if (wanted == null || protectedKeys.contains(wanted.key())) {
+            throw forbidden();
+        }
+    }
+
+    /** {@code repository@sha256:..} without a tag: no tag command can take such a name, so nothing needs protecting. */
+    private static boolean isDigestOnly(String reference) {
+        return reference.contains("@") && ImageReferenceRules.isValidReference(reference);
     }
 
     /** Networks the caller must not touch (empty for ADMIN or without a system-managed project). */

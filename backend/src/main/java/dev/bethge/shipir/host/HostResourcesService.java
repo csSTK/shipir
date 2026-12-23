@@ -322,7 +322,7 @@ public class HostResourcesService {
         Set<String> restricted = systemManaged.restrictedProjects(hostId);
         return call(hostId, (id, endpoint) -> {
             List<PruneCandidateDto> allVolumes = systemManaged.withoutHostAccessVolumes(hostId,
-                    withoutProjects(volumes.listPrunable(id, endpoint), restricted));
+                    systemManaged.withoutReservedVolumes(withoutProjects(volumes.listPrunable(id, endpoint), restricted)));
             List<PruneCandidateDto> keptVolumes = filterVolumes(allVolumes, managed, includeManagedVolumes);
             return new PrunePreviewResponse(
                     PrunePreviewResponse.Category.of(withoutProjects(containers.listPrunable(id, endpoint), restricted)),
@@ -357,7 +357,7 @@ public class HostResourcesService {
             }
             if (request.pruneVolumes()) {
                 v = removeAll(filterVolumes(systemManaged.withoutHostAccessVolumes(hostId,
-                        withoutProjects(volumes.listPrunable(id, endpoint), restricted)), managed, request.withManagedVolumes()),
+                        systemManaged.withoutReservedVolumes(withoutProjects(volumes.listPrunable(id, endpoint), restricted))), managed, request.withManagedVolumes()),
                         name -> volumes.removeVolume(id, endpoint, name));
             }
             if (request.pruneNetworks()) {

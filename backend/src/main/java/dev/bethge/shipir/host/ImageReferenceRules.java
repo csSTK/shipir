@@ -18,7 +18,8 @@ import java.util.regex.Pattern;
  */
 final class ImageReferenceRules {
 
-    private static final String PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+    /** One repository path segment as Docker accepts it; shared with {@link ImageReference}. */
+    static final String PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
     private static final String DOMAIN = "[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]{1,5})?";
     /** Shared with {@link ImageReference}, which must accept exactly the same tags. */
     static final String TAG = "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}";

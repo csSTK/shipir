@@ -51,8 +51,10 @@ public class VolumeBackupScheduleService {
     @Transactional(readOnly = true)
     public List<VolumeBackupScheduleResponse> list(UUID hostId) {
         requireOperate(hostId);
-        Set<String> hidden = systemManaged.restrictedVolumeNames(hostId);
-        return schedules.findByHostIdOrderByVolumeName(hostId).stream()
+        List<VolumeBackupSchedule> all = schedules.findByHostIdOrderByVolumeName(hostId);
+        Set<String> hidden = systemManaged.restrictedVolumeNames(hostId,
+                all.stream().map(VolumeBackupSchedule::getVolumeName).toList());
+        return all.stream()
                 .filter(s -> !hidden.contains(s.getVolumeName()))
                 .map(VolumeBackupScheduleService::toResponse).toList();
     }

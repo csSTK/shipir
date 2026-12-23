@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
 /**
  * Backup (tar download) and restore (tar upload) of a named volume, plus the unattended backup used by schedules.
  * ADMIN/OPERATOR via SecurityConfig, and host-level OPERATE here: 404 when the host is not visible, 403 without it.
- * Volumes of the system-managed proxy and volumes that reach the host are ADMIN only ({@link SystemManagedGuard}).
+ * Volumes of the system-managed proxy (also after it was removed) and volumes that reach the host are ADMIN only ({@link SystemManagedGuard}).
  * Archive contents never reach the audit log or the logs.
  */
 @Service
@@ -114,8 +114,8 @@ public class VolumeBackupService {
 
     /**
      * Unattended run of a schedule: writes the archive to the store and applies retention. Audited as the system
-     * user; no permission check (the schedule itself was created by a permitted user), except that a volume that reaches
-     * the host is only backed up while the schedule's creator is an enabled ADMIN.
+     * user; no permission check (the schedule itself was created by a permitted user), except that a volume of the managed
+     * proxy or one that reaches the host is only backed up while the schedule's creator is an enabled ADMIN.
      */
     @Auditable(action = "VOLUME_BACKUP", targetType = "VOLUME", targetId = "#volume", username = "'system'",
             details = "{'scheduled': true}")
@@ -123,6 +123,10 @@ public class VolumeBackupService {
         validateVolumeName(volume);
         boolean adminCreator = users.findById(createdBy)
                 .filter(u -> u.getRole() == Role.ADMIN && !u.isDisabled()).isPresent();
+        if (!adminCreator && systemManaged.isProxyVolume(hostId, volume)) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "The volume belongs to the managed proxy; only a schedule of an ADMIN may back it up");
+        }
         if (!adminCreator && systemManaged.volumeReachesHost(hostId, volume)) {
             throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
                     "The volume reaches the host; only a schedule of an ADMIN may back it up");

@@ -17,6 +17,7 @@ import java.util.UUID;
 /**
  * Removes a live Compose project Shipir does not manage with {@code docker compose -p <name> down} (no files needed).
  * Managed projects are refused: they are removed through the managed delete, which also cleans up files and history.
+ * The managed proxy's project name stays ADMIN only after the proxy is removed: its volumes hold the certificate keys.
  */
 @Service
 public class UnmanagedDeploymentService {
@@ -48,6 +49,7 @@ public class UnmanagedDeploymentService {
             throw new DeploymentException(HttpStatus.CONFLICT, "MANAGED_DEPLOYMENT",
                     "This deployment is managed by Shipir; delete it as a managed deployment");
         }
+        deploymentService.requireNotReserved(projectName);
         DockerEndpoint endpoint = deploymentService.endpointOf(host);
         ComposeProcessResult result;
         try {
