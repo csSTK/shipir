@@ -170,26 +170,27 @@ class ComposeSecurityPolicyTest {
                 {"services":{"x":{"volumes":[
                   {"type":"bind","source":"/","target":"/host"},
                   {"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]}}}""";
-        assertThat(check(json)).containsExactly("x: bind mount /", "x: docker.sock mount");
+        assertThat(check(json)).containsExactly("x: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + ": /",
+                "x: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + ": /var/run/docker.sock");
     }
 
     @Test
-    void deniesBindMountEscapingTheDeploymentDirectory() {
-        assertThat(check("{\"services\":{\"x\":{\"volumes\":[{\"type\":\"bind\",\"source\":\"%s/../../etc\"}]}}}"
-                .formatted(dir))).hasSize(1);
+    void deniesSecretFileEscapingTheDeploymentDirectory() {
+        assertThat(check("{\"secrets\":{\"s\":{\"file\":\"%s/../../etc/passwd\"}}}".formatted(dir))).hasSize(1);
     }
 
     @Test
-    void deniesSymlinkInsideDirectoryPointingOut() throws IOException {
+    void deniesConfigFileThroughSymlinkPointingOut() throws IOException {
         Files.createSymbolicLink(dir.resolve("escape"), Path.of("/etc"));
-        assertThat(check("{\"services\":{\"x\":{\"volumes\":[{\"type\":\"bind\",\"source\":\"%s/escape\"}]}}}"
-                .formatted(dir))).hasSize(1);
+        assertThat(check("{\"configs\":{\"c\":{\"file\":\"%s/escape/passwd\"}}}".formatted(dir))).hasSize(1);
     }
+
+    private static final String VOLUME_BIND = "volume v: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + " via driver_opts";
 
     @Test
     void deniesNamedVolumeThatIsABindMountInDisguise() {
         String json = "{\"volumes\":{\"v\":{\"driver\":\"local\",\"driver_opts\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"/\"}}}}";
-        assertThat(check(json)).containsExactly("volume v: bind mount via driver_opts");
+        assertThat(check(json)).containsExactly(VOLUME_BIND);
     }
 
     @ParameterizedTest
@@ -216,49 +217,18 @@ class ComposeSecurityPolicyTest {
         assertThat(check(json)).containsExactly("volume v: driver " + driver + " not allowed (only local)");
     }
 
-    @Test
-    void allowsBindViaDriverOptsOnlyInsideTheDeploymentDirectory() throws IOException {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"type\":\"none\",\"o\":\"bind\",\"device\":\"DIR/data\"}",
+            "{\"type\":\"none\",\"o\":\"bind,rshared\",\"device\":\"DIR/data\"}",
+            "{\"type\":\"none\",\"o\":\"bind\",\"device\":\"/etc\"}",
+            "{\"type\":\"none\",\"o\":\"bind\"}",
+            "{\"type\":\"none\",\"device\":\"DIR/data\"}",
+            "{\"o\":\"bind\",\"device\":\"DIR/data\"}"})
+    void deniesBindViaDriverOptsWhereverTheDeviceIs(String opts) throws IOException {
         Files.createDirectories(dir.resolve("data"));
-        String inside = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"%s/data\"}}}}"
-                .formatted(dir);
-        assertThat(check(inside)).isEmpty();
-        String outside = inside.replace(dir + "/data", "/etc");
-        assertThat(check(outside)).containsExactly("volume v: bind mount via driver_opts");
-        String noDevice = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"o\":\"bind\"}}}}";
-        assertThat(check(noDevice)).containsExactly("volume v: bind mount via driver_opts");
-        String notBind = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"device\":\"%s/data\"}}}}".formatted(dir);
-        assertThat(check(notBind)).containsExactly("volume v: bind mount via driver_opts");
-    }
-
-    @Test
-    void deniesBindViaDriverOptsThroughSymlinkOutOfTheDirectory() throws IOException {
-        Files.createSymbolicLink(dir.resolve("escape"), Path.of("/etc"));
-        String json = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"o\":\"rbind\",\"device\":\"%s/escape\"}}}}"
-                .formatted(dir);
-        assertThat(check(json)).containsExactly("volume v: bind mount via driver_opts");
-    }
-
-    @Test
-    void deniesTypelessBindViaDriverOptsEvenWhenDeviceIsInsideTheDirectory() throws IOException {
-        Files.createDirectories(dir.resolve("data"));
-        String json = "{\"volumes\":{\"v\":{\"driver_opts\":{\"o\":\"bind\",\"device\":\"%s/data\"}}}}".formatted(dir);
-        assertThat(check(json)).containsExactly("volume v: bind mount via driver_opts");
-    }
-
-    @Test
-    void allowsBindWithRsharedOptionAndDeviceInsideTheDirectory() throws IOException {
-        Files.createDirectories(dir.resolve("data"));
-        String json = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"o\":\"bind,rshared\",\"device\":\"%s/data\"}}}}"
-                .formatted(dir);
-        assertThat(check(json)).isEmpty();
-    }
-
-    @Test
-    void deniesBindViaDriverOptsWhoseDeviceEscapesWithDotDotAfterAnExistingDirectory() throws IOException {
-        Files.createDirectories(dir.resolve("data"));
-        String json = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"none\",\"o\":\"bind\",\"device\":\"%s/data/../../etc\"}}}}"
-                .formatted(dir);
-        assertThat(check(json)).containsExactly("volume v: bind mount via driver_opts");
+        assertThat(check("{\"volumes\":{\"v\":{\"driver_opts\":" + opts.replace("DIR", dir.toString()) + "}}}"))
+                .containsExactly(VOLUME_BIND);
     }
 
     @ParameterizedTest
@@ -273,7 +243,7 @@ class ComposeSecurityPolicyTest {
     @Test
     void stillTreatsBindTokenAmongOtherOptionsAsBind() {
         String json = "{\"volumes\":{\"v\":{\"driver_opts\":{\"type\":\"tmpfs\",\"o\":\"size=1m, RBIND\",\"device\":\"/\"}}}}";
-        assertThat(check(json)).containsExactly("volume v: bind mount via driver_opts");
+        assertThat(check(json)).containsExactly(VOLUME_BIND);
     }
 
     @ParameterizedTest
@@ -310,13 +280,12 @@ class ComposeSecurityPolicyTest {
     }
 
     @Test
-    void allowsNamedVolumesRelativePathsInsideTheDirectoryAndHarmlessSettings() {
+    void allowsNamedVolumesTmpfsAndHarmlessSettings() {
         String json = """
                 {"services":{"x":{"image":"nginx","privileged":false,"cap_add":[],"pid":"service:y","network_mode":"bridge",
                   "volumes":[{"type":"volume","source":"data","target":"/data"},
-                             {"type":"bind","source":"%s/repo/conf","target":"/conf"},
                              {"type":"tmpfs","target":"/tmp"}]}},
-                 "volumes":{"data":{"driver":"local"}}}""".formatted(dir);
+                 "volumes":{"data":{"driver":"local"}}}""";
         assertThat(check(json)).isEmpty();
     }
 

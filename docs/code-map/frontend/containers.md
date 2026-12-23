@@ -1,6 +1,7 @@
 # Code map: frontend containers
 
 - frontend/src/features/containers/{api.ts,index.ts}: container list and lifecycle action hooks (start, stop, restart, pause, kill, ...)
+- frontend/src/features/containers/api.test.ts: error texts of the container lifecycle actions
 - frontend/src/features/containers/{ContainersPage.tsx,ContainersPage.css,ContainersPage.test.tsx}: `/environments/:id/containers` table with pinned row actions, CVE badge, `?deployment=` filter
 - frontend/src/features/containers/{CreateContainerDialog.tsx,CreateContainerDialog.css,ContainerResourcesDialog.tsx,containerForm.ts,containerFixture.ts}: create and edit container forms
 - frontend/src/features/containers/{containerForm.test.ts,CreateResources.test.tsx,EditContainer.test.tsx}: container form, create resources and edit container tests

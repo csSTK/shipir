@@ -115,3 +115,11 @@ test.describe('table column layout at 375px', () => {
     expect(state!.x + state!.width).toBeLessThanOrEqual(actions!.x + 1)
   })
 })
+
+test('a refused start of a container that mounts from the server says that an administrator is needed', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('POST', '/api/hosts/a/containers/c2/start', { status: 403, body: { code: 'ADMIN_REQUIRED', message: 'x' } })
+  await page.goto('/environments/a/containers')
+  await page.getByRole('button', { name: 'Start old' }).click()
+  await expect(page.getByRole('alert')).toContainText('only an administrator can start or restart it')
+})

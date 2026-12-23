@@ -46,7 +46,7 @@ class ComposeSecurityPolicyExternalVolumesTest {
         files.write(host, "web", "services: {}\n", null);
         execution = mock(ComposeExecutionService.class);
         volumes = mock(VolumeService.class);
-        policy = new ComposeSecurityPolicy(execution, files, volumes, org.mockito.Mockito.mock(dev.bethge.shipir.docker.client.NetworkService.class));
+        policy = new ComposeSecurityPolicy(execution, files, volumes, mock(dev.bethge.shipir.docker.client.NetworkService.class), mock(dev.bethge.shipir.docker.client.ContainerService.class), mock(dev.bethge.shipir.host.ProxyImageGuard.class));
     }
 
     private void config(String volumesJson) {
@@ -141,5 +141,39 @@ class ComposeSecurityPolicyExternalVolumesTest {
         config("{\"a\":{\"name\":\"" + name + "\"}}");
         when(volumes.list(host, endpoint)).thenReturn(List.of());
         assertThat(run()).isEmpty();
+    }
+
+    // ---- the real options of an existing volume (also one of the deployment's own) ----
+
+    private void existing(String name) {
+        config("{\"d\":{\"name\":\"" + name + "\"}}");
+        when(volumes.list(host, endpoint)).thenReturn(List.of(new VolumeDto(name, "local", "/x", null, false, "web")));
+    }
+
+    @Test
+    void deniesAnOwnExistingVolumeThatReachesTheHost() {
+        existing("web_data");
+        when(volumes.grantsHostAccess(host, endpoint, "web_data")).thenReturn(true);
+        assertThat(run()).singleElement().asString().startsWith("volume d: ").contains("web_data")
+                .doesNotContain(ComposeSecurityPolicy.REMOTE_BIND_MARKER);
+    }
+
+    @Test
+    void allowsPlainExistingAndNotYetExistingVolumes() {
+        existing("web_data");
+        assertThat(run()).isEmpty();
+        verify(volumes).grantsHostAccess(host, endpoint, "web_data");
+
+        config("{\"d\":{\"name\":\"web_new\"}}");
+        assertThat(run()).isEmpty();
+        verify(volumes, never()).grantsHostAccess(host, endpoint, "web_new");
+    }
+
+    @Test
+    void refusesTheRunWhenAnExistingVolumeCannotBeInspected() {
+        existing("web_data");
+        when(volumes.grantsHostAccess(host, endpoint, "web_data")).thenThrow(new dev.bethge.shipir.docker.DockerConnectionException(
+                dev.bethge.shipir.docker.DockerErrorCode.UNREACHABLE, "down", null));
+        assertThatThrownBy(this::run).isInstanceOf(dev.bethge.shipir.compose.execution.ComposeExecutionException.class);
     }
 }

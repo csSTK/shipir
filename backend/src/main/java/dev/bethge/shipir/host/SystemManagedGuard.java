@@ -21,9 +21,14 @@ import dev.bethge.shipir.docker.dto.VolumeDto;
 import dev.bethge.shipir.permission.CurrentAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -32,6 +37,7 @@ import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * The managed proxy deployment is system-managed: its containers and volumes (certificate keys, DNS config) are
@@ -43,7 +49,7 @@ import java.util.stream.Stream;
  * caller gets a 502, not access.
  */
 @Component
-class SystemManagedGuard {
+class SystemManagedGuard implements ProxyImageGuard {
 
     private static final Logger log = LoggerFactory.getLogger(SystemManagedGuard.class);
 
@@ -59,9 +65,14 @@ class SystemManagedGuard {
     private final DockerHostRepository hosts;
     private final HostEndpointResolver endpoints;
 
+    /** Shipir's stacks directory, where the deployment directories lie. */
+    private final Path stacksDir;
+
     SystemManagedGuard(ManagedDeploymentLookup managed, CurrentAccess access, ContainerService containers,
                        VolumeService volumes, NetworkService networks, ImageService images,
-                       DockerHostRepository hosts, HostEndpointResolver endpoints) {
+                       DockerHostRepository hosts, HostEndpointResolver endpoints,
+                       @Value("${shipir.stacks.base-dir:./data/stacks}") Path stacksDir) {
+        this.stacksDir = stacksDir.toAbsolutePath().normalize();
         this.networks = networks;
         this.images = images;
         this.managed = managed;
@@ -100,6 +111,46 @@ class SystemManagedGuard {
             return;
         }
         requireNotSystemManaged(hostId, details);
+    }
+
+    /**
+     * 403 ADMIN_REQUIRED when a non-ADMIN would have Docker start a container that mounts from Shipir's stacks directory,
+     * or from a place that cannot be told: the daemon resolves a bind source again at every start and follows symlinks,
+     * which deployments can create there. Unlike the rest of this guard it concerns every container of the host; one that
+     * does not exist is left to the action to report. Docker's own restart policy does not pass through here.
+     */
+    void requireNoStacksBind(UUID hostId, String containerId) {
+        if (access.isAdmin()) {
+            return;
+        }
+        List<String> sources;
+        try {
+            sources = call(hostId, (id, endpoint) -> containers.bindSources(id, endpoint, containerId));
+        } catch (NotFound e) {
+            return;
+        }
+        if (sources.stream().anyMatch(this::mayLieInStacks)) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "This container mounts a folder or file of a deployment from the server; only the ADMIN role may start it."
+                            + " Use a named volume or ask an admin.");
+        }
+    }
+
+    /** True for a path inside the stacks directory, and for one this cannot be decided for (fail closed). */
+    private boolean mayLieInStacks(String source) {
+        try {
+            Path path = Path.of(source);
+            if (!path.isAbsolute() || StreamSupport.stream(path.spliterator(), false).anyMatch(p -> p.toString().equals(".."))) {
+                return true;
+            }
+            return path.normalize().startsWith(stacksDir) || resolved(path).startsWith(resolved(stacksDir));
+        } catch (InvalidPathException | IOException e) {
+            return true;
+        }
+    }
+
+    private static Path resolved(Path path) throws IOException {
+        return Files.exists(path) ? path.toRealPath() : path.normalize();
     }
 
     /** 403 when the caller is not ADMIN and the volume is one of the proxy's ({@link #isProxyVolume}). */
@@ -279,9 +330,13 @@ class SystemManagedGuard {
      * reference that cannot be resolved or parsed gives 409 PROXY_IMAGE_UNRESOLVED.
      */
     void requireNotProxyImageReference(UUID hostId, String reference) {
-        if (access.isAdmin()) {
-            return;
+        if (!access.isAdmin() && isProxyImageReference(hostId, reference)) {
+            throw forbidden();
         }
+    }
+
+    @Override
+    public boolean isProxyImageReference(UUID hostId, String reference) {
         Set<String> protectedKeys = new HashSet<>();
         Stream.concat(storedProxyResources(hostId).images().stream(), ManagedProxyTemplateResources.images().stream())
                 .forEach(configured -> {
@@ -295,9 +350,7 @@ class SystemManagedGuard {
                     }
                 });
         ImageReference wanted = ImageReference.parse(reference);
-        if (wanted == null || protectedKeys.contains(wanted.key())) {
-            throw forbidden();
-        }
+        return wanted == null || protectedKeys.contains(wanted.key());
     }
 
     /** {@code repository@sha256:..} without a tag: no tag command can take such a name, so nothing needs protecting. */

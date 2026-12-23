@@ -386,6 +386,7 @@ function ServiceCard({
           </div>
         ))}
         </div>
+        {service.volumes.length > 0 && <p className="wz-hint">{t('ComposeWizard.serverFoldersNeedAdmin')}</p>}
         <Button variant="secondary" onClick={() => onChange({ volumes: [...service.volumes, { source: '', target: '', readOnly: false }] })}>
           {t('ComposeWizard.addVolumeToServiceN', { n })}
         </Button>

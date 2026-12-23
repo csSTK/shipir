@@ -2,7 +2,7 @@
   {
     "id": "nginx",
     "name": "Nginx",
-    "description": "Static web server. Serves the files in ./html on port 8080.",
+    "description": "Static web server on port 8080. Its files are kept in the volume nginx-html.",
     "env": [],
     "spec": {
       "services": [
@@ -19,11 +19,17 @@
           ],
           "volumes": [
             {
-              "source": "./html",
+              "source": "nginx-html",
               "target": "/usr/share/nginx/html",
-              "readOnly": true
+              "readOnly": false
             }
           ]
+        }
+      ],
+      "volumes": [
+        {
+          "name": "nginx-html",
+          "external": false
         }
       ]
     }
@@ -445,7 +451,7 @@
   {
     "id": "jellyfin",
     "name": "Jellyfin",
-    "description": "Media server for movies, shows and music. Open port 8096 after the first deploy. No media folder is mounted; add a bind mount for your library in the wizard.",
+    "description": "Media server for movies, shows and music. Open port 8096 after the first deploy. No media folder is mounted; an administrator can add a bind mount for your library in the wizard.",
     "env": [],
     "spec": {
       "services": [
@@ -1738,7 +1744,7 @@
   {
     "id": "plex",
     "name": "Plex",
-    "description": "Media server for movies, shows and music. Open port 32400/web after the first deploy. To claim the server, open http://localhost:32400/web on the host itself, or from another machine through an SSH tunnel (ssh -L 32400:localhost:32400 user@host) and open http://localhost:32400/web; a plain LAN address is not treated as local and cannot claim. A PLEX_CLAIM token is not offered here because it expires after 4 minutes, too short for a deploy. For remote access set ADVERTISE_IP (e.g. http://HOST-IP:32400) in the .env file. Host networking is not available here, so local network discovery (GDM, DLNA) is limited; add the server by IP in your Plex apps. Media uses a named volume; replace it with a bind mount for an existing library.",
+    "description": "Media server for movies, shows and music. Open port 32400/web after the first deploy. To claim the server, open http://localhost:32400/web on the host itself, or from another machine through an SSH tunnel (ssh -L 32400:localhost:32400 user@host) and open http://localhost:32400/web; a plain LAN address is not treated as local and cannot claim. A PLEX_CLAIM token is not offered here because it expires after 4 minutes, too short for a deploy. For remote access set ADVERTISE_IP (e.g. http://HOST-IP:32400) in the .env file. Host networking is not available here, so local network discovery (GDM, DLNA) is limited; add the server by IP in your Plex apps. Media uses a named volume; for an existing library, an administrator can replace it with a bind mount.",
     "env": [
       {
         "key": "TZ",
@@ -1804,7 +1810,7 @@
   {
     "id": "sonarr",
     "name": "Sonarr",
-    "description": "TV show manager that finds, downloads and organizes episodes. Open port 8989 after the first deploy. Config and media use named volumes; to use an existing library, replace the media volume with a bind mount in the wizard.",
+    "description": "TV show manager that finds, downloads and organizes episodes. Open port 8989 after the first deploy. Config and media use named volumes; to use an existing library, an administrator can replace the media volume with a bind mount in the wizard.",
     "env": [
       {
         "key": "PUID",
@@ -1890,7 +1896,7 @@
   {
     "id": "radarr",
     "name": "Radarr",
-    "description": "Movie manager that finds, downloads and organizes films. Open port 7878 after the first deploy. Config and media use named volumes; to use an existing library, replace the media volume with a bind mount in the wizard.",
+    "description": "Movie manager that finds, downloads and organizes films. Open port 7878 after the first deploy. Config and media use named volumes; to use an existing library, an administrator can replace the media volume with a bind mount in the wizard.",
     "env": [
       {
         "key": "PUID",
@@ -1976,7 +1982,7 @@
   {
     "id": "navidrome",
     "name": "Navidrome",
-    "description": "Music streaming server compatible with Subsonic apps. Open port 4533 after the first deploy and create the admin user on first visit. Music uses a named volume; replace it with a bind mount for an existing library.",
+    "description": "Music streaming server compatible with Subsonic apps. Open port 4533 after the first deploy and create the admin user on first visit. Music uses a named volume; for an existing library, an administrator can replace it with a bind mount.",
     "env": [
       {
         "key": "ND_LOGLEVEL",
@@ -2043,7 +2049,7 @@
   {
     "id": "audiobookshelf",
     "name": "Audiobookshelf",
-    "description": "Audiobook and podcast server. Open port 13378 after the first deploy and create the root user on first visit. Libraries use named volumes; replace them with bind mounts for existing files.",
+    "description": "Audiobook and podcast server. Open port 13378 after the first deploy and create the root user on first visit. Libraries use named volumes; for existing files, an administrator can replace them with bind mounts.",
     "env": [
       {
         "key": "TZ",

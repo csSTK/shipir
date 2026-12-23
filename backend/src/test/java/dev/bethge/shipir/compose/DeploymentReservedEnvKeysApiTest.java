@@ -3,7 +3,6 @@ package dev.bethge.shipir.compose;
 import com.jayway.jsonpath.JsonPath;
 import dev.bethge.shipir.common.security.SecretCipher;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
-import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.streaming.ComposeOutputStreamService;
 import org.junit.jupiter.api.Test;
@@ -35,8 +34,6 @@ class DeploymentReservedEnvKeysApiTest extends DeploymentTestBase {
     ComposeOutputStreamService streams;
     @Autowired
     SecretCipher cipher;
-    @MockitoBean
-    ContainerService containers;
 
     private String create(Login l) throws Exception {
         when(streams.start(any())).thenReturn((Consumer<String>) line -> { });

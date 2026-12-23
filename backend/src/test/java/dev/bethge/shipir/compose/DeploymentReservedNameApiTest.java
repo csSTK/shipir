@@ -1,6 +1,5 @@
 package dev.bethge.shipir.compose;
 
-import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,8 +23,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class DeploymentReservedNameApiTest extends DeploymentTestBase {
 
-    @MockitoBean
-    ContainerService containers;
 
     private static final String ADOPT_BODY = "{\"yaml\":\"services:\\n  web:\\n    image: nginx\\n\"}";
 

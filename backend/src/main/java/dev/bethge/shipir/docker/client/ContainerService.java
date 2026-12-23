@@ -88,6 +88,14 @@ public interface ContainerService {
     List<String> hostLevelSettings(UUID hostId, DockerEndpoint endpoint, String id);
 
     /**
+     * Places of the Docker host's filesystem the container mounts: bind mounts as requested and as the daemon shows
+     * them, and the device of every mounted volume that binds a host path. An empty string stands for a place that
+     * cannot be told. Docker resolves these again at every start, following symlinks. Throws
+     * {@code DockerConnectionException}, NOT_FOUND if unknown.
+     */
+    List<String> bindSources(UUID hostId, DockerEndpoint endpoint, String id);
+
+    /**
      * Cleans up after a recreate that was cut short (Shipir died between renaming the old container to
      * {@code <name>-shipir-old-<8 hex>} and finishing). The recreate appends {@code -r} to that name when the old
      * container was running, which is how the prior state survives a crash (leftovers without it, e.g. from before this

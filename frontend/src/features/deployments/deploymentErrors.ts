@@ -1,6 +1,22 @@
 import { ApiError } from '../../shared/api/client.ts'
 import i18n from 'i18next'
 
+/** Recognisable parts of the policy's detail lines that get a reason and next step of their own. */
+const FILE_SOURCE_REFUSALS: [RegExp, () => string][] = [
+  [/ secret \S+ from a file needs the ADMIN role/, () => i18n.t('deployments:deploymentErrors.secretFromFileDenied')],
+  [/ config \S+ from a file needs the ADMIN role/, () => i18n.t('deployments:deploymentErrors.configFromFileDenied')],
+]
+const ADMIN_REFUSALS: [RegExp, () => string][] = [
+  ...FILE_SOURCE_REFUSALS,
+  [/the existing volume \S+ reaches files of the server/, () => i18n.t('deployments:deploymentErrors.existingVolumeDenied')],
+  [/an image of the managed proxy/, () => i18n.t('deployments:deploymentErrors.proxyImageBuildDenied')],
+  [/cannot be checked against the managed proxy/, () => i18n.t('deployments:deploymentErrors.proxyImageUncheckedDenied')],
+]
+
+function explanations(refusals: [RegExp, () => string][], details: string[]): string[] {
+  return refusals.filter(([marker]) => details.some((line) => marker.test(line))).map(([, text]) => text())
+}
+
 /** Maps deployment API failures to short user-facing messages. */
 export function describeDeploymentError(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
@@ -67,7 +83,20 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
           ...(error.details ?? []),
         ].join(' ')
       case 'REMOTE_BIND_MOUNT_DENIED':
-        return [i18n.t('deployments:deploymentErrors.remoteBindMountDenied'), ...(error.details ?? [])].join(' ')
+        // the file is fine here, old containers are not: advising a named volume would mislead
+        if (error.details?.some((line) => line.includes('still mounts files of the server'))) {
+          return [i18n.t('deployments:deploymentErrors.serverMountStillAttached'), ...error.details].join(' ')
+        }
+        return [
+          i18n.t('deployments:deploymentErrors.remoteBindMountDenied'),
+          ...explanations(FILE_SOURCE_REFUSALS, error.details ?? []),
+          ...(error.details ?? []),
+        ].join(' ')
+      case 'ADMIN_REQUIRED': {
+        const reasons = explanations(ADMIN_REFUSALS, error.details ?? [])
+        if (reasons.length === 0) return i18n.t('deployments:deploymentErrors.youAreNotAllowedTo')
+        return [...reasons, ...(error.details ?? [])].join(' ')
+      }
       case 'FILE_TOO_LARGE':
         return i18n.t('deployments:deploymentErrors.theDeploymentFileIsTooLarge')
       case 'HOST_NOT_FOUND':

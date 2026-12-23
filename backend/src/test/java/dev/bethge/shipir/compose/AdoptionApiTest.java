@@ -1,7 +1,6 @@
 package dev.bethge.shipir.compose;
 
 import dev.bethge.shipir.compose.execution.ComposeCommand;
-import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,8 +59,6 @@ class AdoptionApiTest extends DeploymentTestBase {
         registry.add("shipir.compose.adopt-allowed-dirs[1]", SYMLINKED_BASE::toString);
     }
 
-    @MockitoBean
-    ContainerService containers;
 
     private String url(String project) {
         return "/api/hosts/" + hostId + "/deployments/" + project + "/adopt";

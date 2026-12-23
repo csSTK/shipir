@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Assumptions;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,6 +22,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AdoptionRealDockerTest extends DeploymentTestBase {
 
     private static final String PROJECT = "shipir-adopt-it";
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.bethge.shipir.docker.DockerHostConnectionManager connections;
+
+    /** This class is about the real daemon, so the base class' container mock forwards to the real service. */
+    @BeforeEach
+    void useRealContainers() {
+        var real = new dev.bethge.shipir.docker.client.ContainerServiceImpl(connections);
+        doAnswer(delegatesTo(real)).when(containers).listContainers(any(), any());
+        doAnswer(delegatesTo(real)).when(containers).inspect(any(), any(), any());
+    }
 
     private String run(String... args) throws Exception {
         Process p = new ProcessBuilder(args).redirectErrorStream(true).start();

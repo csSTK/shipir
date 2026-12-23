@@ -47,7 +47,7 @@ class ComposeSecurityPolicyNetworksTest {
         files.write(host, "web", "services: {}\n", null);
         execution = mock(ComposeExecutionService.class);
         networks = mock(NetworkService.class);
-        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class), networks);
+        policy = new ComposeSecurityPolicy(execution, files, mock(VolumeService.class), networks, mock(dev.bethge.shipir.docker.client.ContainerService.class), mock(dev.bethge.shipir.host.ProxyImageGuard.class));
     }
 
     private void config(String networksJson) {

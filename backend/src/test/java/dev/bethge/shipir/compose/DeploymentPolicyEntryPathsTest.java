@@ -6,7 +6,6 @@ import dev.bethge.shipir.ai.tools.ToolContext;
 import dev.bethge.shipir.ai.tools.ToolResult;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
-import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.git.GitCheckout;
 import dev.bethge.shipir.git.GitRepositoryService;
@@ -41,8 +40,6 @@ class DeploymentPolicyEntryPathsTest extends DeploymentTestBase {
 
     private static final String PRIVILEGED = "services:\n  x:\n    image: alpine\n    privileged: true\n";
 
-    @MockitoBean
-    ContainerService containers;
     @MockitoBean
     GitRepositoryService git;
     @Autowired

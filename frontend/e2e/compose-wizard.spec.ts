@@ -53,6 +53,9 @@ test('operator builds a two-service deployment in the wizard, previews it and cr
   await page.getByRole('group', { name: 'Service 1' }).getByRole('checkbox', { name: 'front' }).check()
 
   await openAdvanced(page, 2)
+  await page.getByRole('button', { name: 'Add volume to service 2' }).click()
+  await expect(page.getByText('Only administrators can mount server folders')).toBeVisible()
+  await page.getByRole('button', { name: 'Remove service 2 mount 1' }).click()
   await page.getByRole('button', { name: 'Add env var to service 2' }).click()
   await page.getByLabel('Service 2 env 1 name').fill('POSTGRES_PASSWORD')
   await page.getByRole('group', { name: 'Service 2' }).getByLabel('From deployment variable').check()

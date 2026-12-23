@@ -103,6 +103,7 @@
   "api.theContainerIsNotIn": "The container is not in a state that allows this action. The list was refreshed.",
   "api.thisContainerNoLongerExists": "This container no longer exists.",
   "api.theContainerIdentifierIsInvalid": "The container identifier is invalid.",
+  "api.onlyAdminMayStartServerMount": "This container uses a folder or file from the server, so only an administrator can start or restart it.",
   "api.youAreNotAllowedTo": "You are not allowed to access container files.",
   "api.theActionFailedTryAgain": "The action failed. Try again.",
   "api.theContainerCouldNotBe": "The container could not be recreated; the original container was restored. Check the image and settings.",

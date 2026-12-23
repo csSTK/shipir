@@ -68,6 +68,8 @@ class ComposeSecurityPolicyRealConfigShapeTest {
 
         Path deploymentDir = files.deploymentDir(hostId, name);
         assertThat(ComposeSecurityPolicy.violationsOf(config, deploymentDir))
-                .containsExactlyInAnyOrder("a: bind mount /", "a: docker.sock mount");
+                .containsExactlyInAnyOrder("a: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + ": /",
+                        "a: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + ": " + deploymentDir + "/data",
+                        "a: " + ComposeSecurityPolicy.REMOTE_BIND_MARKER + ": /var/run/docker.sock");
     }
 }

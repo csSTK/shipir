@@ -507,6 +507,7 @@ public class HostResourcesService {
     void startContainer(UUID hostId, String containerId) {
         validateResourceId(containerId);
         requireContainerOperate(hostId, containerId);
+        systemManaged.requireNoStacksBind(hostId, containerId);
         call(hostId, (id, endpoint) -> {
             containers.startContainer(id, endpoint, containerId);
             return null;
@@ -528,6 +529,7 @@ public class HostResourcesService {
     void restartContainer(UUID hostId, String containerId, String timeout) {
         validateResourceId(containerId);
         requireContainerOperate(hostId, containerId);
+        systemManaged.requireNoStacksBind(hostId, containerId);
         int seconds = parseTimeout(timeout);
         call(hostId, (id, endpoint) -> {
             containers.restartContainer(id, endpoint, containerId, seconds);

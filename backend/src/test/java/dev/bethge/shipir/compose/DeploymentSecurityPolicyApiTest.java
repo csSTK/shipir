@@ -49,14 +49,39 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
     @ParameterizedTest
     @ValueSource(strings = {
             "privileged: true", "cap_add: [SYS_ADMIN]", "pid: host", "ipc: host", "network_mode: host",
-            "devices: ['/dev/sda:/dev/sda']", "security_opt: ['seccomp:unconfined']", "userns_mode: host",
-            "volumes: [{type: bind, source: /, target: /host}]",
-            "volumes: [{type: bind, source: /var/run/docker.sock, target: /var/run/docker.sock}]"})
+            "devices: ['/dev/sda:/dev/sda']", "security_opt: ['seccomp:unconfined']", "userns_mode: host"})
     void operatorCannotCreateDeploymentWithHostLevelSetting(String setting) throws Exception {
         Login op = login("operator");
         String yaml = "services:\n  x:\n    image: alpine\n    " + setting + "\n";
         mvc.perform(op.write(post(url()).contentType(APPLICATION_JSON).content(body("evil", yaml))))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/", "/var/run/docker.sock", "./data"})
+    void operatorCannotCreateDeploymentWithABindMount(String source) throws Exception {
+        String yaml = "services:\n  x:\n    image: alpine\n    volumes:\n      - {type: bind, source: " + source + ", target: /d}\n";
+        mvc.perform(login("operator").write(post(url()).contentType(APPLICATION_JSON).content(body("evil", yaml))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("REMOTE_BIND_MOUNT_DENIED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+    }
+
+    @Test
+    void operatorWhoDroppedTheMountsIsToldToStopTheDeploymentFirst() throws Exception {
+        org.mockito.Mockito.when(containers.listContainers(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(new dev.bethge.shipir.docker.dto.ContainerDto("c1", "evil-x-1", "alpine", "running", "up",
+                        null, null, List.of(), "evil", "x", null, null)));
+        org.mockito.Mockito.when(containers.bindSources(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("c1"))).thenReturn(List.of("/srv/data"));
+        org.mockito.Mockito.when(containers.inspect(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("c1"))).thenReturn(new dev.bethge.shipir.docker.dto.ContainerDetailsDto("c1", "evil-x-1",
+                "alpine", "running", null, null, 0, null, List.of(), List.of(), false, false, List.of(), List.of(),
+                java.util.Map.of(), List.of(), List.of(), null, "evil", "x"));
+        mvc.perform(login("operator").write(post(url()).contentType(APPLICATION_JSON)
+                        .content(body("evil", "services:\n  x:\n    image: alpine\n"))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("REMOTE_BIND_MOUNT_DENIED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("stop it first")));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
     }
 
@@ -157,7 +182,7 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
         Login op = login("operator");
         UUID id = create(op, "upd", YAML);
         mvc.perform(op.write(put(url() + "/" + id).contentType(APPLICATION_JSON).content(body(null, ROOT_MOUNT))))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("REMOTE_BIND_MOUNT_DENIED"));
         assertThat(files.readCompose(hostId, "upd")).contains(YAML);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_versions", Integer.class)).isEqualTo(1);
     }
@@ -371,7 +396,7 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
         assertThat(jdbc.queryForObject("SELECT graph_hash FROM deployment_versions WHERE deployment_id = ? AND deployed_at IS NOT NULL", String.class, id)).isNull();
         commands.clear();
         assertThatThrownBy(() -> runs.webhookTrigger(id))
-                .isInstanceOfSatisfying(DeploymentException.class, e -> assertThat(e.code()).isEqualTo("ADMIN_REQUIRED"));
+                .isInstanceOfSatisfying(DeploymentException.class, e -> assertThat(e.code()).isEqualTo("REMOTE_BIND_MOUNT_DENIED"));
         assertThat(commands).doesNotContain(ComposeCommand.PULL, ComposeCommand.UP);
     }
 

@@ -580,7 +580,7 @@ public class DeploymentService {
         }
         if (violations.stream().anyMatch(v -> v.contains(ComposeSecurityPolicy.REMOTE_BIND_MARKER))) {
             throw new DeploymentException(HttpStatus.FORBIDDEN, "REMOTE_BIND_MOUNT_DENIED",
-                    "Bind mounts are not allowed on a remote host without the ADMIN role; use a named volume", violations);
+                    "Bind mounts (folders or files from the server) need the ADMIN role; use a named volume or ask an admin", violations);
         }
         if (!violations.isEmpty()) {
             throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",

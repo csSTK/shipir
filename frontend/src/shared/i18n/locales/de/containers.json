@@ -103,6 +103,7 @@
   "api.theContainerIsNotIn": "Der Container ist in einem Zustand, der diese Aktion nicht erlaubt. Die Liste wurde aktualisiert.",
   "api.thisContainerNoLongerExists": "Dieser Container existiert nicht mehr.",
   "api.theContainerIdentifierIsInvalid": "Die Container-ID ist ungültig.",
+  "api.onlyAdminMayStartServerMount": "Dieser Container nutzt einen Ordner oder eine Datei vom Server. Nur ein Administrator kann ihn starten oder neu starten.",
   "api.youAreNotAllowedTo": "Du darfst nicht auf Container-Dateien zugreifen.",
   "api.theActionFailedTryAgain": "Die Aktion ist fehlgeschlagen. Versuche es erneut.",
   "api.theContainerCouldNotBe": "Der Container konnte nicht neu erstellt werden; der ursprüngliche Container wurde wiederhergestellt. Prüfe das Image und die Einstellungen.",

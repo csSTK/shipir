@@ -67,6 +67,8 @@ export function describeActionError(error: unknown): string {
         return i18n.t('containers:api.thisContainerNoLongerExists')
       case 'INVALID_RESOURCE_ID':
         return i18n.t('containers:api.theContainerIdentifierIsInvalid')
+      case 'ADMIN_REQUIRED': // start/restart of a container that mounts from the server
+        return i18n.t('containers:api.onlyAdminMayStartServerMount')
     }
     if (error.status === 403) return i18n.t('containers:api.youAreNotAllowedTo')
     if (error.status === 502 || error.code === 'HOST_NOT_FOUND') return describeResourceError(error)

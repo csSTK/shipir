@@ -210,6 +210,15 @@ describe('wizard domain section', () => {
     expect(screen.getByLabelText('Service 1 port 1 host')).toBeInTheDocument()
   })
 
+  it('says that mounting a server folder needs an administrator', () => {
+    serve({ visible: false })
+    open()
+    fireEvent.click(screen.getByText('Advanced options'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add volume to service 1' }))
+    expect(screen.getByText(/only administrators/i)).toBeVisible()
+    expect(screen.getByLabelText('Service 1 mount 1 source')).not.toHaveAttribute('placeholder', expect.stringContaining('./'))
+  })
+
   it('starts with the advanced sections closed and opens them for seeded content or invalid fields', () => {
     serve({ visible: false })
     open()

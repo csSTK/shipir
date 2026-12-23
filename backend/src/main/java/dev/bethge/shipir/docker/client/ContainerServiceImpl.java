@@ -691,6 +691,12 @@ public class ContainerServiceImpl implements ContainerService {
     }
 
     @Override
+    public List<String> bindSources(UUID hostId, DockerEndpoint endpoint, String id) {
+        return calls.call(hostId, endpoint,
+                client -> ContainerServiceBindSources.find(client, client.inspectContainerCmd(id).exec()));
+    }
+
+    @Override
     public List<RecreateLeftoverAction> reconcileRecreateLeftovers(UUID hostId, DockerEndpoint endpoint) {
         return calls.call(hostId, endpoint, client -> {
             List<RecreateLeftoverAction> actions = new ArrayList<>();

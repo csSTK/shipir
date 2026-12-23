@@ -25,7 +25,7 @@ class TemplateDataPathsTest {
 
     /** template id -> service -> container paths that must be mounted writable (not read-only). */
     private static final Map<String, Map<String, Set<String>>> DATA_PATHS = Map.ofEntries(
-            Map.entry("nginx", Map.of("web", Set.of())), // docs; static files from a read-only bind, nothing to persist
+            Map.entry("nginx", Map.of("web", Set.of("/usr/share/nginx/html"))), // docs; the static files, in a named volume
             Map.entry("postgres", Map.of("db", Set.of("/var/lib/postgresql/data"))), // inspect
             Map.entry("redis", Map.of("cache", Set.of("/data"))), // inspect
             Map.entry("mariadb", Map.of("db", Set.of("/var/lib/mysql"))), // inspect

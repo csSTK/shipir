@@ -9,6 +9,7 @@ import dev.bethge.shipir.compose.execution.ComposeExecutionService;
 import dev.bethge.shipir.compose.execution.ComposeOptions;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
+import dev.bethge.shipir.docker.client.ContainerService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -80,6 +81,9 @@ abstract class DeploymentTestBase {
     ComposeFileRepository files;
     @MockitoBean
     ComposeExecutionService execution;
+    /** The policy asks for the host's containers; tests must not see those of the developer's own daemon. */
+    @MockitoBean
+    ContainerService containers;
 
     protected UUID hostId;
     protected final List<ComposeCommand> commands = new CopyOnWriteArrayList<>();

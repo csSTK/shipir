@@ -8,13 +8,20 @@ import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.compose.file.ComposeGraphHasher;
 import dev.bethge.shipir.common.util.ReservedNames;
+import dev.bethge.shipir.compose.DeploymentException;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
+import dev.bethge.shipir.docker.DockerErrorCode;
+import dev.bethge.shipir.docker.client.ContainerService;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
+import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.VolumeDto;
+import dev.bethge.shipir.host.ProxyImageGuard;
 import dev.bethge.shipir.docker.client.NetworkService;
 import dev.bethge.shipir.docker.client.VolumeService;
 import dev.bethge.shipir.docker.dto.NetworkDto;
 import dev.bethge.shipir.docker.dto.NetworkCreateSpec;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,6 +33,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
@@ -37,13 +45,16 @@ import java.util.UUID;
  * container creation (privileged, host networking, bind mounts need ADMIN) and evaluates the parsed output of
  * {@code docker compose config --format json}, never the raw text, so anchors, {@code extends} and {@code include} cannot
  * hide a setting. Networks: no predefined {@code host}/{@code none}, driver bridge only, external or named networks must belong to this project (shipr-miho.5). Denied for non-ADMIN: {@code privileged}, {@code cap_add}, {@code pid}/{@code ipc}/{@code network_mode}
- * {@code host}, {@code devices}, {@code security_opt}, {@code userns_mode}, bind mounts outside the deployment directory
- * (including the Docker socket), {@code use_api_socket}, {@code uts}/{@code cgroup} host, {@code cgroup_parent},
+ * {@code host}, {@code devices}, {@code security_opt}, {@code userns_mode}, every bind mount (also via volume
+ * {@code driver_opts}, and {@code secrets}/{@code configs} with {@code file:} that a service mounts, which compose bind-mounts),
+ * existing containers or volumes of the deployment that already reach the host's files, {@code use_api_socket}, {@code uts}/{@code cgroup} host, {@code cgroup_parent},
  * {@code device_cgroup_rules}, {@code gpus}, device reservations, {@code container:} namespaces, {@code volumes_from}, build
  * {@code privileged}/{@code network: host}/{@code entitlements} and build {@code context}/{@code dockerfile}/{@code additional_contexts}
- * outside the directory ({@code sysctls} and {@code group_add} are allowed by decision), and named volumes outside the allowlist (driver local or unset; no {@code driver_opts.type}, tmpfs, or a bind inside the directory; any other driver or filesystem type such as nfs, cifs, fuse.* is denied, shipr-kqbc.19), plus {@code secrets}/{@code configs} files outside the
- * deployment directory and (see {@link ComposeFilePolicy}) {@code env_file}/{@code include}/{@code extends} paths outside it. Named volumes
- * and paths inside the deployment directory stay allowed. Callers decide who is ADMIN; this class only evaluates.
+ * outside the directory ({@code sysctls} and {@code group_add} are allowed by decision), a building service tagged as an image of
+ * the managed proxy, and named volumes outside the allowlist (driver local or unset; no {@code driver_opts.type}, or tmpfs; any
+ * other driver or filesystem type such as nfs, cifs, fuse.* is denied, shipr-kqbc.19), plus {@code secrets}/{@code configs} files
+ * outside the deployment directory and (see {@link ComposeFilePolicy}) {@code env_file}/{@code include}/{@code extends} paths
+ * outside it. Named volumes stay allowed. Callers decide who is ADMIN; this class only evaluates.
  */
 @Service
 public class ComposeSecurityPolicy {
@@ -55,8 +66,13 @@ public class ComposeSecurityPolicy {
     private final VolumeService volumeService;
     private final NetworkService networkService;
 
+    private final ContainerService containerService;
+    private final ProxyImageGuard proxyImages;
+
     public ComposeSecurityPolicy(ComposeExecutionService execution, ComposeFileRepository files, VolumeService volumeService,
-                                 NetworkService networkService) {
+                                 NetworkService networkService, ContainerService containerService, ProxyImageGuard proxyImages) {
+        this.containerService = containerService;
+        this.proxyImages = proxyImages;
         this.execution = execution;
         this.files = files;
         this.volumeService = volumeService;
@@ -69,6 +85,8 @@ public class ComposeSecurityPolicy {
      *
      * @param composeFile compose file inside the deployment directory (Git checkout); null = the default file
      * @throws ComposeExecutionException if compose cannot run or its output cannot be read (fail closed)
+     * @throws DeploymentException 403 {@code REMOTE_BIND_MOUNT_DENIED} if the file is fine but containers of the
+     *         deployment still reach the server's files
      */
     public List<String> violations(UUID hostId, String deploymentName, DockerEndpoint endpoint, Path composeFile) {
         ComposeProcessResult result = execution.execute(hostId, deploymentName, ComposeCommand.CONFIG_JSON, endpoint,
@@ -77,12 +95,16 @@ public class ComposeSecurityPolicy {
             throw new ComposeExecutionException("docker compose config failed", null);
         }
         Path allowedDir = files.deploymentDir(hostId, deploymentName);
-        // fail closed: anything but the Shipir machine's own socket is a remote filesystem (e.g. a future agent connection)
-        boolean remote = !(endpoint instanceof DockerEndpoint.Local);
-        List<String> violations = new ArrayList<>(violationsOf(parse(result.output()), allowedDir, remote));
-        violations.addAll(volumeOwnershipViolations(hostId, deploymentName, endpoint, namedVolumes(parse(result.output()))));
-        violations.addAll(networkOwnershipViolations(hostId, deploymentName, endpoint, namedNetworks(parse(result.output())), networkModeNames(parse(result.output()))));
+        JsonNode config = parse(result.output());
+        List<String> violations = new ArrayList<>(violationsOf(config, allowedDir));
+        violations.addAll(volumeViolationsOnHost(hostId, deploymentName, endpoint, namedVolumes(config)));
+        violations.addAll(networkOwnershipViolations(hostId, deploymentName, endpoint, namedNetworks(config), networkModeNames(config)));
+        violations.addAll(proxyImageViolations(hostId, config));
         violations.addAll(ComposeFilePolicy.violations(composeFileOf(allowedDir, composeFile), allowedDir, true));
+        // only a file that is otherwise fine gets this refusal: one that still names a mount is told what to change first
+        if (violations.isEmpty()) {
+            requireNoServerMountAttached(hostId, deploymentName, endpoint);
+        }
         return violations;
     }
 
@@ -150,6 +172,9 @@ public class ComposeSecurityPolicy {
      * does not exist yet is fine. The label is read through the {@code docker/} abstraction; if it cannot be read the check
      * fails closed (an exception, never "allowed").
      *
+     * <p>An existing volume of this deployment must also be plain storage: its real driver options count, not only those in
+     * the file (an ADMIN's earlier deploy may have created it as a bind of a host folder). Fails closed if it cannot be inspected.
+     *
      * <p><b>Residual risk (shipr-kqbc.52):</b> this is a time-of-check/time-of-use check. A volume of a checked name that is
      * created (or relabelled) on the host after this check and before {@code docker compose} starts is not rechecked, so
      * someone with Docker access to the same host could race a foreign volume into the deployment. Same class as the graph
@@ -157,7 +182,7 @@ public class ComposeSecurityPolicy {
      * has already mounted it), Compose offers no lock, and creating volumes on the host already needs Docker access of
      * equal or higher trust than the non-ADMIN user.
      */
-    private List<String> volumeOwnershipViolations(UUID hostId, String deploymentName, DockerEndpoint endpoint, Map<String, NamedVolume> declared) {
+    private List<String> volumeViolationsOnHost(UUID hostId, String deploymentName, DockerEndpoint endpoint, Map<String, NamedVolume> declared) {
         if (declared.isEmpty()) {
             return List.of();
         }
@@ -179,6 +204,95 @@ public class ComposeSecurityPolicy {
                 violations.add("volume " + key + ": external volume " + volume.name() + " does not belong to this deployment");
             } else if (!volume.external() && found != null && !own) {
                 violations.add("volume " + key + ": volume " + volume.name() + " belongs to another deployment or is not managed by Compose");
+            } else if (found != null && grantsHostAccess(hostId, endpoint, volume.name())) {
+                violations.add("volume " + key + ": the existing volume " + volume.name()
+                        + " reaches files of the server through its driver options; only the ADMIN role may use it");
+            }
+        });
+        return violations;
+    }
+
+    private boolean grantsHostAccess(UUID hostId, DockerEndpoint endpoint, String volume) {
+        try {
+            return volumeService.grantsHostAccess(hostId, endpoint, volume);
+        } catch (DockerConnectionException e) {
+            throw new ComposeExecutionException("Volume " + volume + " cannot be inspected", e);
+        }
+    }
+
+    /**
+     * Compose carries mounts of an old container into its successor when the image declares a volume at that path, even if
+     * the file no longer names them: binds, and every volume that reaches the host's files (bind, overlay, block device,
+     * network share, plugin). So a non-ADMIN run is refused while a container of this project has one; stopping the
+     * deployment removes the containers. Fails closed if the host cannot be asked or a volume cannot be inspected.
+     * <p>Saving is refused too, not only running: stop runs {@code down} on the stored file without
+     * {@code --remove-orphans}, so the container of a service removed by a save would survive it.
+     */
+    private void requireNoServerMountAttached(UUID hostId, String deploymentName, DockerEndpoint endpoint) {
+        List<String> attached = new ArrayList<>();
+        try {
+            for (ContainerDto container : containerService.listContainers(hostId, endpoint)) {
+                if (!deploymentName.equals(container.composeProject())) {
+                    continue;
+                }
+                Set<String> mounts = new LinkedHashSet<>();
+                try {
+                    mounts.addAll(containerService.bindSources(hostId, endpoint, container.id()));
+                    for (ContainerDetailsDto.Mount mount : containerService.inspect(hostId, endpoint, container.id()).mounts()) {
+                        if (mount.name() != null && !mount.name().isEmpty()
+                                && grantsHostAccess(hostId, endpoint, mount.name())) {
+                            mounts.add("volume " + mount.name());
+                        }
+                    }
+                } catch (DockerConnectionException e) {
+                    if (e.getCode() == DockerErrorCode.NOT_FOUND) {
+                        continue; // removed meanwhile: nothing left to carry over
+                    }
+                    throw e;
+                }
+                if (!mounts.isEmpty()) {
+                    attached.add("container " + container.name() + ": " + STILL_MOUNTED_MARKER + ": " + String.join(", ", mounts));
+                }
+            }
+        } catch (DockerConnectionException e) {
+            throw new ComposeExecutionException("Containers cannot be checked: host unreachable", e);
+        }
+        if (!attached.isEmpty()) {
+            // same code as other bind mount refusals: automatic runs add their explanation by code
+            throw new DeploymentException(HttpStatus.FORBIDDEN, "REMOTE_BIND_MOUNT_DENIED",
+                    "The deployment is still running with a folder from the server mounted; stop it first, then save and deploy again",
+                    attached);
+        }
+    }
+
+    /**
+     * A build stores its result under {@code image} and {@code build.tags}. Under a reference of the managed proxy the next
+     * proxy deploy, which does not pull, would run it with the certificate volumes and DNS credentials. Using that image
+     * without building it stays allowed. Fails closed if the protected references cannot be determined.
+     */
+    private List<String> proxyImageViolations(UUID hostId, JsonNode config) {
+        List<String> violations = new ArrayList<>();
+        config.path("services").propertyStream().forEach(entry -> {
+            JsonNode build = entry.getValue().path("build");
+            if (!build.isObject()) {
+                return;
+            }
+            List<String> targets = new ArrayList<>();
+            targets.add(entry.getValue().path("image").asString(""));
+            build.path("tags").forEach(tag -> targets.add(tag.asString("")));
+            for (String target : targets) {
+                if (target.isBlank()) {
+                    continue;
+                }
+                try {
+                    if (proxyImages.isProxyImageReference(hostId, target)) {
+                        violations.add(entry.getKey() + ": build tags " + target
+                                + ", an image of the managed proxy; choose another name");
+                    }
+                } catch (RuntimeException e) {
+                    violations.add(entry.getKey() + ": build image " + target
+                            + " cannot be checked against the managed proxy's images; ask an admin");
+                }
             }
         });
         return violations;
@@ -196,7 +310,7 @@ public class ComposeSecurityPolicy {
     }
 
     /**
-     * Same ownership rule as {@link #volumeOwnershipViolations} for networks (shipr-miho.5): an {@code external: true} network
+     * Same ownership rule as {@link #volumeViolationsOnHost} for networks (shipr-miho.5): an {@code external: true} network
      * (or one with an explicit {@code name:} that already exists) must carry this project's {@code com.docker.compose.project}
      * label or Shipir's role label (set only on networks an ADMIN created through Shipir), so non-ADMIN cannot attach to another deployment's or a hand-made network by name (manual container
      * creation needs ADMIN for that). Networks an ADMIN created before the role label existed need ADMIN. {@link #NETWORK_OWNERSHIP_EXEMPT} skips the check. Fails closed if the host cannot be
@@ -399,12 +513,13 @@ public class ComposeSecurityPolicy {
     }
 
     /**
-     * Part of the violation text for a bind mount on a remote (TCP) host. Its paths refer to the remote filesystem, which
-     * Shipir cannot check against the deployment directory, so every bind mount (short or long syntax, relative or absolute,
-     * also via volume {@code driver_opts}) is denied there for non-ADMIN runs (decided shipr-kqbc.61). Callers map it to
-     * the error code {@code REMOTE_BIND_MOUNT_DENIED}.
+     * Part of the violation text for every bind mount of a non-ADMIN run, on every host: the Docker daemon resolves the
+     * source again at each container start and follows symlinks, so no check of the path can keep it where it was. Callers
+     * map it to the error code {@code REMOTE_BIND_MOUNT_DENIED} (the name dates from when only remote hosts were meant).
      */
-    public static final String REMOTE_BIND_MARKER = "bind mount not allowed on remote hosts";
+    public static final String REMOTE_BIND_MARKER = "bind mount needs the ADMIN role (use a named volume or ask an admin)";
+    /** Marks the detail lines about containers that still have such a mount; the UI recognises it. */
+    static final String STILL_MOUNTED_MARKER = "still mounts files of the server";
 
     /** True for boolean {@code true} and for the strings an interpolated value can leave behind ("true", "1", "yes", "on"). */
     private static boolean isTrue(JsonNode node) {
@@ -417,16 +532,11 @@ public class ComposeSecurityPolicy {
         return node.isNumber() && node.asInt(0) != 0;
     }
 
-    /** Evaluation for a LOCAL host. */
-    static List<String> violationsOf(JsonNode config, Path allowedDir) {
-        return violationsOf(config, allowedDir, false);
-    }
-
     /**
-     * Pure evaluation of a resolved compose configuration; {@code allowedDir} is where bind mounts may point on a LOCAL
-     * host, {@code remote} (TCP host) denies every bind mount instead.
+     * Pure evaluation of a resolved compose configuration; {@code allowedDir} is the deployment directory, where secrets,
+     * configs and build contexts must lie.
      */
-    static List<String> violationsOf(JsonNode config, Path allowedDir, boolean remote) {
+    static List<String> violationsOf(JsonNode config, Path allowedDir) {
         List<String> violations = new ArrayList<>();
         Path allowed = real(allowedDir);
         if (allowed == null) {
@@ -485,18 +595,11 @@ public class ComposeSecurityPolicy {
                 violations.add(service + ": userns_mode");
             }
             for (JsonNode volume : s.path("volumes")) {
-                if (!"bind".equals(volume.path("type").asString(""))) {
-                    continue;
-                }
-                String source = volume.path("source").asString("");
-                if (remote) {
-                    violations.add(service + ": " + REMOTE_BIND_MARKER + " " + source);
-                } else if (source.contains("docker.sock")) {
-                    violations.add(service + ": docker.sock mount");
-                } else if (!insideOf(allowed, source)) {
-                    violations.add(service + ": bind mount " + source);
+                if ("bind".equals(volume.path("type").asString(""))) {
+                    violations.add(service + ": " + REMOTE_BIND_MARKER + ": " + volume.path("source").asString(""));
                 }
             }
+            fileMountViolations(service, s, config, violations);
         });
         for (String section : List.of("secrets", "configs")) {
             config.path(section).propertyStream().forEach(entry -> {
@@ -512,9 +615,28 @@ public class ComposeSecurityPolicy {
         });
         config.path("volumes").propertyStream().forEach(entry -> {
             composeLabelViolations("volume " + entry.getKey(), "labels", entry.getValue().path("labels"), violations);
-            volumeViolations(entry.getKey(), entry.getValue(), allowed, remote, violations);
+            volumeViolations(entry.getKey(), entry.getValue(), violations);
         });
         return violations;
+    }
+
+    /**
+     * Compose bind-mounts the file of a file-backed secret or config into the containers of every service that uses it.
+     * These texts carry no {@link #REMOTE_BIND_MARKER}: a named volume is no substitute. The UI recognises them.
+     */
+    private static void fileMountViolations(String service, JsonNode definition, JsonNode config, List<String> violations) {
+        for (String section : List.of("secrets", "configs")) {
+            boolean secret = "secrets".equals(section);
+            for (JsonNode use : definition.path(section)) {
+                String name = use.path("source").asString(use.asString(""));
+                String file = config.path(section).path(name).path("file").asString("");
+                if (!file.isEmpty()) {
+                    violations.add(service + ": " + (secret ? "secret " : "config ") + name + " from a file needs the ADMIN role ("
+                            + (secret ? "use environment: or ask an admin" : "use content: or environment:, or ask an admin")
+                            + "): " + file);
+                }
+            }
+        }
     }
 
     private static final String COMPOSE_LABEL_PREFIX = "com.docker.compose.";
@@ -552,10 +674,10 @@ public class ComposeSecurityPolicy {
 
     /**
      * Allowlist for a top-level volume (shipr-kqbc.19): driver {@code local} (or unset) with no {@code driver_opts.type},
-     * or type {@code tmpfs}, or a bind ({@code none}/{@code bind}, option {@code bind}/{@code rbind}) whose device is inside
-     * the deployment directory. Every other driver or filesystem type (nfs, cifs, fuse.*, ceph, ...) is denied.
+     * or type {@code tmpfs}. A bind of a host path ({@code none}/{@code bind}, or option {@code bind}/{@code rbind}) is a
+     * bind mount; every other driver or filesystem type (nfs, cifs, fuse.*, ceph, ...) is denied too.
      */
-    private static void volumeViolations(String name, JsonNode volume, Path allowed, boolean remote, List<String> violations) {
+    private static void volumeViolations(String name, JsonNode volume, List<String> violations) {
         String prefix = "volume " + name + ": ";
         String driver = volume.path("driver").asString("");
         if (!driver.isEmpty() && !"local".equals(driver)) {
@@ -569,18 +691,12 @@ public class ComposeSecurityPolicy {
         if (type.isEmpty() && !bindOption || "tmpfs".equals(type) && !bindOption) {
             return;
         }
-        if (remote && ("none".equals(type) || "bind".equals(type)) && bindOption) {
+        if (NETWORK_FILESYSTEM_TYPES.contains(type)) {
+            violations.add(prefix + "network filesystem via driver_opts");
+        } else if (bindOption || "none".equals(type) || "bind".equals(type)) {
             violations.add(prefix + REMOTE_BIND_MARKER + " via driver_opts");
-            return;
-        }
-        if (!("none".equals(type) || "bind".equals(type)) || !bindOption || !insideOf(allowed, opts.path("device").asString(""))) {
-            if (NETWORK_FILESYSTEM_TYPES.contains(type)) {
-                violations.add(prefix + "network filesystem via driver_opts");
-            } else if (type.isEmpty() || "none".equals(type) || "bind".equals(type) || "tmpfs".equals(type)) {
-                violations.add(prefix + "bind mount via driver_opts");
-            } else {
-                violations.add(prefix + "filesystem type " + type + " via driver_opts not allowed");
-            }
+        } else {
+            violations.add(prefix + "filesystem type " + type + " via driver_opts not allowed");
         }
     }
 
@@ -595,7 +711,7 @@ public class ComposeSecurityPolicy {
 
     /**
      * Build section of a service. Compose resolves {@code context} and {@code additional_contexts} paths to absolute ones
-     * (checked with the same inside-directory rule as bind mounts); a relative {@code dockerfile} is relative to the context.
+     * (which must lie inside the deployment directory); a relative {@code dockerfile} is relative to the context.
      * Additional contexts that reference an image or a service are not file reads and stay allowed.
      */
     private static void buildViolations(String service, JsonNode build, Path allowed, List<String> violations) {
