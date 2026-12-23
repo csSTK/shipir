@@ -16,3 +16,4 @@
 - backend/src/test/java/dev/bethge/shipir/streaming/RealServerLogin.java: test helper: cookie-jar login against a RANDOM_PORT server for real STOMP tests
 - backend/src/main/java/dev/bethge/shipir/streaming/SameOriginHandshakeInterceptor.java: /ws handshake: Origin must equal scheme (https if configured) plus Host header, no X-Forwarded-*
 - backend/src/test/java/dev/bethge/shipir/streaming/{SameOriginHandshakeInterceptorTest,WebSocketOriginHandshakeTest,WebSocketOriginHttpsHandshakeTest}.java: origin check unit and raw /ws upgrade tests
+- backend/src/test/java/dev/bethge/shipir/streaming/{StompSlowClientTest,RawStompClient}.java: stalled clients delay nobody, frame order; plain-socket STOMP client

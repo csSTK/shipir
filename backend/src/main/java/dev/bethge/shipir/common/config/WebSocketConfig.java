@@ -5,6 +5,7 @@ import dev.bethge.shipir.streaming.SameOriginHandshakeInterceptor;
 import dev.bethge.shipir.streaming.StompSecurityInterceptor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
@@ -15,7 +16,9 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
  * STOMP over plain WebSocket at {@code /ws}. The handshake is an HTTP request and therefore goes through the
  * session-cookie security filter chain (unauthenticated: 401); cross-origin handshakes are refused by
  * {@link SameOriginHandshakeInterceptor} (Origin must equal scheme and Host header, port included). Frame-level
- * rules (CSRF on CONNECT, subscription destinations) live in the inbound interceptor.
+ * rules (CSRF on CONNECT, subscription destinations) live in the inbound interceptor. Outbound frames are written on
+ * virtual threads: a write to a client that does not read blocks its thread, and a fixed pool could be used up by a
+ * few such clients, stalling everyone.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableWebSocketMessageBroker
@@ -48,5 +51,12 @@ class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
         registration.interceptors(stompSecurityInterceptor);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        var executor = new SimpleAsyncTaskExecutor("stomp-out-");
+        executor.setVirtualThreads(true);
+        registration.executor(executor);
     }
 }
