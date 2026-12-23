@@ -184,6 +184,46 @@ class HostContainerEditTest extends HostApiTestBase {
         }
     }
 
+    @Test
+    void recreatePassesTheHostIpOnAndTellsAMissingOneFromAnEmptyOne() throws Exception {
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        mvc.perform(recreate(login("operator"), "web1", "recreate", "{'image':'nginx','ports':["
+                        + "{'hostPort':5432,'containerPort':5432,'hostIp':'127.0.0.1'},"
+                        + "{'hostPort':5432,'containerPort':5432,'hostIp':'[::1]'},"
+                        + "{'containerPort':81,'hostIp':'fd00::5'},"
+                        + "{'containerPort':84,'hostIp':'0000:0000:0000:0000:0000:ffff:127.100.100.100'},"
+                        + "{'containerPort':82,'hostIp':''},"
+                        + "{'containerPort':83,'protocol':'SCTP'}]}"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<ContainerCreateSpec> spec = ArgumentCaptor.forClass(ContainerCreateSpec.class);
+        verify(containers).recreateContainer(any(), any(), eq("id1"), spec.capture());
+        assertThat(spec.getValue().ports()).containsExactly(
+                new ContainerCreateSpec.Port(5432, 5432, "tcp", "127.0.0.1"),
+                new ContainerCreateSpec.Port(5432, 5432, "tcp", "::1"),
+                new ContainerCreateSpec.Port(null, 81, "tcp", "fd00::5"),
+                new ContainerCreateSpec.Port(null, 84, "tcp", "0000:0000:0000:0000:0000:ffff:127.100.100.100"),
+                new ContainerCreateSpec.Port(null, 82, "tcp", ""),
+                new ContainerCreateSpec.Port(null, 83, "sctp", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"localhost", "example.com", "127.1", "2130706433", "999.0.0.1", "010.0.0.1", "::1%eth0",
+            "10.0.0.0/8", "127.0.0.1:80", ":::", "[127.0.0.1]", "[::1", "fe80::g", "0x7f.0.0.1",
+            // Java reads these as addresses, Go's net.ParseIP (the daemon) does not
+            "::ffff:127.000.000.001", "::ffff:010.0.0.1", "::ffff:127.1", "[::ffff:127.0.0.01]", "00000::1", "::000001",
+            "0000000000:0000000000:0000000000:0000000000:0000000000::1"})
+    void aHostIpThatIsNoPlainIpLiteralIsRejected(String hostIp) throws Exception {
+        String body = "{'image':'busybox','ports':[{'containerPort':80,'hostIp':'" + hostIp + "'}]}";
+        for (String action : List.of("recreate", "duplicate")) {
+            mvc.perform(recreate(login("admin"), "web1", action, body))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CONTAINER_SPEC"))
+                    .andExpect(jsonPath("$.details[0]").value("ports: hostIp must be an IPv4 or IPv6 address"));
+        }
+        verify(containers, never()).recreateContainer(any(), any(), any(), any());
+        verify(containers, never()).createContainer(any(), any(), any());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"/a/../b", "/a//b", "/a/./b", "/a\\\\b", "/a%2fb", "rel"})
     void maliciousBindPathsAreRejectedEvenForAdmin(String path) throws Exception {

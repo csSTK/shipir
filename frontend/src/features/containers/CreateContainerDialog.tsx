@@ -133,7 +133,7 @@ export function CreateContainerDialog({ hostId, isAdmin, onClose, mode = 'create
         <fieldset className="ccd__group">
           <legend>{t('CreateContainerDialog.ports')}</legend>
           {form.ports.map((p, i) => (
-            <div className="ccd__row" key={i}>
+            <div className="ccd__row ccd__row--port" key={i}>
               <TextField
                 label={t('CreateContainerDialog.portValueHostPort', { value: i + 1 })}
                 hideLabel
@@ -156,24 +156,37 @@ export function CreateContainerDialog({ hostId, isAdmin, onClose, mode = 'create
                 label={t('CreateContainerDialog.portValueProtocol', { value: i + 1 })}
                 hideLabel
                 value={p.protocol}
-                onChange={(e) => setPort(i, { protocol: e.target.value as 'tcp' | 'udp' })}
+                onChange={(e) => setPort(i, { protocol: e.target.value as PortRow['protocol'] })}
               >
                 <option value="tcp">{t('CreateContainerDialog.tcp')}</option>
                 <option value="udp">{t('CreateContainerDialog.udp')}</option>
+                {p.protocol === 'sctp' && <option value="sctp">{t('CreateContainerDialog.sctp')}</option>}
               </Select>
+              <TextField
+                label={t('CreateContainerDialog.portValueHostAddress', { value: i + 1 })}
+                hideLabel
+                placeholder={t('CreateContainerDialog.allAddresses')}
+                value={p.hostIp}
+                onChange={(e) => setPort(i, { hostIp: e.target.value })}
+                aria-invalid={show(`port${i}ip`) ? true : undefined}
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
               <Button variant="ghost" aria-label={t('CreateContainerDialog.removePortValue', { value: i + 1 })} onClick={() => set('ports', form.ports.filter((_, j) => j !== i))}>
                 {t('CreateContainerDialog.remove')}
               </Button>
-              {(show(`port${i}host`) || show(`port${i}container`)) && (
+              {(show(`port${i}host`) || show(`port${i}container`) || show(`port${i}ip`)) && (
                 <span role="alert" className="ui-error ccd__row-error">
-                  {problems[`port${i}host`] ?? problems[`port${i}container`]}
+                  {problems[`port${i}host`] ?? problems[`port${i}container`] ?? problems[`port${i}ip`]}
                 </span>
               )}
             </div>
           ))}
+          {form.ports.length > 0 && <p className="ui-hint">{t('CreateContainerDialog.hostAddressHint')}</p>}
           {fieldError('ports')}
           <div>
-            <Button variant="ghost" onClick={() => set('ports', [...form.ports, { hostPort: '', containerPort: '', protocol: 'tcp' }])}>
+            <Button variant="ghost" onClick={() => set('ports', [...form.ports, { hostPort: '', containerPort: '', protocol: 'tcp', hostIp: '' }])}>
               {t('CreateContainerDialog.addPort')}
             </Button>
           </div>

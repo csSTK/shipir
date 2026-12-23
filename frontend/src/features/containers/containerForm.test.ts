@@ -39,7 +39,7 @@ describe('formFromDetails', () => {
       { type: 'VOLUME', source: 'data', target: '/data', readOnly: false },
       { type: 'BIND', source: '/srv/conf', target: '/conf', readOnly: true },
     ])
-    expect(f.ports).toEqual([{ hostPort: '8080', containerPort: '80', protocol: 'tcp' }])
+    expect(f.ports).toEqual([{ hostPort: '8080', containerPort: '80', protocol: 'tcp', hostIp: '' }])
     expect(f.networks).toEqual([{ name: 'shop_net', aliases: '' }])
     expect(f.restartPolicy).toBe('unless-stopped')
     expect(f.env).toEqual([{ key: 'MODE', value: 'prod' }])
@@ -49,7 +49,7 @@ describe('formFromDetails', () => {
   it('clears the name and published host ports for a duplicate', () => {
     const f = formFromDetails(sample, 'duplicate')
     expect(f.name).toBe('')
-    expect(f.ports).toEqual([{ hostPort: '', containerPort: '80', protocol: 'tcp' }])
+    expect(f.ports).toEqual([{ hostPort: '', containerPort: '80', protocol: 'tcp', hostIp: '' }])
   })
 
   it('carries over privileged and host network, and no network name for host mode', () => {
@@ -130,5 +130,54 @@ describe('command round trip', () => {
 
   it.each(cases)('an unchanged edit keeps the cmd for %s', (_name, args) => {
     expect(splitCommand(formFromDetails({ ...sample, cmd: args }, 'edit').command)).toEqual(args)
+  })
+})
+
+describe('host address of a published port', () => {
+  const published = (...ports: [string | null, number?, string?][]) => ({
+    ...sample,
+    ports: ports.map(([hostIp, hostPort = 5432, protocol = 'tcp']) => ({ containerPort: 5432, protocol, hostIp, hostPort })),
+  })
+
+  it.each(['edit', 'duplicate'] as const)('keeps 127.0.0.1 through prefill and spec on %s', (mode) => {
+    const f = formFromDetails(published(['127.0.0.1']), mode)
+    expect(f.ports[0].hostIp).toBe('127.0.0.1')
+    expect(buildContainerSpec(f, false).ports).toEqual([
+      { hostPort: mode === 'edit' ? 5432 : null, containerPort: 5432, protocol: 'tcp', hostIp: '127.0.0.1' },
+    ])
+  })
+
+  it('shows the pair Docker reports for every interface as no address, sent as empty', () => {
+    const f = formFromDetails(published(['0.0.0.0'], ['::']), 'edit')
+    expect(f.ports).toEqual([{ hostPort: '5432', containerPort: '5432', protocol: 'tcp', hostIp: '' }])
+    expect(buildContainerSpec(f, false).ports?.[0].hostIp).toBe('')
+  })
+
+  it('keeps an address family on its own, so an edit never adds the other one', () => {
+    expect(formFromDetails(published(['0.0.0.0']), 'edit').ports.map((p) => p.hostIp)).toEqual(['0.0.0.0'])
+    expect(formFromDetails(published(['::']), 'edit').ports.map((p) => p.hostIp)).toEqual(['::'])
+  })
+
+  it('keeps one row per address of the same port, on edit and duplicate', () => {
+    const d = published(['127.0.0.1'], ['::1'])
+    expect(formFromDetails(d, 'edit').ports.map((p) => p.hostIp)).toEqual(['127.0.0.1', '::1'])
+    expect(formFromDetails(d, 'duplicate').ports.map((p) => p.hostIp)).toEqual(['127.0.0.1', '::1'])
+  })
+
+  it('keeps an sctp port as sctp', () => {
+    const f = formFromDetails(published([null, 5432, 'sctp']), 'edit')
+    expect(f.ports[0].protocol).toBe('sctp')
+    expect(buildContainerSpec(f, false).ports?.[0].protocol).toBe('sctp')
+  })
+
+  const problems = (hostIp: string) =>
+    validateContainerForm({ ...formFromDetails(sample, 'edit'), ports: [{ hostPort: '', containerPort: '80', protocol: 'tcp', hostIp }] }, false)
+
+  it.each(['', '127.0.0.1', '10.1.2.3', '::1', '[::1]', 'fd00::5', ' 127.0.0.1 '])('accepts the address %j', (ip) => {
+    expect(problems(ip).port0ip).toBeUndefined()
+  })
+
+  it.each(['localhost', '127.1', '999.0.0.1', '010.0.0.1', '127.0.0.1:80', '10.0.0.0/8', ':::', '[127.0.0.1]', '::1%eth0'])('rejects %j', (ip) => {
+    expect(problems(ip).port0ip).toBeTruthy()
   })
 })

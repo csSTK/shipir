@@ -124,3 +124,22 @@ test('viewers get no change actions; compose-managed containers show why they ar
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
   await expect(page.getByText(/managed by the deployment shop/)).toBeVisible()
 })
+
+test('editing a container published on 127.0.0.1 keeps the address, also on a narrow screen', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('GET', '/api/hosts/a/containers/c1', {
+    body: { ...details, ports: [{ containerPort: 5432, protocol: 'tcp', hostIp: '127.0.0.1', hostPort: 5432 }] },
+  })
+  api.mock('POST', '/api/hosts/a/containers/c1/recreate', { body: { id: 'c2', name: 'web' } })
+  await page.goto('/environments/a/containers/c1')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit container' })
+  await expect(dialog.getByLabel('Port 1 host address')).toHaveValue('127.0.0.1')
+  await page.setViewportSize({ width: 360, height: 740 })
+  const overflow = await dialog.locator('form').evaluate((form) => form.scrollWidth - form.clientWidth)
+  expect(overflow).toBeLessThanOrEqual(0)
+  await dialog.getByRole('button', { name: 'Review changes' }).click()
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/containers/c1/recreate'))
+  await dialog.getByRole('button', { name: 'Recreate container' }).click()
+  expect((await request).postDataJSON().ports).toEqual([{ hostPort: 5432, containerPort: 5432, protocol: 'tcp', hostIp: '127.0.0.1' }])
+})

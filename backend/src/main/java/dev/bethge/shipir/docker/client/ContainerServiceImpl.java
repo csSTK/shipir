@@ -413,6 +413,71 @@ public class ContainerServiceImpl implements ContainerService {
         }
     }
 
+    private static InternetProtocol protocol(String protocol) {
+        return switch (protocol) {
+            case "udp" -> InternetProtocol.UDP;
+            case "sctp" -> InternetProtocol.SCTP;
+            default -> InternetProtocol.TCP;
+        };
+    }
+
+    /**
+     * The host addresses to publish {@code p} on ("" = every interface). For a spec that states none (null), recreate
+     * takes them from the old container: first the binding of the same container and host port; else (host port changed
+     * or random) the restricted addresses of that container port; else (container port changed) those of that host
+     * port, all within the same protocol. A port that matches none of these (both ports changed, the protocol changed,
+     * or the container port changed and no host port is given) is published on every interface, even if the old
+     * container's binding was restricted.
+     */
+    private static List<String> hostIps(ContainerCreateSpec.Port p, ExposedPort port, Ports old) {
+        if (p.hostIp() != null) {
+            return List.of(p.hostIp());
+        }
+        if (old == null || old.getBindings() == null) {
+            return List.of("");
+        }
+        String hostPort = p.hostPort() == null ? null : p.hostPort().toString();
+        List<String> same = new ArrayList<>();
+        List<String> samePort = new ArrayList<>();
+        List<String> sameHostPort = new ArrayList<>();
+        old.getBindings().forEach((exposed, list) -> {
+            for (Ports.Binding b : list == null ? new Ports.Binding[0] : list) {
+                String ip = b.getHostIp() == null ? "" : b.getHostIp();
+                boolean hostPortMatches = hostPort != null && hostPort.equals(b.getHostPortSpec());
+                if (exposed.equals(port)) {
+                    if (hostPortMatches) {
+                        same.add(ip);
+                    }
+                    if (!ip.isEmpty()) {
+                        samePort.add(ip);
+                    }
+                } else if (hostPortMatches && !ip.isEmpty() && exposed.getProtocol() == port.getProtocol()) {
+                    sameHostPort.add(ip);
+                }
+            }
+        });
+        List<String> found = !same.isEmpty() ? same : !samePort.isEmpty() ? samePort : sameHostPort;
+        return found.isEmpty() ? List.of("") : found.stream().distinct().toList();
+    }
+
+    private static Ports.Binding binding(String hostIp, Integer hostPort) {
+        if (hostIp.isEmpty()) {
+            return hostPort == null ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+        }
+        return hostPort == null ? Ports.Binding.bindIp(hostIp) : Ports.Binding.bindIpAndPort(hostIp, hostPort);
+    }
+
+    /** The spec names no retry count, so an on-failure policy that stays keeps the old container's. */
+    private static RestartPolicy restartPolicy(String name, RestartPolicy old) {
+        if (name == null) {
+            return RestartPolicy.noRestart();
+        }
+        RestartPolicy policy = RestartPolicy.parse(name);
+        boolean keepRetries = old != null && "on-failure".equals(policy.getName()) && "on-failure".equals(old.getName())
+                && old.getMaximumRetryCount() != null;
+        return keepRetries ? RestartPolicy.onFailureRestart(old.getMaximumRetryCount()) : policy;
+    }
+
     /**
      * Creates (does not start) a container from {@code spec} under {@code name}. {@code host} is the base host config
      * (fresh for create, the old container's for recreate, so settings the spec does not model survive); everything the
@@ -425,13 +490,19 @@ public class ContainerServiceImpl implements ContainerService {
                                      List<InspectContainerResponse.Mount> oldMounts,
                                      Map<String, ContainerNetwork> oldNetworks) {
         host.withPrivileged(spec.privileged()).withMounts(List.of());
+        // read before they are replaced below: on recreate these are the old container's
+        Ports oldBindings = host.getPortBindings();
+        RestartPolicy oldRestart = host.getRestartPolicy();
         Ports bindings = new Ports();
         List<ExposedPort> exposed = new ArrayList<>();
         for (ContainerCreateSpec.Port p : spec.ports()) {
-            ExposedPort port = new ExposedPort(p.containerPort(),
-                    "udp".equals(p.protocol()) ? InternetProtocol.UDP : InternetProtocol.TCP);
-            exposed.add(port);
-            bindings.bind(port, p.hostPort() == null ? Ports.Binding.empty() : Ports.Binding.bindPort(p.hostPort()));
+            ExposedPort port = new ExposedPort(p.containerPort(), protocol(p.protocol()));
+            if (!exposed.contains(port)) {
+                exposed.add(port);
+            }
+            for (String hostIp : hostIps(p, port, oldBindings)) {
+                bindings.bind(port, binding(hostIp, p.hostPort()));
+            }
         }
         host.withPortBindings(bindings);
         List<Bind> binds = new ArrayList<>(spec.mounts().stream()
@@ -439,7 +510,7 @@ public class ContainerServiceImpl implements ContainerService {
                 .toList());
         binds.addAll(anonymousVolumeBinds(oldMounts, spec));
         host.withBinds(binds);
-        host.withRestartPolicy(spec.restartPolicy() == null ? RestartPolicy.noRestart() : RestartPolicy.parse(spec.restartPolicy()));
+        host.withRestartPolicy(restartPolicy(spec.restartPolicy(), oldRestart));
         if (spec.hostNetwork()) {
             host.withNetworkMode("host");
         } else {

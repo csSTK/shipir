@@ -63,6 +63,10 @@
   "CreateContainerDialog.portValueProtocol": "Port {{value}} protocol",
   "CreateContainerDialog.tcp": "tcp",
   "CreateContainerDialog.udp": "udp",
+  "CreateContainerDialog.sctp": "sctp",
+  "CreateContainerDialog.portValueHostAddress": "Port {{value}} host address",
+  "CreateContainerDialog.allAddresses": "All addresses",
+  "CreateContainerDialog.hostAddressHint": "Host address is optional. Empty publishes the port on every address of the server; 127.0.0.1 keeps it reachable from the server itself only.",
   "CreateContainerDialog.removePortValue": "Remove port {{value}}",
   "CreateContainerDialog.remove": "Remove",
   "CreateContainerDialog.addPort": "Add port",
@@ -278,6 +282,7 @@
   "CreateContainerDialog.anonymousVolumesKept": "Anonymous volumes ({{paths}}) are kept with their data.",
   "CreateContainerDialog.anonymousVolumesFresh": "Anonymous volumes ({{paths}}) are not copied; the copy gets new empty ones.",
   "containerForm.enterANetworkName": "Enter a network name or remove the row.",
+  "containerForm.enterAnIpAddress": "Enter an IP address, for example 127.0.0.1, or leave it empty.",
   "containerForm.eachNetworkOnlyOnce": "Each network can be listed only once.",
   "ContainersPage.managedViaDomains": "Managed via Domains"
 }

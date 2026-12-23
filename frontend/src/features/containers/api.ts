@@ -74,10 +74,14 @@ export function describeActionError(error: unknown): string {
   return i18n.t('containers:api.theActionFailedTryAgain')
 }
 
+export type PortProtocol = 'tcp' | 'udp' | 'sctp'
+
 export interface PortSpec {
   hostPort: number | null
   containerPort: number
-  protocol: 'tcp' | 'udp'
+  protocol: PortProtocol
+  /** Host address to publish on; "" = every address. Always sent, so the server can tell it from a client that does not know it. */
+  hostIp: string
 }
 
 export interface MountSpec {

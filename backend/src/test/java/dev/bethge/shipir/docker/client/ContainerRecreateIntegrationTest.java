@@ -479,6 +479,110 @@ class ContainerRecreateIntegrationTest {
         }
     }
 
+    /** The published bindings of port 80 as configured on the container, as "hostIp|hostPort". */
+    private List<String> configuredHostIps(String id, com.github.dockerjava.api.model.ExposedPort port) {
+        var bindings = docker.inspectContainerCmd(id).exec().getHostConfig().getPortBindings().getBindings().get(port);
+        return bindings == null ? List.of()
+                : java.util.Arrays.stream(bindings).map(b -> b.getHostIp() == null ? "" : b.getHostIp()).toList();
+    }
+
+    private static final com.github.dockerjava.api.model.ExposedPort HTTP =
+            com.github.dockerjava.api.model.ExposedPort.tcp(80);
+
+    private String replace(String oldId, String name, List<ContainerCreateSpec.Port> ports, boolean start) {
+        String id = service.recreateContainer(hostId, endpoint, oldId,
+                spec(name, Map.of("A", "2"), ports, List.of(), start)).id();
+        containerIds.add(id);
+        return id;
+    }
+
+    @Test
+    void recreateKeepsAPortPublishedOnLoopbackOnly() {
+        String name = prefix + "-lo";
+        var ports = List.of(new ContainerCreateSpec.Port(null, 80, "tcp", "127.0.0.1"));
+        String oldId = create(spec(name, Map.of(), ports, List.of(), true));
+
+        String id = replace(oldId, name, ports, true);
+
+        assertThat(configuredHostIps(id, HTTP)).containsExactly("127.0.0.1");
+        var published = docker.inspectContainerCmd(id).exec().getNetworkSettings().getPorts().getBindings().get(HTTP);
+        assertThat(published).extracting(b -> b.getHostIp()).containsExactly("127.0.0.1");
+    }
+
+    @Test
+    void recreateWithoutAHostIpKeepsTheOldAddressAlsoWhenTheHostPortChanges() throws Exception {
+        String name = prefix + "-old-client";
+        String oldId = create(spec(name, Map.of(),
+                List.of(new ContainerCreateSpec.Port(null, 80, "tcp", "127.0.0.1")), List.of(), false));
+
+        String id = replace(oldId, name, List.of(new ContainerCreateSpec.Port(freePort(), 80, "tcp")), false);
+
+        assertThat(configuredHostIps(id, HTTP)).containsExactly("127.0.0.1");
+    }
+
+    @Test
+    void recreateWithoutAHostIpMatchesEachBindingByItsHostPort() throws Exception {
+        String name = prefix + "-mixed";
+        int local = freePort();
+        int open = freePort();
+        String oldId = create(spec(name, Map.of(), List.of(new ContainerCreateSpec.Port(local, 80, "tcp", "127.0.0.1"),
+                new ContainerCreateSpec.Port(open, 80, "tcp")), List.of(), false));
+
+        String id = replace(oldId, name, List.of(new ContainerCreateSpec.Port(local, 80, "tcp"),
+                new ContainerCreateSpec.Port(open, 80, "tcp")), false);
+
+        var bindings = docker.inspectContainerCmd(id).exec().getHostConfig().getPortBindings().getBindings().get(HTTP);
+        assertThat(bindings).extracting(b -> b.getHostPortSpec() + "@" + (b.getHostIp() == null ? "" : b.getHostIp()))
+                .containsExactlyInAnyOrder(local + "@127.0.0.1", open + "@");
+    }
+
+    @Test
+    void anExplicitlyEmptyHostIpPublishesOnEveryInterface() {
+        String name = prefix + "-widen";
+        String oldId = create(spec(name, Map.of(),
+                List.of(new ContainerCreateSpec.Port(null, 80, "tcp", "127.0.0.1")), List.of(), false));
+
+        String id = replace(oldId, name, List.of(new ContainerCreateSpec.Port(null, 80, "tcp", "")), false);
+
+        assertThat(configuredHostIps(id, HTTP)).containsExactly("");
+    }
+
+    @Test
+    void theSameContainerPortCanBePublishedOnSeveralHostAddressesIncludingIpv6() throws Exception {
+        int port = freePort();
+        String id = create(spec(prefix + "-v6", Map.of(), List.of(new ContainerCreateSpec.Port(port, 80, "tcp", "127.0.0.1"),
+                new ContainerCreateSpec.Port(port, 80, "tcp", "::1")), List.of(), false));
+
+        assertThat(configuredHostIps(id, HTTP)).containsExactlyInAnyOrder("127.0.0.1", "::1");
+    }
+
+    @Test
+    void anSctpPortStaysSctp() {
+        String id = create(spec(prefix + "-sctp", Map.of(),
+                List.of(new ContainerCreateSpec.Port(null, 80, "sctp")), List.of(), false));
+
+        assertThat(docker.inspectContainerCmd(id).exec().getHostConfig().getPortBindings().getBindings().keySet())
+                .extracting(Object::toString).containsExactly("80/sctp");
+    }
+
+    @Test
+    void recreateKeepsTheMaximumRetryCountOfOnFailure() {
+        String name = prefix + "-retry";
+        String oldId = docker.createContainerCmd(IMAGE).withName(name).withCmd("sleep", "300")
+                .withHostConfig(com.github.dockerjava.api.model.HostConfig.newHostConfig()
+                        .withRestartPolicy(com.github.dockerjava.api.model.RestartPolicy.onFailureRestart(3)))
+                .exec().getId();
+        containerIds.add(oldId);
+
+        String id = service.recreateContainer(hostId, endpoint, oldId, new ContainerCreateSpec(name, IMAGE,
+                List.of("sleep", "300"), Map.of(), List.of(), List.of(), List.of(), "on-failure", false, false, false)).id();
+        containerIds.add(id);
+
+        var policy = docker.inspectContainerCmd(id).exec().getHostConfig().getRestartPolicy();
+        assertThat(policy.getName()).isEqualTo("on-failure");
+        assertThat(policy.getMaximumRetryCount()).isEqualTo(3);
+    }
+
     @Test
     void recreateOfUnknownContainerIsNotFound() {
         assertThatThrownBy(() -> service.recreateContainer(hostId, endpoint, "0".repeat(64),

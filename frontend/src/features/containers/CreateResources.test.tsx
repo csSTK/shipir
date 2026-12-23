@@ -50,7 +50,7 @@ describe('CreateContainerDialog', () => {
       image: 'nginx:1.27',
       name: 'web',
       command: ['sleep', '3 600'],
-      ports: [{ hostPort: null, containerPort: 80, protocol: 'tcp' }],
+      ports: [{ hostPort: null, containerPort: 80, protocol: 'tcp', hostIp: '' }],
       restartPolicy: 'no',
       start: true,
     })

@@ -50,6 +50,8 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.net.InetAddress;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -607,6 +609,12 @@ public class HostResourcesService {
     private static final Pattern IPV4_CIDR = Pattern.compile(
             "((?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})/(\\d{1,2})");
     private static final Pattern IPV6_CIDR = Pattern.compile("[0-9a-fA-F:]{2,39}/(\\d{1,3})");
+    private static final Pattern IPV4 = Pattern.compile(
+            "(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)");
+    /** Characters an IPv6 literal may consist of: keeps brackets and zone ids out. */
+    private static final Pattern IPV6_CHARS = Pattern.compile("[0-9a-fA-F.]*:[0-9a-fA-F:.]*");
+    /** The longest IPv6 literal: six groups of four hex digits and a full dotted tail. */
+    private static final int MAX_IP_LENGTH = 45;
     private static final Set<String> RESTART_POLICIES = Set.of("no", "always", "unless-stopped", "on-failure");
     private static final Set<String> NETWORK_DRIVERS = Set.of("bridge", "overlay", "macvlan", "ipvlan");
     private static final int MAX_LIST = 100;
@@ -836,14 +844,17 @@ public class HostResourcesService {
                 continue;
             }
             String protocol = p.protocol() == null || p.protocol().isBlank() ? "tcp" : p.protocol().toLowerCase(java.util.Locale.ROOT);
+            String hostIp = p.hostIp() == null ? null : unbracketed(p.hostIp().trim());
             if (p.containerPort() == null || p.containerPort() < 1 || p.containerPort() > 65535) {
                 v.add("ports: containerPort must be 1-65535");
             } else if (p.hostPort() != null && (p.hostPort() < 1 || p.hostPort() > 65535)) {
                 v.add("ports: hostPort must be 1-65535");
-            } else if (!protocol.equals("tcp") && !protocol.equals("udp")) {
-                v.add("ports: protocol must be tcp or udp");
+            } else if (!protocol.equals("tcp") && !protocol.equals("udp") && !protocol.equals("sctp")) {
+                v.add("ports: protocol must be tcp, udp or sctp");
+            } else if (hostIp != null && !hostIp.isEmpty() && !isIpLiteral(hostIp)) {
+                v.add("ports: hostIp must be an IPv4 or IPv6 address");
             } else {
-                ports.add(new ContainerCreateSpec.Port(p.hostPort(), p.containerPort(), protocol));
+                ports.add(new ContainerCreateSpec.Port(p.hostPort(), p.containerPort(), protocol, hostIp));
             }
         }
         List<ContainerCreateSpec.Mount> mounts = new java.util.ArrayList<>();
@@ -942,6 +953,38 @@ public class HostResourcesService {
             }
         }
         return true;
+    }
+
+    /** {@code [::1]} is accepted as {@code ::1}; brackets around anything else stay and fail the check. */
+    private static String unbracketed(String ip) {
+        return ip.startsWith("[") && ip.endsWith("]") && ip.indexOf(':') >= 0 ? ip.substring(1, ip.length() - 1) : ip;
+    }
+
+    /**
+     * An IPv4 (four parts, no leading zeros) or IPv6 literal. Never resolves a name. The string goes to the daemon as
+     * it is, so IPv6 forms that Java reads but Go's {@code net.ParseIP} does not are refused (an older daemon may take
+     * an unparsable host IP as "every address"): a dotted tail that is not strict IPv4, a group of over four digits.
+     */
+    private static boolean isIpLiteral(String ip) {
+        if (IPV4.matcher(ip).matches()) {
+            return true;
+        }
+        if (ip.length() > MAX_IP_LENGTH || !IPV6_CHARS.matcher(ip).matches()) {
+            return false;
+        }
+        String tail = ip.substring(ip.lastIndexOf(':') + 1);
+        if (tail.indexOf('.') >= 0 && !IPV4.matcher(tail).matches()) {
+            return false;
+        }
+        if (Arrays.stream(ip.split(":")).anyMatch(group -> group.indexOf('.') < 0 && group.length() > 4)) {
+            return false;
+        }
+        try {
+            InetAddress.ofLiteral(ip);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static boolean validCidr(String cidr) {

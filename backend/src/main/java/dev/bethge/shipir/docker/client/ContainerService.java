@@ -71,7 +71,9 @@ public interface ContainerService {
      * (docker-java's ContainerConfig has no getters for them). Order: create the new container under a
      * temporary name, stop and rename the old one, rename and start the new one (only if the old one was running),
      * remove the old one (anonymous volumes are kept). On any failure the new container is removed and the old one is
-     * renamed back and restarted. {@code spec.name()} and {@code spec.start()} are ignored. Throws
+     * renamed back and restarted. {@code spec.name()} and {@code spec.start()} are ignored. A port whose
+     * {@code hostIp} is null takes the host address of the old binding it matches by port and protocol (every
+     * address if none matches), and on-failure keeps its retry count. Throws
      * {@code DockerConnectionException}: NOT_FOUND (container or image missing), RECREATE_FAILED (rolled back).
      */
     CreatedResourceDto recreateContainer(UUID hostId, DockerEndpoint endpoint, String id, ContainerCreateSpec spec);

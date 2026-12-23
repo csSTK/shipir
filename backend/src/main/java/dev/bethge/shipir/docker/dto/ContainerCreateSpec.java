@@ -24,8 +24,16 @@ public record ContainerCreateSpec(
     public record Network(String name, List<String> aliases) {
     }
 
-    /** {@code hostPort} null = Docker picks a free port; {@code protocol} is tcp or udp. */
-    public record Port(Integer hostPort, Integer containerPort, String protocol) {
+    /**
+     * {@code hostPort} null = Docker picks a free port; {@code protocol} is tcp, udp or sctp. {@code hostIp} is the
+     * host address to publish on, an IP literal: "" = every interface, null = not stated by the caller, which means
+     * every interface on create and "as the old container had it" on recreate.
+     */
+    public record Port(Integer hostPort, Integer containerPort, String protocol, String hostIp) {
+
+        public Port(Integer hostPort, Integer containerPort, String protocol) {
+            this(hostPort, containerPort, protocol, null);
+        }
     }
 
     /** {@code type} BIND (source = absolute host path) or VOLUME (source = volume name). */

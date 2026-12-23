@@ -134,6 +134,30 @@ describe('CreateContainerDialog in duplicate mode', () => {
   })
 })
 
+describe('CreateContainerDialog host address', () => {
+  const loopback = { ...sample, ports: [{ containerPort: 5432, protocol: 'tcp', hostIp: '127.0.0.1', hostPort: 5432 }] }
+
+  it('shows the address of an existing port and posts it unchanged', async () => {
+    apiFetch.mockResolvedValue({ id: 'c2', name: 'web' })
+    wrap(<CreateContainerDialog hostId="h1" isAdmin={false} mode="edit" source={loopback} onClose={() => {}} />)
+    expect(screen.getByLabelText('Port 1 host address')).toHaveValue('127.0.0.1')
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recreate container' }))
+    await waitFor(() => expect(call('POST')).toBeDefined())
+    expect((call('POST')![1] as { body: { ports: unknown } }).body.ports).toEqual([
+      { hostPort: 5432, containerPort: 5432, protocol: 'tcp', hostIp: '127.0.0.1' },
+    ])
+  })
+
+  it('refuses a host name as address without a request', () => {
+    wrap(<CreateContainerDialog hostId="h1" isAdmin={false} mode="edit" source={loopback} onClose={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Port 1 host address'), { target: { value: 'localhost' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('IP address')
+    expect(screen.queryByRole('button', { name: 'Recreate container' })).toBeNull()
+  })
+})
+
 describe('ContainerResourcesDialog', () => {
   it('sends memory in bytes, cpus and a changed restart policy, 0 meaning unlimited', async () => {
     apiFetch.mockResolvedValue(undefined)

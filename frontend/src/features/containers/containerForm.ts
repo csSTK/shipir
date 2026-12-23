@@ -1,13 +1,15 @@
 import { validateEnv } from '../deployments/editor/envFile.ts'
 import type { ContainerDetails } from './details/api.ts'
 import type { EnvEntry } from '../deployments/api.ts'
-import { CONTAINER_NAME_PATTERN, joinCommand, splitCommand, validatePort, type ContainerSpec, type RestartPolicy } from './api.ts'
+import { CONTAINER_NAME_PATTERN, joinCommand, splitCommand, validatePort, type ContainerSpec, type PortProtocol, type RestartPolicy } from './api.ts'
 import i18n from 'i18next'
 
 export interface PortRow {
   hostPort: string
   containerPort: string
-  protocol: 'tcp' | 'udp'
+  protocol: PortProtocol
+  /** Host address the port is published on; "" = every address. */
+  hostIp: string
 }
 export interface MountRow {
   type: 'VOLUME' | 'BIND'
@@ -50,6 +52,16 @@ export const INITIAL_CONTAINER_FORM: FormState = {
   start: true,
 }
 
+const IPV4 = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+
+/** An IPv4 or IPv6 literal (IPv6 also in brackets), never a host name. */
+function isIpAddress(value: string): boolean {
+  if (IPV4.test(value)) return true
+  const v6 = /^\[(.*)\]$/.exec(value)?.[1] ?? value
+  // the URL parser validates IPv6 syntax; the character check keeps brackets and zone ids out of it
+  return v6.includes(':') && /^[0-9a-fA-F:.]+$/.test(v6) && URL.canParse(`http://[${v6}]`)
+}
+
 /** Field problems keyed by a stable id; empty = valid. Mirrors the server rules. */
 export function validateContainerForm(f: FormState, isAdmin: boolean, requireName = false): Record<string, string> {
   const e: Record<string, string> = {}
@@ -64,6 +76,7 @@ export function validateContainerForm(f: FormState, isAdmin: boolean, requireNam
     const cp = validatePort(p.containerPort, false)
     if (hp) e[`port${i}host`] = hp
     if (cp) e[`port${i}container`] = cp
+    if (p.hostIp.trim() && !isIpAddress(p.hostIp.trim())) e[`port${i}ip`] = i18n.t('containers:containerForm.enterAnIpAddress')
   })
   f.mounts.forEach((m, i) => {
     if (!m.source.trim()) e[`mount${i}source`] = i18n.t('containers:containerForm.required')
@@ -88,7 +101,7 @@ export function buildContainerSpec(f: FormState, isAdmin: boolean): ContainerSpe
     ...(command.length ? { command } : {}),
     ...(Object.keys(env).length ? { env } : {}),
     ...(f.ports.length
-      ? { ports: f.ports.map((p) => ({ hostPort: p.hostPort.trim() ? Number(p.hostPort) : null, containerPort: Number(p.containerPort), protocol: p.protocol })) }
+      ? { ports: f.ports.map((p) => ({ hostPort: p.hostPort.trim() ? Number(p.hostPort) : null, containerPort: Number(p.containerPort), protocol: p.protocol, hostIp: p.hostIp.trim() })) }
       : {}),
     ...(f.mounts.length ? { mounts: f.mounts.map((m) => ({ ...m, source: m.source.trim() })) } : {}),
     ...(f.networks.length
@@ -149,20 +162,36 @@ function overridesOfImageEnv(d: ContainerDetails): EnvEntry[] {
 }
 
 /**
+ * One row per published port and host address. For a port published without an address Docker reports both
+ * {@code 0.0.0.0} and {@code ::}: that pair is "every address". A single one of them stays as it is.
+ */
+function publishedPorts(d: ContainerDetails): PortRow[] {
+  const bindings = new Map<string, { port: ContainerDetails['ports'][number]; addresses: Set<string> }>()
+  for (const port of d.ports) {
+    if (port.hostPort == null) continue
+    const key = `${port.protocol}/${port.containerPort}/${port.hostPort}`
+    const binding = bindings.get(key) ?? { port, addresses: new Set<string>() }
+    binding.addresses.add(port.hostIp ?? '')
+    bindings.set(key, binding)
+  }
+  return [...bindings.values()].flatMap(({ port, addresses }) => {
+    const everywhere = addresses.has('') || (addresses.has('0.0.0.0') && addresses.has('::'))
+    return (everywhere ? [''] : [...addresses]).map((hostIp) => ({
+      hostPort: String(port.hostPort),
+      containerPort: String(port.containerPort),
+      protocol: port.protocol === 'udp' || port.protocol === 'sctp' ? port.protocol : 'tcp',
+      hostIp,
+    }))
+  })
+}
+
+/**
  * Prefill from inspect. The command field takes the configured cmd only (not the entrypoint, which the backend
  * carries over). Anonymous tmpfs mounts (inspect labels them bind without source) are dropped.
  * A duplicate gets no name and no fixed host ports, as both would collide with the original.
  */
 export function formFromDetails(d: ContainerDetails, mode: 'edit' | 'duplicate'): FormState {
-  const seen = new Set<string>()
-  const ports: PortRow[] = []
-  for (const p of d.ports) {
-    if (p.hostPort == null) continue
-    const key = `${p.protocol}/${p.containerPort}/${p.hostPort}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    ports.push({ hostPort: mode === 'edit' ? String(p.hostPort) : '', containerPort: String(p.containerPort), protocol: p.protocol === 'udp' ? 'udp' : 'tcp' })
-  }
+  const ports: PortRow[] = publishedPorts(d).map((p) => ({ ...p, hostPort: mode === 'edit' ? p.hostPort : '' }))
   const mounts: MountRow[] = d.mounts.flatMap((m): MountRow[] => {
     if (isAnonymousVolume(m)) return []
     if (m.type === 'volume' && m.name) return [{ type: 'VOLUME', source: m.name, target: m.destination, readOnly: m.readOnly }]

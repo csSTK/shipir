@@ -22,6 +22,9 @@
   gap: var(--space-2);
   align-items: center;
 }
+.ccd__row--port {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto minmax(0, 1fr) auto;
+}
 .ccd__row--mount {
   grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto auto;
 }
@@ -34,6 +37,7 @@
 }
 @media (max-width: 600px) {
   .ccd__row,
+  .ccd__row--port,
   .ccd__row--mount,
   .ccd__row--network {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
