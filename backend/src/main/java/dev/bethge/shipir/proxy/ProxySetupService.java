@@ -67,8 +67,15 @@ public class ProxySetupService implements ManagedProxyRemoval {
     static final long POLL_MILLIS = 500;
     /** Compose project name + volume name of the template's config volume. */
     static final String CONFIG_VOLUME = ProxySyncService.PROXY_DEPLOYMENT + "_shipir-proxy-config";
-    /** Compose project name + volume name of the template's ACME data volume. */
+    /** The same for the Traefik template's ACME storage. */
     static final String ACME_VOLUME = ProxySyncService.PROXY_DEPLOYMENT + "_shipir-proxy-acme";
+    /** The same for the Caddy template's data volume: ACME account key and all issued private keys. */
+    static final String DATA_VOLUME = ProxySyncService.PROXY_DEPLOYMENT + "_shipir-proxy-data";
+    /**
+     * Every volume of every managed template. The setup check and the removal use all of them whatever the proxy type,
+     * because a host that switched types keeps the other type's volume.
+     */
+    static final List<String> VOLUMES = List.of(CONFIG_VOLUME, ACME_VOLUME, DATA_VOLUME);
     private static final List<Integer> PROXY_PORTS = List.of(80, 443);
 
     private final ProxyInstanceRepository instances;
@@ -250,8 +257,8 @@ public class ProxySetupService implements ManagedProxyRemoval {
 
     /**
      * Stops and deletes the proxy deployment, detaches the routed containers from the proxy network and deletes the
-     * instance with its routes. Uploaded certificates stay. The config volume (it holds the decrypted certificate keys) is deleted; the ACME data
-     * volume and the network stay.
+     * instance with its routes. Uploaded certificates stay. The config volume (it holds the decrypted certificate keys) is deleted; the certificate
+     * storage volumes (Traefik ACME, Caddy data) and the network stay.
      */
     @Auditable(action = "PROXY_REMOVE", targetType = "PROXY", targetId = "#hostId")
     public void remove(UUID hostId) {
@@ -295,7 +302,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
 
     /**
      * Used when the environment is deleted with "also remove the managed proxy": the normal removal (compose down,
-     * routes, config volume), then the ACME data volume and the proxy network if no container uses it. Any Docker or
+     * routes, config volume), then the certificate storage volumes and the proxy network if no container uses it. Any Docker or
      * Compose failure is reported in the result instead of thrown, so the host can still be deleted. Runs
      * synchronously; compose down is bounded by {@code shipir.compose.timeout}, the Docker calls by their own timeouts.
      */
@@ -305,8 +312,10 @@ public class ProxySetupService implements ManagedProxyRemoval {
         if (instances.findByHostId(hostId).isEmpty()) {
             return List.of();
         }
-        List<String> everything = List.of("project " + ProxySyncService.PROXY_DEPLOYMENT, "volume " + CONFIG_VOLUME,
-                "volume " + ACME_VOLUME, "network " + ProxySyncService.PROXY_NETWORK);
+        List<String> volumesAndNetwork = new ArrayList<>(VOLUMES.stream().map(v -> "volume " + v).toList());
+        volumesAndNetwork.add("network " + ProxySyncService.PROXY_NETWORK);
+        List<String> everything = new ArrayList<>(List.of("project " + ProxySyncService.PROXY_DEPLOYMENT));
+        everything.addAll(volumesAndNetwork);
         boolean configVolumeGone;
         try {
             configVolumeGone = sync.exclusive(hostId, () -> removeLocked(hostId));
@@ -323,18 +332,19 @@ public class ProxySetupService implements ManagedProxyRemoval {
         List<String> leftovers = new ArrayList<>();
         try {
             DockerEndpoint endpoint = access.endpoint(hostId);
-            if (!configVolumeGone) {
-                leftovers.add("volume " + CONFIG_VOLUME);
-            }
-            if (!removeVolumeQuietly(hostId, endpoint, ACME_VOLUME)) {
-                leftovers.add("volume " + ACME_VOLUME);
+            for (String volume : VOLUMES) {
+                // the normal removal above already tried the config volume
+                boolean gone = CONFIG_VOLUME.equals(volume) ? configVolumeGone : removeVolumeQuietly(hostId, endpoint, volume);
+                if (!gone) {
+                    leftovers.add("volume " + volume);
+                }
             }
             if (!removeNetworkIfUnused(hostId, endpoint)) {
                 leftovers.add("network " + ProxySyncService.PROXY_NETWORK);
             }
         } catch (RuntimeException e) {
             log.warn("Could not clean up the proxy volumes and network of host {}: {}", hostId, e.toString());
-            return List.of("volume " + CONFIG_VOLUME, "volume " + ACME_VOLUME, "network " + ProxySyncService.PROXY_NETWORK);
+            return volumesAndNetwork;
         }
         return leftovers;
     }
@@ -374,7 +384,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
         }
     }
 
-    /** The config volume holds the decrypted certificate keys; the ACME data volume stays. Best effort. */
+    /** The config volume holds the decrypted certificate keys; the certificate storage volumes stay. Best effort. */
     private boolean removeConfigVolume(UUID hostId, DockerEndpoint endpoint) {
         return removeVolumeQuietly(hostId, endpoint, CONFIG_VOLUME);
     }
@@ -421,7 +431,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
         List<String> foreign;
         try {
             foreign = volumes.list(hostId, endpoint).stream()
-                    .filter(v -> CONFIG_VOLUME.equals(v.name()) || ACME_VOLUME.equals(v.name()))
+                    .filter(v -> VOLUMES.contains(v.name()))
                     .filter(v -> !ProxySyncService.PROXY_DEPLOYMENT.equals(v.composeProject()))
                     .map(v -> v.name()).toList();
         } catch (DockerConnectionException e) {

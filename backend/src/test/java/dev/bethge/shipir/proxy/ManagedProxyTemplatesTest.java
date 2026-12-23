@@ -98,6 +98,16 @@ class ManagedProxyTemplatesTest {
     }
 
     @Test
+    void theSetupAndRemovalChecksKnowExactlyTheVolumesBothTemplatesDeclare() {
+        List<String> declared = new ArrayList<>();
+        for (ProxyType type : ProxyType.values()) {
+            parse(type).path("volumes").propertyNames().forEach(volume ->
+                    declared.add(ProxySyncService.PROXY_DEPLOYMENT + "_" + volume));
+        }
+        assertThat(ProxySetupService.VOLUMES).containsExactlyInAnyOrderElementsOf(Set.copyOf(declared));
+    }
+
+    @Test
     void configVolumeIsWritableBecauseTheArchiveApiRefusesReadOnlyMounts() {
         for (ProxyType type : ProxyType.values()) {
             assertThat(templates.yaml(type)).contains("- shipir-proxy-config:/etc/shipir-proxy\n")

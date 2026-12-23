@@ -218,6 +218,7 @@ class ProxyApiTest {
     }
 
     static final String TRAEFIK_HTTP = "{\"type\":\"TRAEFIK\",\"acmeEmail\":\"ops@example.com\",\"defaultCertMode\":\"ACME_HTTP\"}";
+    static final String CADDY_HTTP = "{\"type\":\"CADDY\",\"acmeEmail\":\"ops@example.com\",\"defaultCertMode\":\"ACME_HTTP\"}";
     static final String TRAEFIK_DNS = "{\"type\":\"TRAEFIK\",\"acmeEmail\":\"ops@example.com\",\"defaultCertMode\":\"ACME_DNS\","
             + "\"dnsProvider\":\"cloudflare\",\"dnsCredentials\":{\"CF_DNS_API_TOKEN\":\"" + SECRET + "\"}}";
 
@@ -331,6 +332,26 @@ class ProxyApiTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
         verify(networks, never()).createNetwork(any(), any(), any());
         assertThat(commands).isEmpty();
+    }
+
+    @Test
+    void caddySetupRefusesAForeignCertificateDataVolume() throws Exception {
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-data", null)));
+        mvc.perform(login("admin").write(post(url())).contentType(APPLICATION_JSON).content(CADDY_HTTP))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PROXY_VOLUME_FOREIGN"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("shipir-proxy_shipir-proxy-data")));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+        assertThat(commands).isEmpty();
+    }
+
+    @Test
+    void caddySetupAdoptsTheVolumesOfEarlierProxiesOfBothTypes() throws Exception {
+        when(volumes.list(any(), any())).thenReturn(List.of(volume("shipir-proxy_shipir-proxy-acme", "shipir-proxy"),
+                volume("shipir-proxy_shipir-proxy-data", "shipir-proxy"),
+                volume("shipir-proxy_shipir-proxy-config", "shipir-proxy")));
+        setup(CADDY_HTTP);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_instances", Integer.class)).isEqualTo(1);
     }
 
     @Test
@@ -695,6 +716,35 @@ class ProxyApiTest {
     }
 
     @Test
+    void deletingACaddyHostRemovesTheDataVolumeAndVolumesLeftByAnEarlierTraefikProxy() throws Exception {
+        setup(CADDY_HTTP);
+        awaitWrites();
+
+        mvc.perform(login("admin").write(delete("/api/hosts/" + hostId + "?removeProxy=true")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.leftovers").isEmpty());
+
+        verify(volumes).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-config"));
+        verify(volumes).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-data"));
+        verify(volumes).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-acme"));
+    }
+
+    @Test
+    void aCaddyDataVolumeThatCannotBeRemovedIsListedAsLeftover() throws Exception {
+        setup(CADDY_HTTP);
+        awaitWrites();
+        org.mockito.Mockito.doThrow(new DockerConnectionException(DockerErrorCode.IN_USE, "x", null))
+                .when(volumes).removeVolume(any(), any(), eq("shipir-proxy_shipir-proxy-data"));
+
+        mvc.perform(login("admin").write(delete("/api/hosts/" + hostId + "?removeProxy=true")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.leftovers.length()").value(1))
+                .andExpect(jsonPath("$.leftovers[0]").value("volume shipir-proxy_shipir-proxy-data"));
+
+        assertDeleteAudit(true, List.of("volume shipir-proxy_shipir-proxy-data"));
+    }
+
+    @Test
     void aNetworkStillInUseIsKeptAndListedAsLeftover() throws Exception {
         setup(TRAEFIK_HTTP);
         awaitWrites();
@@ -720,11 +770,12 @@ class ProxyApiTest {
                 .andExpect(jsonPath("$.leftovers[0]").value("project shipir-proxy"))
                 .andExpect(jsonPath("$.leftovers[1]").value("volume shipir-proxy_shipir-proxy-config"))
                 .andExpect(jsonPath("$.leftovers[2]").value("volume shipir-proxy_shipir-proxy-acme"))
-                .andExpect(jsonPath("$.leftovers[3]").value("network shipir-proxy"));
+                .andExpect(jsonPath("$.leftovers[3]").value("volume shipir-proxy_shipir-proxy-data"))
+                .andExpect(jsonPath("$.leftovers[4]").value("network shipir-proxy"));
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
         assertDeleteAudit(true, List.of("project shipir-proxy", "volume shipir-proxy_shipir-proxy-config",
-                "volume shipir-proxy_shipir-proxy-acme", "network shipir-proxy"));
+                "volume shipir-proxy_shipir-proxy-acme", "volume shipir-proxy_shipir-proxy-data", "network shipir-proxy"));
     }
 
     @Test
