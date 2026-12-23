@@ -5,7 +5,8 @@
 # The network shipir-proxy is external: create it before deploying (docker network create shipir-proxy).
 services:
   caddy:
-    image: caddy:2.10.2-alpine
+    # Tag plus multi-arch index digest: only that image is run, whatever a local image is tagged. Change both together.
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped
     # The first start precedes the first sync, so write a minimal Caddyfile (global options only) when none exists yet.
     command:

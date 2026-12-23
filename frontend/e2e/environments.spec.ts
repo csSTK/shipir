@@ -174,3 +174,21 @@ test('operator sees no rename or delete actions', async ({ page, api }) => {
   await expect(page.getByRole('link', { name: /Local/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Actions for/ })).toHaveCount(0)
 })
+
+test('deleting an environment offers to delete the certificate storage a removed proxy left behind', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', { body: user('ADMIN') })
+  api.mock('GET', '/api/hosts/overview', { body: [local] })
+  api.mock('GET', '/api/hosts/a/proxy/managed', {
+    body: { instance: null, setupBlockedReason: null, keptVolumes: ['shipir-proxy_shipir-proxy-acme'] },
+  })
+  await page.goto('/')
+
+  await chooseAction(page, 'Local', 'Delete')
+  const confirm = page.getByRole('dialog', { name: 'Delete environment' })
+  await confirm.getByRole('checkbox', { name: /certificate storage/i }).check()
+  api.mock('DELETE', '/api/hosts/a', { body: { leftovers: ['volume shipir-proxy_shipir-proxy-acme'] } })
+  const request = page.waitForRequest((r) => r.method() === 'DELETE')
+  await confirm.getByRole('button', { name: 'Delete' }).click()
+  expect((await request).url()).toContain('removeProxy=true')
+  await expect(page.getByRole('dialog', { name: 'Environment deleted' })).toContainText('shipir-proxy_shipir-proxy-acme')
+})

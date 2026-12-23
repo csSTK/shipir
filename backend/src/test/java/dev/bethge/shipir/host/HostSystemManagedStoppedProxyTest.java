@@ -70,6 +70,24 @@ class HostSystemManagedStoppedProxyTest extends HostApiTestBase {
         verify(images, never()).removeImage(any(), any(), any());
     }
 
+    /** Pulled by tag@digest, the image has no tag at all; only its RepoDigest says what it is. */
+    @Test
+    void operatorCanNotRemoveOrPruneTheUntaggedDigestPulledProxyImage() throws Exception {
+        String digest = "traefik@sha256:d6be8725d21b45bdd84b93ea01438256e0e3c94aa8fa51834fe87f37cd5d4af8";
+        when(images.list(any(), any())).thenReturn(List.of(
+                new ImageDto(TRAEFIK_ID, List.of(), 10L, null, false, List.of(digest), false),
+                new ImageDto(PLAIN_ID, List.of("nginx:1"), 10L, null, false)));
+        when(images.listPrunable(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(List.of(
+                new PruneCandidateDto(TRAEFIK_ID, null, 5L, null)));
+
+        mvc.perform(login("operator").write(delete("/api/hosts/{h}/images/{i}", host, TRAEFIK_ID)))
+                .andExpect(status().isForbidden());
+        mvc.perform(login("operator").write(post("/api/hosts/{h}/prune", host))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"images\":\"UNUSED\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.images.removed").value(0));
+        verify(images, never()).removeImage(any(), any(), any());
+    }
+
     @Test
     void operatorCanNotRemoveTheProxyNetworkWhileTheProxyIsStopped() throws Exception {
         mvc.perform(login("operator").write(delete("/api/hosts/{h}/networks/{n}", host, "shipir-proxy")))

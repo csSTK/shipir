@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
+import i18n from 'i18next'
 import { EnvironmentsOverview } from './EnvironmentsOverview.tsx'
 import type { HostOverview } from './api.ts'
 
@@ -12,7 +13,8 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
 }))
 const apiFetchMock = vi.mocked(apiFetch)
 
-afterEach(() => {
+afterEach(async () => {
+  await i18n.changeLanguage('en')
   cleanup()
   vi.resetAllMocks()
 })
@@ -145,6 +147,70 @@ describe('environment row actions', () => {
     const dialog = screen.getByRole('dialog', { name: 'Delete environment' })
     await waitFor(() => expect(apiFetchMock).toHaveBeenCalledWith('/hosts/a/proxy/managed'))
     expect(within(dialog).queryByRole('checkbox')).toBeNull()
+  })
+
+  it('offers to delete the certificate storage a removed proxy left behind', async () => {
+    renderOverview('ADMIN', (path) =>
+      path === '/hosts/a/proxy/managed' ? { instance: null, setupBlockedReason: null, keptVolumes: ['shipir-proxy_shipir-proxy-acme'] } : undefined,
+    )
+    await choose('Delete')
+    const dialog = screen.getByRole('dialog', { name: 'Delete environment' })
+    const box = await within(dialog).findByRole('checkbox', { name: /certificate storage/i })
+    expect(box).not.toBeChecked()
+    fireEvent.click(box)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await gone()
+    expect(mutationCalls()).toEqual([['/hosts/a?removeProxy=true', { method: 'DELETE' }]])
+  })
+
+  async function deleteWith(leftovers: string[], proxy: object, check: boolean) {
+    renderOverview('ADMIN', (path, method) => (method === 'DELETE' ? { leftovers } : path === '/hosts/a/proxy/managed' ? proxy : undefined))
+    const trigger = await screen.findByRole('button', { name: /Local/, expanded: false })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    const items = await screen.findAllByRole('menuitem')
+    fireEvent.click(items[items.length - 1])
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(apiFetchMock).toHaveBeenCalledWith('/hosts/a/proxy/managed'))
+    const box = await within(dialog).findByRole('checkbox')
+    if (check) fireEvent.click(box)
+    fireEvent.click(within(dialog).getAllByRole('button').find((b) => /^(Delete|L\u00f6schen)$/.test(b.textContent ?? ''))!)
+    await waitFor(() => expect(mutationCalls()).toHaveLength(1))
+    return screen.findByRole('dialog', { name: /Environment deleted|Umgebung gel\u00f6scht/ })
+  }
+
+  const kept = { instance: null, setupBlockedReason: null, keptVolumes: ['shipir-proxy_shipir-proxy-acme'] }
+
+  it.each([
+    ['en', /certificate storage with private keys is still on the Docker host.*if it is no longer needed/i, /have to be removed by hand/i],
+    ['de', /Zertifikatsspeicher mit privaten Schl\u00fcsseln.*Docker-Host.*nicht mehr gebraucht/i, /m\u00fcssen von Hand entfernt werden/i],
+  ])('says in %s that unchecked certificate storage is kept and may be removed', async (language, text, obligation) => {
+    await i18n.changeLanguage(language)
+    const result = await deleteWith(['volume shipir-proxy_shipir-proxy-acme'], kept, false)
+    expect(result).toHaveTextContent(text)
+    expect(result).toHaveTextContent('shipir-proxy_shipir-proxy-acme')
+    expect(result).not.toHaveTextContent(obligation)
+  })
+
+  it.each([
+    ['en', /have to be removed by hand/i, /if it is no longer needed/i],
+    ['de', /m\u00fcssen von Hand entfernt werden/i, /nicht mehr gebraucht/i],
+  ])('says in %s that a failed removal has to be finished by hand', async (language, text, optional) => {
+    await i18n.changeLanguage(language)
+    const result = await deleteWith(['volume shipir-proxy_shipir-proxy-acme'], kept, true)
+    expect(result).toHaveTextContent(text)
+    expect(result).not.toHaveTextContent(optional)
+  })
+
+  it.each([
+    ['en', /could not be checked whether.*volumes of a managed proxy/i, /still there|still on the Docker host/i],
+    ['de', /konnte nicht gepr\u00fcft werden.*Volumes eines verwalteten Proxys/i, /noch vorhanden|noch auf dem Docker-Host/i],
+  ])('says in %s that the proxy volumes were not checked, without claiming any', async (language, text, claim) => {
+    await i18n.changeLanguage(language)
+    const result = await deleteWith(['proxy volumes not checked'], kept, true)
+    expect(result).toHaveTextContent(text)
+    expect(result).not.toHaveTextContent(claim)
+    expect(result).not.toHaveTextContent('proxy volumes not checked')
   })
 
   it('the checkbox is off by default and an unchecked delete does not ask for proxy removal', async () => {

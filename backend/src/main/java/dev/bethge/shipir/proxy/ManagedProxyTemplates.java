@@ -10,6 +10,8 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Bundled Compose files for the managed reverse proxies (Traefik, Caddy). The resource names are a fixed map keyed by
@@ -18,6 +20,9 @@ import java.util.Objects;
  */
 @Component
 public class ManagedProxyTemplates {
+
+    private static final Pattern PINNED_IMAGE =
+            Pattern.compile("(?m)^[ \\t]*image:[ \\t]*([^\\s@]+)@(sha256:[0-9a-f]{64})[ \\t]*$");
 
     private static final Map<ProxyType, String> RESOURCES = Map.of(
             ProxyType.TRAEFIK, "templates/proxy/managed-traefik.yaml",
@@ -34,5 +39,21 @@ public class ManagedProxyTemplates {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * A compose file stored before the templates named a digest runs whatever local image carries the tag: puts the
+     * template's digest on that exact tag. Any other image (another version, or one an admin chose) stays as it is.
+     */
+    String pinImage(ProxyType type, String storedYaml) {
+        Matcher pinned = PINNED_IMAGE.matcher(yaml(type));
+        if (!pinned.find()) {
+            return storedYaml;
+        }
+        String tagged = pinned.group(1);
+        Pattern unpinned = Pattern.compile("(?m)^([ \\t]*image:[ \\t]*)([\"']?)" + Pattern.quote(tagged)
+                + "\\2([ \\t]*(?:#.*)?)$");
+        return unpinned.matcher(storedYaml)
+                .replaceAll("$1$2" + Matcher.quoteReplacement(tagged + "@" + pinned.group(2)) + "$2$3");
     }
 }

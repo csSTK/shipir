@@ -36,14 +36,39 @@ class ManagedProxyTemplatesTest {
     }
 
     @Test
-    void imagesArePinnedToAVersionTag() {
+    void imagesArePinnedToAVersionTagAndDigest() {
         for (ProxyType type : ProxyType.values()) {
             for (JsonNode service : services(parse(type))) {
                 String image = service.path("image").asText();
                 String name = image.substring(image.lastIndexOf('/') + 1);
-                assertThat(name).as(type + " image " + image).containsPattern(":v?\\d+(\\.\\d+)*(-[a-z]+)?$");
+                assertThat(name).as(type + " image " + image).containsPattern(":v?\\d+(\\.\\d+)*(-[a-z]+)?@sha256:[0-9a-f]{64}$");
                 assertThat(image).as(type + " image").doesNotEndWith(":latest");
             }
+        }
+    }
+
+    @Test
+    void pinPutsTheDigestOnTheUnpinnedImageOfAStoredCompose() {
+        for (ProxyType type : ProxyType.values()) {
+            String unpinned = templates.yaml(type).replaceAll("@sha256:[0-9a-f]{64}", "");
+            assertThat(unpinned).isNotEqualTo(templates.yaml(type));
+            assertThat(templates.pinImage(type, unpinned)).as(type.name()).isEqualTo(templates.yaml(type));
+        }
+    }
+
+    @Test
+    void pinKeepsQuotesAndTrailingComments() {
+        String stored = "services:\n  traefik:\n    image: \"traefik:v3.5.3\" # ours\n";
+        assertThat(templates.pinImage(ProxyType.TRAEFIK, stored)).contains("image: \"traefik:v3.5.3@sha256:")
+                .endsWith("\" # ours\n");
+    }
+
+    @Test
+    void pinLeavesAnyOtherImageAsTheAdminWroteIt() {
+        for (String image : List.of("traefik:v3.5.30", "traefik:v3.4.0", "registry.example/traefik:v3.5.3",
+                "traefik:v3.5.3-alpine", "traefik:v3.5.3@sha256:" + "a".repeat(64))) {
+            String stored = "services:\n  traefik:\n    image: " + image + "\n";
+            assertThat(templates.pinImage(ProxyType.TRAEFIK, stored)).as(image).isEqualTo(stored);
         }
     }
 

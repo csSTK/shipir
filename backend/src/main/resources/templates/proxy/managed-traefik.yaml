@@ -5,7 +5,8 @@
 # The network shipir-proxy is external: create it before deploying (docker network create shipir-proxy).
 services:
   traefik:
-    image: traefik:v3.5.3
+    # Tag plus multi-arch index digest: only that image is run, whatever a local image is tagged. Change both together.
+    image: traefik:v3.5.3@sha256:d6be8725d21b45bdd84b93ea01438256e0e3c94aa8fa51834fe87f37cd5d4af8
     restart: unless-stopped
     command:
       - --entrypoints.web.address=:80

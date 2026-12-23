@@ -27,6 +27,8 @@ import dev.bethge.shipir.docker.dto.NetworkDto;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -541,6 +543,66 @@ class ProxyApiTest {
         verify(fileService, org.mockito.Mockito.times(2)).writeFiles(any(), any(), eq("proxy1"), any(), any(), anyLong());
     }
 
+    /** A proxy set up before the templates were pinned: its stored compose names the image by tag only. */
+    private void storeUnpinnedCompose() throws Exception {
+        String current = composeFiles.readCompose(hostId, "shipir-proxy").orElseThrow();
+        jdbc.update("UPDATE deployment_versions SET yaml_content = ?", current.replaceAll("@sha256:[0-9a-f]{64}", ""));
+        composeFiles.write(hostId, "shipir-proxy", current.replaceAll("@sha256:[0-9a-f]{64}", ""),
+                composeFiles.readEnv(hostId, "shipir-proxy").orElse(""));
+    }
+
+    private String storedCompose() throws Exception {
+        return composeFiles.readCompose(hostId, "shipir-proxy").orElseThrow();
+    }
+
+    @Test
+    void aRedeployingChangePinsTheImageOfAnExistingProxy() throws Exception {
+        setup(TRAEFIK_DNS);
+        awaitWrites();
+        storeUnpinnedCompose();
+
+        mvc.perform(login("admin").write(put(url())).contentType(APPLICATION_JSON).content("{\"acmeEmail\":\"new@example.com\"}"))
+                .andExpect(status().isOk());
+
+        assertThat(storedCompose()).contains("image: traefik:v3.5.3@sha256:");
+    }
+
+    @Test
+    void aChangeWithoutRedeployStoresThePinnedImageWithoutRestartingTheProxy() throws Exception {
+        setup(TRAEFIK_DNS);
+        awaitWrites();
+        storeUnpinnedCompose();
+        long upsBefore = commands.stream().filter(c -> c == ComposeCommand.UP).count();
+
+        mvc.perform(login("admin").write(put(url())).contentType(APPLICATION_JSON).content("{\"defaultCertMode\":\"INTERNAL\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.runId").value(org.hamcrest.Matchers.nullValue()));
+
+        assertThat(storedCompose()).contains("image: traefik:v3.5.3@sha256:");
+        assertThat(commands.stream().filter(c -> c == ComposeCommand.UP).count()).isEqualTo(upsBefore);
+    }
+
+    @Test
+    void aChangeWithoutRedeployKeepsTheVariablesAnAdminAdded() throws Exception {
+        setup(TRAEFIK_DNS);
+        awaitWrites();
+        UUID deploymentId = jdbc.queryForObject("SELECT id FROM deployments", UUID.class);
+        String env = "[{\"key\":\"ACME_EMAIL\",\"value\":\"ops@example.com\"},{\"key\":\"DNS_PROVIDER\",\"value\":\"cloudflare\"},"
+                + "{\"key\":\"CF_DNS_API_TOKEN\",\"value\":\"token\"},{\"key\":\"ADMIN_ADDED\",\"value\":\"kept\"}]";
+        mvc.perform(login("admin").write(put("/api/hosts/" + hostId + "/managed-deployments/" + deploymentId))
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"yaml\":" + tools.jackson.databind.json.JsonMapper.builder().build()
+                                .writeValueAsString(storedCompose()) + ",\"env\":" + env + "}"))
+                .andExpect(status().isOk());
+        storeUnpinnedCompose();
+
+        mvc.perform(login("admin").write(put(url())).contentType(APPLICATION_JSON).content("{\"defaultCertMode\":\"INTERNAL\"}"))
+                .andExpect(status().isOk());
+
+        assertThat(storedCompose()).contains("image: traefik:v3.5.3@sha256:");
+        assertThat(composeFiles.readEnv(hostId, "shipir-proxy").orElseThrow()).contains("ADMIN_ADDED=").contains("kept");
+    }
+
     @Test
     void credentialsCanBeRemovedExplicitlyButNotWhileTheDnsChallengeIsTheDefault() throws Exception {
         setup(TRAEFIK_DNS);
@@ -802,6 +864,103 @@ class ProxyApiTest {
                 .andExpect(jsonPath("$.leftovers").isEmpty());
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
+    }
+
+    // ---- host delete after the proxy was removed -----------------------------------------------------------
+
+    private static final String ACME_VOLUME = "shipir-proxy_shipir-proxy-acme";
+
+    private void setUpAndRemoveProxy() throws Exception {
+        setup(TRAEFIK_HTTP);
+        awaitWrites();
+        mvc.perform(login("admin").write(delete(url()))).andExpect(status().isNoContent());
+        org.mockito.Mockito.clearInvocations(volumes, networks, execution);
+        when(volumes.list(any(), any())).thenReturn(List.of(volume(ACME_VOLUME, "shipir-proxy")));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions deleteHost(String query) throws Exception {
+        return mvc.perform(login("admin").write(delete("/api/hosts/" + hostId + query)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void theHostViewNamesTheVolumesARemovedProxyLeftToAdminsOnly() throws Exception {
+        setUpAndRemoveProxy();
+        grant("viewer", "VIEW");
+
+        mvc.perform(login("admin").write(get(url())))
+                .andExpect(jsonPath("$.instance").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.keptVolumes[0]").value(ACME_VOLUME));
+        mvc.perform(login("viewer").write(get(url()))).andExpect(jsonPath("$.keptVolumes").isEmpty());
+    }
+
+    @Test
+    void deletingTheHostAfterRemovingTheProxyRemovesItsCertificateVolumeWhenAsked() throws Exception {
+        setUpAndRemoveProxy();
+
+        deleteHost("?removeProxy=true").andExpect(jsonPath("$.leftovers").isEmpty());
+
+        verify(volumes).removeVolume(any(), any(), eq(ACME_VOLUME));
+        assertDeleteAudit(true, List.of());
+    }
+
+    @Test
+    void aKeptVolumeThatCannotBeRemovedIsListed() throws Exception {
+        setUpAndRemoveProxy();
+        org.mockito.Mockito.doThrow(new DockerConnectionException(DockerErrorCode.IN_USE, "x", null))
+                .when(volumes).removeVolume(any(), any(), eq(ACME_VOLUME));
+
+        deleteHost("?removeProxy=true").andExpect(jsonPath("$.leftovers[0]").value("volume " + ACME_VOLUME));
+    }
+
+    @Test
+    void deletingTheHostAfterRemovingTheProxyNamesTheCertificateVolumeWhenNotAsked() throws Exception {
+        setUpAndRemoveProxy();
+
+        deleteHost("").andExpect(jsonPath("$.leftovers.length()").value(1))
+                .andExpect(jsonPath("$.leftovers[0]").value("volume " + ACME_VOLUME));
+
+        verify(volumes, never()).removeVolume(any(), any(), any());
+        assertDeleteAudit(false, List.of("volume " + ACME_VOLUME));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "?removeProxy=true"})
+    void aForeignVolumeOfTheProxysNameIsNeitherRemovedNorClaimed(String query) throws Exception {
+        setUpAndRemoveProxy();
+        when(volumes.list(any(), any())).thenReturn(List.of(volume(ACME_VOLUME, null),
+                volume("shipir-proxy_shipir-proxy-data", "squatter")));
+
+        deleteHost(query).andExpect(jsonPath("$.leftovers").isEmpty());
+
+        verify(volumes, never()).removeVolume(any(), any(), any());
+    }
+
+    private void volumesUnreachable() {
+        when(volumes.list(any(), any()))
+                .thenThrow(new DockerConnectionException(DockerErrorCode.TIMEOUT, "x", null));
+    }
+
+    @Test
+    void anUnreachableHostWithoutProxyIsDeletedAndNothingIsClaimed() throws Exception {
+        setUpAndRemoveProxy();
+        volumesUnreachable();
+
+        deleteHost("").andExpect(jsonPath("$.leftovers").isEmpty());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
+    }
+
+    @Test
+    void anAskedRemovalOnAnUnreachableHostSaysThatTheVolumesWereNotChecked() throws Exception {
+        setUpAndRemoveProxy();
+        volumesUnreachable();
+
+        deleteHost("?removeProxy=true").andExpect(jsonPath("$.leftovers.length()").value(1))
+                .andExpect(jsonPath("$.leftovers[0]").value("proxy volumes not checked"));
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
+        assertDeleteAudit(true, List.of("proxy volumes not checked"));
     }
 
     private void assertNoDockerCall() {

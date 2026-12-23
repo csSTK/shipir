@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react'
+import { Fragment, useId, useState, type FormEvent } from 'react'
 import { MoreHorizontal, Pencil, ShieldCheck, Tag, Trash2 } from 'lucide-react'
 import { ApiError } from '../../shared/api/client.ts'
 import { Button, Checkbox, ConfirmDialog, Dialog, IconButton, Menu, TextField } from '../../shared/ui/index.ts'
@@ -12,6 +12,9 @@ import i18n, { type TFunction } from 'i18next'
 import './EnvironmentActions.css'
 
 const NAME_MAX = 100
+
+/** Leftover entry of an asked proxy removal that could not look at the Docker host. */
+const VOLUMES_UNCHECKED = 'proxy volumes not checked'
 
 /** Leftovers the backend reports for files on the Shipir server; anything else is a part of the proxy on the Docker host. */
 function serverLeftoverLabel(item: string, t: TFunction): string | null {
@@ -74,20 +77,23 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
   const { t } = useTranslation('hosts')
   const [problem, setProblem] = useState<string | null>(null)
   const [removeProxy, setRemoveProxy] = useState(false)
-  const [leftovers, setLeftovers] = useState<string[] | null>(null)
+  const [leftovers, setLeftovers] = useState<{ items: string[]; removalAsked: boolean } | null>(null)
   const remove = useDeleteHost()
   const invalidate = useInvalidateHostData()
   const proxy = useManagedProxy(env.id, { enabled: open, retry: false, refetchOnWindowFocus: false })
   const hasProxy = Boolean(proxy.data?.instance)
+  const hasKeptVolumes = Boolean(proxy.data?.keptVolumes?.length)
+  const canRemoveProxy = hasProxy || hasKeptVolumes
 
   function confirm() {
     setProblem(null)
+    const removalAsked = canRemoveProxy && removeProxy
     remove.mutate(
-      { id: env.id, removeProxy: hasProxy && removeProxy },
+      { id: env.id, removeProxy: removalAsked },
       {
         onSuccess: (result) => {
           if (result?.leftovers?.length) {
-            setLeftovers(result.leftovers)
+            setLeftovers({ items: result.leftovers, removalAsked })
             return
           }
           onClose()
@@ -110,32 +116,44 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
   }
 
   if (leftovers) {
-    const serverItems = leftovers.filter((item) => serverLeftoverLabel(item, t) !== null)
-    const hostItems = leftovers.filter((item) => serverLeftoverLabel(item, t) === null)
+    const { items, removalAsked } = leftovers
+    const serverItems = items.filter((item) => serverLeftoverLabel(item, t) !== null)
+    const hostItems = items.filter((item) => item !== VOLUMES_UNCHECKED && serverLeftoverLabel(item, t) === null)
+    // A volume named without an asked removal is certificate storage that a removed proxy kept on purpose.
+    const keptItems = removalAsked ? [] : hostItems.filter((item) => item.startsWith('volume '))
+    const failedItems = hostItems.filter((item) => !keptItems.includes(item))
+    const mustRemove = serverItems.length > 0 || failedItems.length > 0
     return (
       <Dialog
         open={open}
         onOpenChange={(next) => !next && finish()}
         title={t('EnvironmentActions.environmentDeleted')}
-        description={t('EnvironmentActions.leftovers', { name: env.name })}
+        description={mustRemove ? t('EnvironmentActions.leftovers', { name: env.name }) : t('EnvironmentActions.deletedName', { name: env.name })}
         footer={
           <Button variant="primary" onClick={finish}>
             {t('EnvironmentActions.done')}
           </Button>
         }
       >
-        {hostItems.length > 0 && (
-          <>
-            <p>{t('EnvironmentActions.proxyLeftovers')}</p>
-            <ul className="env-leftovers">
-              {hostItems.map((item) => (
-                <li key={item}>
-                  <code>{item}</code>
-                </li>
-              ))}
-            </ul>
-          </>
+        {[
+          { note: t('EnvironmentActions.proxyLeftovers'), list: failedItems },
+          { note: t('EnvironmentActions.keptCertificates'), list: keptItems },
+        ].map(
+          ({ note, list }) =>
+            list.length > 0 && (
+              <Fragment key={note}>
+                <p>{note}</p>
+                <ul className="env-leftovers">
+                  {list.map((item) => (
+                    <li key={item}>
+                      <code>{item}</code>
+                    </li>
+                  ))}
+                </ul>
+              </Fragment>
+            ),
         )}
+        {items.includes(VOLUMES_UNCHECKED) && <p>{t('EnvironmentActions.proxyVolumesUnchecked')}</p>}
         {serverItems.length > 0 && (
           <>
             <p>{t('EnvironmentActions.serverLeftovers')}</p>
@@ -161,10 +179,10 @@ function DeleteDialog({ env, open, onClose, onDeleted }: { env: HostOverview; op
       loading={remove.isPending}
       onConfirm={confirm}
     >
-      {hasProxy && (
+      {canRemoveProxy && (
         <Checkbox
           className="env-delete__check"
-          label={t('EnvironmentActions.alsoRemoveTheManagedProxy')}
+          label={hasProxy ? t('EnvironmentActions.alsoRemoveTheManagedProxy') : t('EnvironmentActions.alsoDeleteTheKeptCertificates')}
           checked={removeProxy}
           onChange={(e) => setRemoveProxy(e.target.checked)}
         />

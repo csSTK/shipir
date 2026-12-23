@@ -236,7 +236,8 @@ public class HostService {
 
     /**
      * Deletes the environment. With {@code removeProxy} the managed proxy is removed from the Docker host first, best
-     * effort: a failure never stops the deletion, it is reported in {@code leftovers}. The removal runs synchronously in
+     * effort: a failure never stops the deletion, it is reported in {@code leftovers}. Without it, volumes a removed
+     * proxy left behind are reported there too. The removal runs synchronously in
      * the request and is bounded by {@code shipir.compose.timeout}. After the database commit the host's deployment
      * directories (decrypted {@code .env}, Git checkouts) and stored volume backups are removed from disk without
      * following links; a failure there is reported in {@code leftovers} too. Not transactional: the proxy
@@ -246,8 +247,9 @@ public class HostService {
             details = "{'removeProxy': #removeProxy, 'leftovers': #result.leftovers()}")
     public HostDeleteResponse delete(UUID id, boolean removeProxy) {
         find(id);
-        ManagedProxyRemoval removal = removeProxy ? proxyRemoval.getIfAvailable() : null;
-        List<String> leftovers = new ArrayList<>(removal == null ? List.of() : removal.removeBestEffort(id));
+        ManagedProxyRemoval removal = proxyRemoval.getIfAvailable();
+        List<String> leftovers = new ArrayList<>(removal == null ? List.of()
+                : removeProxy ? removal.removeBestEffort(id) : removal.keptVolumes(id));
         try (HostStacksRemoval.Pending pending = filesRemoval.begin(id)) {
             tx.executeWithoutResult(status -> {
                 hosts.delete(find(id));

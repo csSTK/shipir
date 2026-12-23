@@ -63,6 +63,9 @@ public class ProxySetupService implements ManagedProxyRemoval {
 
     private static final Logger log = LoggerFactory.getLogger(ProxySetupService.class);
 
+    /** Leftover entry of an asked removal that could not look at the host; the UI translates it. */
+    private static final String VOLUMES_UNCHECKED = "proxy volumes not checked";
+
     static final Duration DEPLOY_WAIT = Duration.ofMinutes(15);
     static final long POLL_MILLIS = 500;
     /** Compose project name + volume name of the template's config volume. */
@@ -115,8 +118,9 @@ public class ProxySetupService implements ManagedProxyRemoval {
     public ProxyManagedResponse view(UUID hostId) {
         access.requireView(hostId);
         return instances.findByHostId(hostId)
-                .map(i -> new ProxyManagedResponse(toView(i), null))
-                .orElseGet(() -> new ProxyManagedResponse(null, blockedReason(hostId)));
+                .map(i -> new ProxyManagedResponse(toView(i), null, List.of()))
+                .orElseGet(() -> new ProxyManagedResponse(null, blockedReason(hostId),
+                        access.isAdmin() ? ownVolumes(hostId) : List.of()));
     }
 
     @Auditable(action = "PROXY_SETUP", targetType = "PROXY", targetId = "#hostId",
@@ -228,17 +232,28 @@ public class ProxySetupService implements ManagedProxyRemoval {
         // from what runs, so a retry with the same body recomputes staticChanged and redeploys again.
         String runId = null;
         UUID redeployed = null;
-        if (staticChanged) {
-            UUID deploymentId = instance.getDeploymentId();
+        UUID deploymentId = instance.getDeploymentId();
+        if (deploymentId != null) {
             try {
                 String yaml = deployments.get(hostId, deploymentId).yaml();
-                deployments.update(hostId, deploymentId, new DeploymentUpdateRequest(yaml,
-                        ProxyEnv.entries(type, email, provider, credentials)), username);
-                runId = runs.deploy(hostId, deploymentId, username).runId();
+                // a proxy set up before the templates named digests: every settings change stores the pinned image
+                String pinned = templates.pinImage(type, yaml);
+                if (staticChanged || !pinned.equals(yaml)) {
+                    // null keeps the stored .env, with whatever an admin added to it
+                    deployments.update(hostId, deploymentId, new DeploymentUpdateRequest(pinned,
+                            staticChanged ? ProxyEnv.entries(type, email, provider, credentials) : null), username);
+                }
+                if (staticChanged) {
+                    runId = runs.deploy(hostId, deploymentId, username).runId();
+                    redeployed = deploymentId;
+                }
             } catch (DeploymentException e) {
-                throw fromDeployment(e);
+                if (staticChanged) {
+                    throw fromDeployment(e);
+                }
+                // the change itself needs no compose file; the next one tries again
+                log.warn("Could not pin the proxy image of host {}: {}", hostId, e.code());
             }
-            redeployed = deploymentId;
         }
         instance.configure(email, mode);
         if (replace) {
@@ -310,7 +325,7 @@ public class ProxySetupService implements ManagedProxyRemoval {
     public List<String> removeBestEffort(UUID hostId) {
         access.requireAdminOperate(hostId);
         if (instances.findByHostId(hostId).isEmpty()) {
-            return List.of();
+            return removeKeptVolumes(hostId);
         }
         List<String> volumesAndNetwork = new ArrayList<>(VOLUMES.stream().map(v -> "volume " + v).toList());
         volumesAndNetwork.add("network " + ProxySyncService.PROXY_NETWORK);
@@ -347,6 +362,54 @@ public class ProxySetupService implements ManagedProxyRemoval {
             return volumesAndNetwork;
         }
         return leftovers;
+    }
+
+    @Override
+    public List<String> keptVolumes(UUID hostId) {
+        if (!access.isAdmin() || instances.findByHostId(hostId).isPresent()) {
+            return List.of();
+        }
+        return ownVolumes(hostId).stream().map(v -> "volume " + v).toList();
+    }
+
+    /** Removes what a removed proxy kept; returns what is still there. */
+    private List<String> removeKeptVolumes(UUID hostId) {
+        try {
+            // exclusive: a setup running meanwhile would adopt the very volumes this deletes
+            return sync.exclusive(hostId, () -> {
+                if (instances.findByHostId(hostId).isPresent()) {
+                    return List.<String>of();
+                }
+                List<String> own = listOwnVolumes(hostId);
+                if (own.isEmpty()) {
+                    return List.<String>of();
+                }
+                DockerEndpoint endpoint = access.endpoint(hostId);
+                return own.stream().filter(v -> !removeVolumeQuietly(hostId, endpoint, v)).map(v -> "volume " + v).toList();
+            });
+        } catch (RuntimeException e) {
+            log.warn("Could not clean up the kept proxy volumes of host {}: {}", hostId, e.getClass().getSimpleName());
+            return List.of(VOLUMES_UNCHECKED);
+        }
+    }
+
+    /**
+     * The volumes of the proxy's names that its own Compose project created; a foreign one of that name is not listed.
+     * Empty when the host cannot be asked: nobody knows then whether there ever was a proxy.
+     */
+    private List<String> ownVolumes(UUID hostId) {
+        try {
+            return listOwnVolumes(hostId);
+        } catch (RuntimeException e) {
+            log.warn("Could not look for proxy volumes on host {}: {}", hostId, e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    private List<String> listOwnVolumes(UUID hostId) {
+        return volumes.list(hostId, access.endpoint(hostId)).stream()
+                .filter(v -> VOLUMES.contains(v.name()) && ProxySyncService.PROXY_DEPLOYMENT.equals(v.composeProject()))
+                .map(v -> v.name()).sorted().toList();
     }
 
     private boolean removeVolumeQuietly(UUID hostId, DockerEndpoint endpoint, String name) {

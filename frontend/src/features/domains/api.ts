@@ -20,6 +20,8 @@ export interface ProxyInstance {
 export interface ProxyManaged {
   instance: ProxyInstance | null
   setupBlockedReason: SetupBlockedReason | null
+  /** Without an instance: volumes a removed proxy left on the Docker host (ADMIN only). */
+  keptVolumes?: string[]
 }
 
 export interface ProxySetupRequest {

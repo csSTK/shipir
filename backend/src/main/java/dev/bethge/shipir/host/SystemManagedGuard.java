@@ -353,7 +353,19 @@ class SystemManagedGuard {
                 refs.add(c.image());
             }
         }
+        // tag@digest matches by digest only: keep the tag protected as well (an image held under it, e.g. an older pull)
+        refs.addAll(refs.stream().map(SystemManagedGuard::tagPart).filter(t -> t != null).toList());
         return refs;
+    }
+
+    /** {@code name:tag} of a {@code name:tag@digest} reference, or null when there is no digest or no tag. */
+    private static String tagPart(String reference) {
+        int at = reference.indexOf('@');
+        if (at < 0) {
+            return null;
+        }
+        String name = reference.substring(0, at);
+        return name.indexOf(':', name.lastIndexOf('/') + 1) < 0 ? null : name;
     }
 
     /** True when a stored proxy compose image still holds an interpolation token after resolving what is known. */

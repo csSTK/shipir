@@ -133,7 +133,8 @@ class ManagedProxyTemplateResourcesTest {
         ManagedProxyTemplateResources.Resources all = ManagedProxyTemplateResources.load(
                 "classpath*:templates/proxy/managed-*.yaml");
 
-        assertThat(all.images()).contains("traefik:v3.5.3", "caddy:2.10.2-alpine");
+        assertThat(all.images()).contains("traefik:v3.5.3@sha256:d6be8725d21b45bdd84b93ea01438256e0e3c94aa8fa51834fe87f37cd5d4af8",
+                "caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d");
         assertThat(all.networks()).contains("shipir-proxy");
     }
 
