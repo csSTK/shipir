@@ -26,17 +26,25 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Backup (tar download) and restore (tar upload) of a named volume, plus the unattended backup used by schedules.
  * ADMIN/OPERATOR via SecurityConfig, and host-level OPERATE here: 404 when the host is not visible, 403 without it.
  * Volumes of the system-managed proxy (also after it was removed) and volumes that reach the host are ADMIN only ({@link SystemManagedGuard}).
+ * Stored archives of a volume that reaches the host stay ADMIN only after the volume is gone or replaced: they are marked
+ * ({@link VolumeBackupStore}). Unmarked archives whose volume was already gone cannot be told apart and stay as they are.
  * Archive contents never reach the audit log or the logs.
  */
 @Service
@@ -47,6 +55,12 @@ public class VolumeBackupService {
     static final String RESTORE_COPY_SUFFIX = ".tar";
 
     private static final Logger log = LoggerFactory.getLogger(VolumeBackupService.class);
+
+    /** Pause before a host that could not be asked by {@link #markHostAccessArchives} is tried again. */
+    private static final Duration CATCH_UP_RETRY = Duration.ofMinutes(10);
+
+    private final Set<UUID> caughtUp = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Instant> catchUpNotBefore = new ConcurrentHashMap<>();
 
     private static final Pattern VOLUME_NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}");
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -134,18 +148,74 @@ public class VolumeBackupService {
         long max = properties.maxBytes().toBytes();
         try (InputStream content = call(hostId, (id, endpoint) ->
                 archives.backup(id, endpoint, volume, properties.helperImage(), max))) {
-            store.write(hostId, volume, content, clock.instant(), keep);
+            // asked again while the open stream's helper holds the volume, so it cannot be replaced underneath
+            boolean reachesHost = systemManaged.volumeReachesHost(hostId, volume);
+            if (reachesHost && !adminCreator) {
+                throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                        "The volume reaches the host; only a schedule of an ADMIN may back it up");
+            }
+            store.write(hostId, volume, content, clock.instant(), keep, reachesHost, adminCreator);
         } catch (IOException | PathValidationException e) {
             throw new HostException(HttpStatus.INTERNAL_SERVER_ERROR, "BACKUP_STORE_FAILED", "The backup could not be stored");
         }
     }
 
-    /** Archives written by scheduled backups for this volume, newest first. */
+    /** Archives written by scheduled backups for this volume, newest first; marked ones only for ADMIN. */
     public List<StoredVolumeBackup> listStored(UUID hostId, String volume) {
         requireOperate(hostId);
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
-        return store.list(hostId, volume);
+        boolean admin = access.isAdmin();
+        try {
+            markIfReachesHost(hostId, volume);
+        } catch (HostException e) {
+            if (!admin) {
+                throw e;
+            }
+            log.warn("Could not check the volume {} on host {} before listing its backups: {}", volume, hostId, e.code());
+        }
+        return store.list(hostId, volume).stream()
+                .filter(b -> admin || !VolumeBackupStore.isAdminOnly(b.name()))
+                .toList();
+    }
+
+    /**
+     * Marks the older archives of every volume that currently reaches the host, so that they stay ADMIN only once the
+     * volume is gone. New archives are marked when stored, so each host is only asked until it has answered once since
+     * the application started; a host that cannot be asked is tried again after {@link #CATCH_UP_RETRY}.
+     */
+    public void markHostAccessArchives() {
+        Instant now = clock.instant();
+        Map<UUID, List<String>> pending = store.listUnmarked().stream()
+                .filter(v -> !caughtUp.contains(v.hostId())
+                        && !now.isBefore(catchUpNotBefore.getOrDefault(v.hostId(), now)))
+                .collect(Collectors.groupingBy(VolumeBackupStore.StoredVolume::hostId,
+                        Collectors.mapping(VolumeBackupStore.StoredVolume::volume, Collectors.toList())));
+        pending.forEach((hostId, names) -> {
+            try {
+                Set<String> reaching = systemManaged.hostAccessVolumes(hostId);
+                names.stream().filter(reaching::contains).forEach(name -> store.markAdminOnly(hostId, name));
+                caughtUp.add(hostId);
+            } catch (RuntimeException e) {
+                catchUpNotBefore.put(hostId, clock.instant().plus(CATCH_UP_RETRY));
+                log.warn("Could not protect the stored backups of host {}: {}", hostId, e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private void markIfReachesHost(UUID hostId, String volume) {
+        boolean unmarked = store.list(hostId, volume).stream()
+                .anyMatch(b -> !VolumeBackupStore.isAdminOnly(b.name()));
+        if (unmarked && systemManaged.volumeReachesHost(hostId, volume)) {
+            store.markAdminOnly(hostId, volume);
+        }
+    }
+
+    private void requireAdminForMarked(String fileName) {
+        if (VolumeBackupStore.isAdminOnly(fileName) && !access.isAdmin()) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "The backup is of a volume that reaches the host; only the ADMIN role may use it");
+        }
     }
 
     /** Opens one stored archive for download; the caller must close the stream. */
@@ -155,6 +225,7 @@ public class VolumeBackupService {
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
         systemManaged.requireNoHostAccessVolume(hostId, volume);
+        requireAdminForMarked(fileName);
         return new VolumeBackupDownload(openStored(hostId, volume, fileName), fileName);
     }
 
@@ -179,6 +250,7 @@ public class VolumeBackupService {
         validateVolumeName(volume);
         systemManaged.requireNotSystemManagedVolume(hostId, volume);
         systemManaged.requireNoHostAccessVolume(hostId, volume);
+        requireAdminForMarked(fileName);
         long max = properties.maxBytes().toBytes();
         // The archive is read from disk exactly once, into a private copy; the restore pipeline (which opens its source
         // twice, to validate and to stream) works on the copy. A file swapped or rewritten in the backup directory

@@ -2,12 +2,18 @@ package dev.bethge.shipir.compose;
 
 import dev.bethge.shipir.compose.execution.ComposeCommand;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
+import dev.bethge.shipir.docker.DockerConnectionException;
+import dev.bethge.shipir.docker.DockerErrorCode;
+import dev.bethge.shipir.docker.client.VolumeService;
+import dev.bethge.shipir.docker.dto.VolumeDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -15,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -23,6 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Removal of unmanaged Compose projects: {@code docker compose -p <name> down} through a stubbed execution. */
 class UnmanagedDeploymentApiTest extends DeploymentTestBase {
+
+    @MockitoBean
+    VolumeService volumes;
 
     private String url(String name) {
         return "/api/hosts/" + hostId + "/deployments/" + name;
@@ -100,6 +110,55 @@ class UnmanagedDeploymentApiTest extends DeploymentTestBase {
 
         mvc.perform(login("admin").write(delete(url(name) + "?removeVolumes=true"))).andExpect(status().isNoContent());
         verify(execution).executeProject(eq(name), eq(ComposeCommand.DOWN_VOLUMES), any(), any());
+    }
+
+    private void projectVolume(String project, boolean reachesHost) {
+        when(volumes.list(any(), any())).thenReturn(List.of(
+                new VolumeDto("legacy_data", "local", "/v/d", null, true, project)));
+        when(volumes.listHostAccessVolumes(any(), any())).thenReturn(reachesHost ? Set.of("legacy_data") : Set.of());
+    }
+
+    @Test
+    void operatorCannotRemoveVolumesOfAProjectWithAHostAccessVolume() throws Exception {
+        projectVolume("legacy", true);
+
+        mvc.perform(login("operator").write(delete(url("legacy") + "?removeVolumes=true")))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+
+        verify(execution, never()).executeProject(any(), any(), any(), any());
+        assertThat(audit()).containsExactly("DEPLOYMENT_REMOVE_UNMANAGED:FAILURE:legacy");
+    }
+
+    @Test
+    void nothingIsStoppedWhenTheVolumesCannotBeChecked() throws Exception {
+        when(volumes.listHostAccessVolumes(any(), any()))
+                .thenThrow(new DockerConnectionException(DockerErrorCode.UNREACHABLE, "x", null));
+
+        mvc.perform(login("operator").write(delete(url("legacy") + "?removeVolumes=true")))
+                .andExpect(status().isBadGateway());
+
+        verify(execution, never()).executeProject(any(), any(), any(), any());
+    }
+
+    @Test
+    void operatorStillRemovesOrdinaryVolumesAndAnotherProjectsHostVolumeDoesNotCount() throws Exception {
+        projectVolume("other", true);
+        mvc.perform(login("operator").write(delete(url("legacy") + "?removeVolumes=true"))).andExpect(status().isNoContent());
+        projectVolume("legacy", false);
+        mvc.perform(login("operator").write(delete(url("legacy") + "?removeVolumes=true"))).andExpect(status().isNoContent());
+
+        verify(execution, times(2)).executeProject(eq("legacy"), eq(ComposeCommand.DOWN_VOLUMES), any(), any());
+    }
+
+    @Test
+    void theVolumeCheckConcernsNeitherAdminsNorARemovalThatKeepsVolumes() throws Exception {
+        projectVolume("legacy", true);
+
+        mvc.perform(login("operator").write(delete(url("legacy")))).andExpect(status().isNoContent());
+        mvc.perform(login("admin").write(delete(url("legacy") + "?removeVolumes=true"))).andExpect(status().isNoContent());
+
+        verify(execution).executeProject(eq("legacy"), eq(ComposeCommand.DOWN), any(), any());
+        verify(execution).executeProject(eq("legacy"), eq(ComposeCommand.DOWN_VOLUMES), any(), any());
     }
 
     @Test

@@ -74,6 +74,12 @@ class VolumeBackupScheduler {
                             schedule.getVolumeName(), schedule.getHostId(), e.getClass().getSimpleName());
                 }
             }
+            // after the due runs, so that an unreachable host never holds them up
+            try {
+                backups.markHostAccessArchives();
+            } catch (RuntimeException e) {
+                log.warn("Could not protect older volume backups: {}", e.getClass().getSimpleName());
+            }
         });
     }
 }

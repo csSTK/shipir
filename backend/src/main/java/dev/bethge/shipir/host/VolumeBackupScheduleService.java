@@ -87,6 +87,9 @@ public class VolumeBackupScheduleService {
         VolumeBackupSchedule schedule = schedules.findByIdAndHostId(scheduleId, hostId).orElseThrow(
                 () -> new HostException(HttpStatus.NOT_FOUND, "SCHEDULE_NOT_FOUND", "Backup schedule not found"));
         systemManaged.requireNotSystemManagedVolume(hostId, schedule.getVolumeName());
+        if (!access.isAdmin()) {
+            requireNoAdminOnlyArchives(hostId, schedule.getVolumeName());
+        }
         schedules.delete(schedule);
         // Row first, files after and best-effort: a failing file delete must not keep a schedule the user removed
         // (it would keep running). Leftover archives are logged. One schedule per (host, volume) is enforced by a
@@ -96,6 +99,17 @@ public class VolumeBackupScheduleService {
         } catch (RuntimeException e) {
             log.warn("Schedule {} deleted, but its stored backups of volume {} on host {} could not be removed",
                     scheduleId, schedule.getVolumeName(), hostId, e);
+        }
+    }
+
+    /** 403 when deleting the schedule would delete archives that are ADMIN only (older ones are marked first). */
+    private void requireNoAdminOnlyArchives(UUID hostId, String volume) {
+        if (!store.list(hostId, volume).isEmpty() && systemManaged.volumeReachesHost(hostId, volume)) {
+            store.markAdminOnly(hostId, volume);
+        }
+        if (store.list(hostId, volume).stream().anyMatch(b -> VolumeBackupStore.isAdminOnly(b.name()))) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "The schedule has backups of a volume that reaches the host; only the ADMIN role may delete it");
         }
     }
 

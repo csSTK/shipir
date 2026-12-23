@@ -135,6 +135,11 @@ class SystemManagedGuard {
         return call(hostId, (id, endpoint) -> volumes.grantsHostAccess(id, endpoint, volume));
     }
 
+    /** All volumes of the host that reach it, without a role check. 502 if the host cannot be asked. */
+    Set<String> hostAccessVolumes(UUID hostId) {
+        return call(hostId, volumes::listHostAccessVolumes);
+    }
+
     /**
      * Prune candidates without the volumes that reach the host (unchanged for ADMIN): deleting one would release its
      * name, and with it the guard on archives already stored under that name.
@@ -143,7 +148,7 @@ class SystemManagedGuard {
         if (access.isAdmin() || candidates.isEmpty()) {
             return candidates;
         }
-        Set<String> reaching = call(hostId, volumes::listHostAccessVolumes);
+        Set<String> reaching = hostAccessVolumes(hostId);
         return candidates.stream().filter(c -> !reaching.contains(c.name())).toList();
     }
 

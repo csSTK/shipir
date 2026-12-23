@@ -1,10 +1,12 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.SetupGateFixture;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
@@ -14,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -43,6 +46,9 @@ class VolumeBackupStoredApiTest extends HostApiTestBase {
         registry.add("shipir.volume-backup.dir", DIR::toString);
     }
 
+    @Autowired
+    VolumeBackupStore store;
+
     private UUID hostId;
     private String host;
     private UUID otherHostId;
@@ -64,6 +70,28 @@ class VolumeBackupStoredApiTest extends HostApiTestBase {
     private void put(UUID h, String volume, String name, String content) throws Exception {
         Path dir = Files.createDirectories(DIR.resolve(h.toString()).resolve(volume));
         Files.writeString(dir.resolve(name), content);
+    }
+
+    @AfterEach
+    void restoreListing() {
+        store.listing = UnaryOperator.identity();
+    }
+
+    /** A case-insensitive file system opens {@code data} although the entry on disk is spelled differently. */
+    @ParameterizedTest
+    @ValueSource(strings = {"host", "volume", "file"})
+    void anEntrySpelledInAnotherCaseOnDiskIsNotFound(String level) throws Exception {
+        String exact = switch (level) {
+            case "host" -> host;
+            case "volume" -> "data";
+            default -> NAME;
+        };
+        store.listing = names -> names.stream().map(n -> n.equals(exact) ? n.toUpperCase() : n).toList();
+
+        for (String role : List.of("admin", "operator")) {
+            mvc.perform(get("/api/hosts/{h}/volumes/data/stored-backups/{n}", host, NAME).session(login(role).session()))
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("STORED_BACKUP_NOT_FOUND"));
+        }
     }
 
     private List<String> audit() {
