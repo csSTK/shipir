@@ -9,13 +9,13 @@ import dev.bethge.shipir.common.util.SecureFiles;
 import org.eclipse.jgit.api.FetchCommand;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.LsRemoteCommand;
-import org.eclipse.jgit.api.ResetCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.TransportException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefUpdate;
+import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.TagOpt;
@@ -29,10 +29,12 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Collection;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.concurrent.ExecutionException;
@@ -60,9 +62,11 @@ public class GitRepositoryService {
     private final SecretCipher cipher;
     private final GitRemoteChecker checker;
     private final GitProperties properties;
+    private final GitObjectStore store;
 
     GitRepositoryService(GitCredentialRepository credentials, SecretCipher cipher, GitRemoteChecker checker,
-                         GitProperties properties) {
+                         GitProperties properties, GitObjectStore store) {
+        this.store = store;
         this.credentials = credentials;
         this.cipher = cipher;
         this.checker = checker;
@@ -111,8 +115,9 @@ public class GitRepositoryService {
     }
 
     /**
-     * Fetches {@code ref} (branch, tag or full commit SHA) with depth 1 into {@code repoDir}, checks out that commit
+     * Fetches {@code ref} (branch, tag or full commit SHA) with depth 1, checks that commit out into {@code repoDir}
      * and returns it together with the compose file at {@code composePath}. Not transactional: it does network I/O.
+     * JGit only works in the checkout's {@link GitObjectStore}; {@link StoreCheckout} writes the working tree.
      *
      * @param credentialId optional; null for public repositories
      */
@@ -120,30 +125,45 @@ public class GitRepositoryService {
         validateUrl(repoUrl);
         String gitRef = validateRef(ref);
         CredentialsProvider provider = provider(credentialId, repoUrl);
-        boolean fresh = !Files.exists(repoDir.resolve(".git"));
+        boolean absent = !Files.exists(repoDir, LinkOption.NOFOLLOW_LINKS);
+        boolean gitLeft = Files.exists(repoDir.resolve(".git"), LinkOption.NOFOLLOW_LINKS);
         prepare(repoDir);
         // reject a traversing/absolute path before any network traffic (the final check follows the checkout)
         composeFile(repoDir, composePath);
 
-        CloneGuard guard = new CloneGuard(repoDir, properties.maxCheckoutSize().toBytes(),
-                properties.cloneTimeout().toNanos());
         String commit = null;
-        try (Git git = Git.open(repoDir.toFile())) {
-            commit = fetch(git, repoUrl.trim(), gitRef, provider, guard);
-            git.reset().setMode(ResetCommand.ResetType.HARD).setRef(commit).call();
-            guard.check();
-        } catch (GitAPIException | IOException | RuntimeException e) {
-            if (guard.check() == null) {
-                if (e instanceof RuntimeException r) {
-                    throw r;
+        CloneGuard guard;
+        try (GitObjectStore.Lease lease = store.lock(repoDir)) {
+            if (absent) {
+                lease.wipe(); // no checkout, no history: as if the Git directory were inside it
+            }
+            guard = new CloneGuard(repoDir, lease.dir(), properties.maxCheckoutSize().toBytes(),
+                    properties.cloneTimeout().toNanos());
+            try (Repository repository = lease.open(repoDir); Git git = new Git(repository)) {
+                commit = fetch(git, repoUrl.trim(), gitRef, provider, guard);
+                if (guard.check() == null) {
+                    if (repository.resolve("HEAD") == null) { // nothing was checked out from this store yet
+                        recallEarlierFiles(git, lease.dir(), repoDir, gitLeft, repoUrl.trim(), provider, guard);
+                    }
+                    StoreCheckout.reset(repository, repoDir, ObjectId.fromString(commit));
+                    guard.check();
                 }
-                log.warn("Git checkout failed: {}", e.getClass().getSimpleName());
-                throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_UNREACHABLE",
-                        "The repository could not be read");
+            } catch (GitAPIException | IOException | RuntimeException e) {
+                if (guard.check() == null) {
+                    if (e instanceof RuntimeException r) {
+                        throw r;
+                    }
+                    log.warn("Git checkout failed: {}", e.getClass().getSimpleName());
+                    throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_UNREACHABLE",
+                            "The repository could not be read");
+                }
+            }
+            if (guard.violation() != null && absent) {
+                lease.wipe();
             }
         }
         if (guard.violation() != null) {
-            if (fresh) {
+            if (absent) {
                 // only a checkout this call created is removed; an existing one may back a running stack
                 CloneGuard.deleteQuietly(repoDir);
             }
@@ -159,39 +179,60 @@ public class GitRepositoryService {
 
     /**
      * Makes the checkout match {@code commitSha} (deploy and rollback run the files of a recorded version). If the
-     * commit is already in the local object store (HEAD, or the commit a failed pull moved away from) the working tree is
-     * only reset locally, without network access; otherwise the commit is
-     * fetched like a SHA ref by {@link #sync}.
+     * commit is already in the checkout's store (fetched before) the working tree is written without network access;
+     * otherwise the commit is fetched like a SHA ref by {@link #sync}.
      */
     public GitCheckout ensureCommit(Path repoDir, String repoUrl, String commitSha, String composePath,
                                     UUID credentialId) {
-        if (commitSha != null && SHA.matcher(commitSha).matches() && Files.exists(repoDir.resolve(".git"))) {
-            composeFile(repoDir, composePath);
-            try (Git git = Git.open(repoDir.toFile())) {
-                // the commit is usually still in the object store (HEAD, or the commit a pull moved away from)
-                ObjectId local = git.getRepository().resolve(commitSha + "^{commit}");
-                if (local != null) {
-                    git.reset().setMode(ResetCommand.ResetType.HARD).setRef(local.name()).call();
-                    return new GitCheckout(local.name(), readComposeFile(repoDir, composePath, null));
+        if (commitSha == null || !SHA.matcher(commitSha).matches()) {
+            return sync(repoDir, repoUrl, commitSha, composePath, credentialId);
+        }
+        try (GitObjectStore.Lease lease = store.lock(repoDir)) {
+            if (lease.exists()) {
+                prepare(repoDir);
+                composeFile(repoDir, composePath);
+                try (Repository repository = lease.open(repoDir)) {
+                    ObjectId local = repository.resolve(commitSha + "^{commit}");
+                    // without a finished checkout the files to delete are not known yet: sync finds them out
+                    if (local != null && repository.resolve("HEAD") != null) {
+                        StoreCheckout.reset(repository, repoDir, local);
+                        return new GitCheckout(local.name(), readComposeFile(repoDir, composePath, null));
+                    }
+                } catch (GitAPIException | IOException e) {
+                    log.warn("Local git check failed: {}", e.getClass().getSimpleName());
                 }
-            } catch (GitAPIException | IOException e) {
-                log.warn("Local git check failed: {}", e.getClass().getSimpleName());
             }
         }
-        return sync(repoDir, repoUrl, commitSha, composePath, credentialId);
+        try {
+            return sync(repoDir, repoUrl, commitSha, composePath, credentialId);
+        } catch (GitOperationException e) {
+            // servers that refuse single commits answer like an unreachable one
+            if (e.code().equals("GIT_REF_NOT_FOUND") || e.code().equals("GIT_UNREACHABLE")) {
+                throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_COMMIT_UNAVAILABLE",
+                        "This older version is not stored on the Shipir server and the Git server did not provide it "
+                                + "(it may be unreachable, have removed the commit, or not allow fetching a single "
+                                + "one). Redeploy the latest version instead.");
+            }
+            throw e;
+        }
     }
 
     /** The commit the checkout in {@code repoDir} is on, read locally (no network); null if there is no readable checkout. */
     public String headCommit(Path repoDir) {
-        if (!Files.exists(repoDir.resolve(".git"))) {
+        if (!Files.isDirectory(repoDir, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        try (Git git = Git.open(repoDir.toFile())) {
-            ObjectId head = git.getRepository().resolve("HEAD^{commit}");
-            return head == null ? null : head.name();
-        } catch (IOException | RuntimeException e) {
-            log.warn("Local git check failed: {}", e.getClass().getSimpleName());
-            return null;
+        try (GitObjectStore.Lease lease = store.lock(repoDir)) {
+            if (!lease.exists()) {
+                return null;
+            }
+            try (Repository repository = lease.open(repoDir)) {
+                ObjectId head = repository.resolve("HEAD^{commit}");
+                return head == null ? null : head.name();
+            } catch (IOException | RuntimeException e) {
+                log.warn("Local git check failed: {}", e.getClass().getSimpleName());
+                return null;
+            }
         }
     }
 
@@ -208,9 +249,35 @@ public class GitRepositoryService {
             return gitRef.toLowerCase();
         }
         Ref found = lookupRemoteRef(repoUrl.trim(), gitRef, provider,
-                new CloneGuard(null, Long.MAX_VALUE, properties.cloneTimeout().toNanos()));
+                new CloneGuard(null, null, Long.MAX_VALUE, properties.cloneTimeout().toNanos()));
         ObjectId peeled = found.getPeeledObjectId();
         return (peeled != null ? peeled : found.getObjectId()).name();
+    }
+
+    /**
+     * For the first checkout from a store: a checkout made by an earlier version (or with a store since rebuilt) holds
+     * files of a commit the store does not know. That commit is fetched, so the reset deletes what is gone since. The old
+     * {@code .git} is container-writable: a forged {@code HEAD} can only pick another commit of the same repository.
+     */
+    private void recallEarlierFiles(Git git, Path storeDir, Path repoDir, boolean gitLeft, String url,
+                                    CredentialsProvider provider, CloneGuard guard) throws GitAPIException, IOException {
+        Optional<String> noted = StoreCheckout.recordedCommit(storeDir, GitObjectStore.PREVIOUS);
+        if (noted.isEmpty() && !gitLeft) {
+            return;
+        }
+        try {
+            ObjectId earlier = noted.or(() -> StoreCheckout.recordedCommit(repoDir, ".git/")).map(ObjectId::fromString)
+                    .orElseThrow(() -> previousFilesUnknown(storeDir, repoDir));
+            if (!git.getRepository().getObjectDatabase().has(earlier)) {
+                fetch(git, url, earlier.name(), provider, guard);
+            }
+            StoreCheckout.seedIndex(git.getRepository(), earlier);
+        } catch (GitAPIException | IOException | GitOperationException e) {
+            if (guard.check() != null) {
+                throw e; // a timeout or the size cap, reported as such; the next run tries again
+            }
+            throw previousFilesUnknown(storeDir, repoDir);
+        }
     }
 
     private String fetch(Git git, String url, String ref, CredentialsProvider provider, CloneGuard guard)
@@ -325,6 +392,15 @@ public class GitRepositoryService {
         };
     }
 
+    /** Raised once: forgets the earlier checkout, so the next run goes on without knowing its files. */
+    private static GitOperationException previousFilesUnknown(Path storeDir, Path repoDir) {
+        StoreCheckout.removeGitDirectory(repoDir);
+        CloneGuard.deleteQuietly(storeDir.resolve(GitObjectStore.PREVIOUS));
+        return new GitOperationException(HttpStatus.CONFLICT, "GIT_PREVIOUS_FILES_UNKNOWN",
+                "Shipir could not tell which files the last version had, so files that were removed from the "
+                        + "repository may stay in the deployment. Run the action again to continue.");
+    }
+
     private static GitOperationException refNotFound() {
         return new GitOperationException(HttpStatus.BAD_REQUEST, "GIT_REF_NOT_FOUND",
                 "The branch, tag or commit was not found in the repository");
@@ -365,12 +441,14 @@ public class GitRepositoryService {
 
     private static void prepare(Path repoDir) {
         try {
-            if (!Files.exists(repoDir.resolve(".git"))) {
+            if (Files.isSymbolicLink(repoDir)) {
+                throw new IOException("The checkout directory is a symbolic link");
+            }
+            if (!Files.exists(repoDir, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(repoDir, PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rwx------")));
-                Git.init().setDirectory(repoDir.toFile()).call().close();
             }
-        } catch (IOException | GitAPIException e) {
+        } catch (IOException e) {
             throw new java.io.UncheckedIOException(new IOException("Could not prepare checkout directory"));
         }
     }

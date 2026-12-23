@@ -103,7 +103,8 @@ class GitEgressTest {
     @Test
     void remoteCommitAndSyncUseTheSamePolicy() throws Exception {
         GitRepositoryService service = new GitRepositoryService(mock(GitCredentialRepository.class),
-                mock(SecretCipher.class), checker(false), props());
+                mock(SecretCipher.class), checker(false), props(),
+                new GitObjectStore(Files.createTempDirectory("shipir-egress-stacks-")));
         assertThatThrownBy(() -> service.remoteCommit(base + "/x.git", "main", null))
                 .isInstanceOfSatisfying(GitOperationException.class, e -> assertThat(e.code()).isEqualTo("GIT_UNREACHABLE"));
         Path dir = Files.createTempDirectory("shipir-egress-");

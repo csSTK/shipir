@@ -1,8 +1,23 @@
 package dev.bethge.shipir.backup;
 
+import com.jayway.jsonpath.JsonPath;
+import com.sun.net.httpserver.HttpServer;
+import dev.bethge.shipir.git.GitRepositoryService;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.transport.PacketLineOut;
+import org.eclipse.jgit.transport.RefAdvertiser;
+import org.eclipse.jgit.transport.UploadPack;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import java.util.zip.GZIPInputStream;
+import java.util.UUID;
+import java.util.Comparator;
+import java.net.InetSocketAddress;
+import java.io.InputStream;
+import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -18,7 +33,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@TestPropertySource(properties = "shipir.git.allow-insecure-http=true")
 class BackupApiTest extends BackupTestBase {
+
+    @Autowired
+    private GitRepositoryService git;
 
     private static final String BODY = "{\"passphrase\":\"" + PASSPHRASE + "\",\"stepUp\":{\"password\":\"" + PASSWORD + "\"}}";
 
@@ -108,6 +127,120 @@ class BackupApiTest extends BackupTestBase {
 
         assertThat(files).containsKey("stacks/h3/web/compose.yaml");
         assertThat(files.keySet()).noneMatch(n -> n.contains(".staging"));
+    }
+
+    @Test
+    void backupHoldsNoStoreOfAStagedCheckout() throws Exception {
+        Path stores = BackupTestBase.STACKS.resolve(".git-store/h5");
+        Files.writeString(Files.createDirectories(stores.resolve("web")).resolve("HEAD"), "ref: refs/heads/main\n");
+        Files.writeString(Files.createDirectories(stores.resolve(".staging/web")).resolve("HEAD"), "x\n");
+
+        Map<String, byte[]> files = decryptAndUntar(download(login("admin"), PASSPHRASE), PASSPHRASE);
+
+        assertThat(files).containsKey("stacks/.git-store/h5/web/HEAD");
+        assertThat(files.keySet()).noneMatch(n -> n.contains(".staging"));
+    }
+
+    @Test
+    void aRestoredCheckoutRollsBackOfflineAndRemovesDeletedFiles() throws Exception {
+        assumeCli();
+        String token = "ghp_token_that_must_not_be_archived";
+        Path originDir = Files.createTempDirectory("shipir-backup-origin");
+        UUID host = UUID.randomUUID();
+        Path repoDir = BackupTestBase.STACKS.resolve(host + "/web/repo");
+        Path store = BackupTestBase.STACKS.resolve(".git-store/" + host + "/web");
+        Login admin = login("admin");
+        try (Git origin = Git.init().setDirectory(originDir.toFile()).setInitialBranch("main").call()) {
+            Files.writeString(originDir.resolve("compose.yaml"), "services: {}\n");
+            Files.writeString(originDir.resolve("old.txt"), "old\n");
+            String first = commit(origin);
+            HttpServer server = gitServer(origin);
+            try {
+                String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/r.git";
+                UUID credential = credential(admin, "127.0.0.1", token);
+                git.sync(repoDir, url, "main", "compose.yaml", credential);
+                Files.delete(originDir.resolve("old.txt"));
+                Files.writeString(originDir.resolve("new.txt"), "new\n");
+                commit(origin);
+                git.sync(repoDir, url, "main", "compose.yaml", credential);
+
+                byte[] archive = download(admin, PASSPHRASE);
+                server.stop(0);
+                Map<String, byte[]> entries = decryptAndUntar(archive, PASSPHRASE);
+                assertThat(entries.values()).noneMatch(b -> new String(b, StandardCharsets.ISO_8859_1).contains(token));
+                assertThat(new String(entries.get("stacks/.git-store/" + host + "/web/config"), StandardCharsets.UTF_8))
+                        .doesNotContain("127.0.0.1", "remote", "password", "extraheader");
+
+                Path work = Files.createTempDirectory("shipir-backup-restore");
+                Path out = Files.createDirectory(work.resolve("restore"));
+                assertThat(runCli(Files.write(work.resolve("backup.enc"), archive), out, PASSPHRASE)).isZero();
+                for (Path lost : new Path[]{BackupTestBase.STACKS.resolve(host.toString()), store.getParent()}) {
+                    deleteRecursively(lost);
+                    Path restored = out.resolve("stacks").resolve(BackupTestBase.STACKS.relativize(lost));
+                    Files.createDirectories(lost.getParent());
+                    Files.move(restored, lost);
+                }
+
+                git.ensureCommit(repoDir, url, first, "compose.yaml", credential);
+                assertThat(repoDir.resolve("old.txt")).hasContent("old\n");
+                assertThat(repoDir.resolve("new.txt")).doesNotExist();
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    private UUID credential(Login admin, String host, String token) throws Exception {
+        String body = mvc.perform(admin.write(post("/api/git/credentials")).contentType(APPLICATION_JSON)
+                        .content("{\"name\":\"restore-%s\",\"host\":\"%s\",\"username\":\"bot\",\"token\":\"%s\"}"
+                                .formatted(UUID.randomUUID(), host, token)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return UUID.fromString(JsonPath.read(body, "$.id"));
+    }
+
+    private static String commit(Git origin) throws Exception {
+        origin.add().addFilepattern(".").call();
+        origin.add().setUpdate(true).addFilepattern(".").call();
+        return origin.commit().setMessage("c").setSign(false).setAuthor("t", "t@example.com")
+                .setCommitter("t", "t@example.com").call().getName();
+    }
+
+    private static HttpServer gitServer(Git origin) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            UploadPack up = new UploadPack(origin.getRepository());
+            up.setRequestPolicy(UploadPack.RequestPolicy.ANY);
+            up.setBiDirectionalPipe(false);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            boolean refs = ex.getRequestURI().getPath().endsWith("/info/refs");
+            if (refs) {
+                PacketLineOut pckOut = new PacketLineOut(out);
+                pckOut.writeString("# service=git-upload-pack\n");
+                pckOut.end();
+                up.sendAdvertisedRefs(new RefAdvertiser.PacketLineOutRefAdvertiser(pckOut));
+            } else {
+                InputStream in = ex.getRequestBody();
+                if ("gzip".equals(ex.getRequestHeaders().getFirst("Content-Encoding"))) {
+                    in = new GZIPInputStream(in);
+                }
+                up.upload(in, out, null);
+            }
+            ex.getResponseHeaders().add("Content-Type",
+                    "application/x-git-upload-pack-" + (refs ? "advertisement" : "result"));
+            ex.sendResponseHeaders(200, out.size());
+            ex.getResponseBody().write(out.toByteArray());
+            ex.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        try (var paths = Files.walk(dir)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
     }
 
     @Test

@@ -13,7 +13,7 @@ import java.nio.file.attribute.BasicFileAttributes;
  * Cancels a running JGit fetch once an overall deadline has passed or the checkout directory grew beyond a byte cap.
  * JGit's own timeout only fires after a period without any data, so a slow-drip server could otherwise hold the
  * caller (and, for builds, the per-host slot) indefinitely. JGit polls {@link #isCancelled()} while it receives and
- * indexes the pack; the size cap counts everything in the checkout directory (pack plus working tree); the directory size is re-measured at most every {@link #SIZE_CHECK_NANOS}.
+ * indexes the pack; the size cap counts the object store (packs) plus the working tree; the directory size is re-measured at most every {@link #SIZE_CHECK_NANOS}.
  */
 final class CloneGuard implements ProgressMonitor {
 
@@ -22,13 +22,16 @@ final class CloneGuard implements ProgressMonitor {
     private static final long SIZE_CHECK_NANOS = 100_000_000L;
 
     private final Path dir;
+    private final Path store;
     private final long maxBytes;
     private final long deadlineNanos;
     private volatile long lastSizeCheck;
     private volatile Violation violation;
 
-    CloneGuard(Path dir, long maxBytes, long timeoutNanos) {
+    /** {@code dir} and {@code store} are null when nothing is written (ls-remote). */
+    CloneGuard(Path dir, Path store, long maxBytes, long timeoutNanos) {
         this.dir = dir;
+        this.store = store;
         this.maxBytes = maxBytes;
         this.deadlineNanos = System.nanoTime() + timeoutNanos;
         this.lastSizeCheck = System.nanoTime();
@@ -49,7 +52,7 @@ final class CloneGuard implements ProgressMonitor {
         if (violation == null) {
             if (remainingNanos() <= 0) {
                 violation = Violation.TIMEOUT;
-            } else if (dir != null && size(dir) > maxBytes) {
+            } else if (tooLarge()) {
                 violation = Violation.TOO_LARGE;
             }
         }
@@ -65,11 +68,16 @@ final class CloneGuard implements ProgressMonitor {
             violation = Violation.TIMEOUT;
         } else if (System.nanoTime() - lastSizeCheck >= SIZE_CHECK_NANOS) {
             lastSizeCheck = System.nanoTime();
-            if (dir != null && size(dir) > maxBytes) {
+            if (tooLarge()) {
                 violation = Violation.TOO_LARGE;
             }
         }
         return violation != null;
+    }
+
+    private boolean tooLarge() {
+        // the checkout's .git is replaced by every checkout, so it does not count
+        return dir != null && size(dir) - size(dir.resolve(".git")) + size(store) > maxBytes;
     }
 
     static long size(Path dir) {

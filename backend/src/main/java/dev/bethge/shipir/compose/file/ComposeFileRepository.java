@@ -1,5 +1,6 @@
 package dev.bethge.shipir.compose.file;
 
+import dev.bethge.shipir.git.GitObjectStore;
 import dev.bethge.shipir.common.util.DeletedHostMarkers;
 import dev.bethge.shipir.common.util.PathValidationUtil;
 import dev.bethge.shipir.common.util.SecureFiles;
@@ -139,8 +140,10 @@ public class ComposeFileRepository {
      */
     public void delete(UUID hostId, String deploymentName) {
         deploymentDir(hostId, deploymentName); // up-front validation (traversal, existing symlinks)
-        deleteTree(segment(hostId, deploymentName), "Could not delete deployment directory");
+        // stores first: a deletion that fails half way can be repeated and leaves none behind
+        deleteTree(storeSegment(segment(hostId, deploymentName)), "Could not delete the Git store");
         discardStaging(hostId, deploymentName);
+        deleteTree(segment(hostId, deploymentName), "Could not delete deployment directory");
     }
 
     /**
@@ -152,6 +155,7 @@ public class ComposeFileRepository {
         if (hostId == null) {
             throw new IllegalArgumentException("hostId is required");
         }
+        deleteTree(storeSegment(hostId.toString()), "Could not delete the Git stores");
         deleteTree(hostId.toString(), "Could not delete host directory");
     }
 
@@ -188,6 +192,9 @@ public class ComposeFileRepository {
 
     /** Removes the host directory only if it is still marked as deleted; false if gone or unmarked. */
     public boolean deleteDeletedHost(UUID hostId) {
+        if (listDeletedHosts().stream().anyMatch(marked -> marked.hostId().equals(hostId))) {
+            deleteTree(storeSegment(hostId.toString()), "Could not delete the Git stores");
+        }
         try {
             return DeletedHostMarkers.deleteIfMarked(baseDir, hostId, seam);
         } catch (IOException e) {
@@ -198,6 +205,7 @@ public class ComposeFileRepository {
     /** Removes the Git staging area of the deployment (no-op if there is none), links unlinked and never followed. */
     public void discardStaging(UUID hostId, String deploymentName) {
         stagingDir(hostId, deploymentName); // up-front validation
+        deleteTree(storeSegment(stagingSegment(hostId, deploymentName)), "Could not delete the Git store");
         deleteTree(stagingSegment(hostId, deploymentName), "Could not delete the staging directory");
         deleteTree(previousSegment(hostId, deploymentName), "Could not delete the replaced checkout");
     }
@@ -264,6 +272,9 @@ public class ComposeFileRepository {
                 hostId + "/" + STAGING_DIR + "/" + entry, false, seam)) {
             if (!parent.dir().lastModified(entry).toInstant().isBefore(cutoff)) {
                 return false;
+            }
+            if (!entry.endsWith(PREVIOUS_SUFFIX)) {
+                deleteTree(storeSegment(stagingSegment(hostId, entry)), "Could not delete the Git store");
             }
             parent.dir().deleteTree(entry);
             return true;
@@ -408,11 +419,33 @@ public class ComposeFileRepository {
         } catch (IOException e) {
             throw new UncheckedIOException("Could not promote the staged checkout", e);
         }
+        promoteStore(hostId, deploymentName);
         try {
             discardStaging(hostId, deploymentName);
         } catch (RuntimeException e) {
             log.warn("Could not remove the staging area of deployment {} after promoting it: {}", deploymentName, e.toString());
         }
+    }
+
+    /** The Git store (see {@link GitObjectStore}) belongs to the checkout and moves with it. */
+    private void promoteStore(UUID hostId, String deploymentName) {
+        Path staged = baseDir.resolve(storeSegment(stagingSegment(hostId, deploymentName)));
+        if (!Files.isDirectory(staged, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try {
+            deleteTree(storeSegment(segment(hostId, deploymentName)), "Could not replace the Git store");
+            Path live = baseDir.resolve(storeSegment(segment(hostId, deploymentName)));
+            Files.createDirectories(live.getParent(), DIR_PERMISSIONS);
+            Files.move(staged, live, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | UncheckedIOException e) {
+            // a cache: the next run fetches what it misses
+            log.warn("Could not move the Git store of deployment {}: {}", deploymentName, e.getClass().getSimpleName());
+        }
+    }
+
+    private static String storeSegment(String checkoutSegment) {
+        return GitObjectStore.DIRECTORY + "/" + checkoutSegment;
     }
 
     /**

@@ -59,6 +59,9 @@ class GitDeploymentApiTest extends DeploymentTestBase {
     @MockitoBean
     ComposeOutputStreamService streams;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private dev.bethge.shipir.git.GitRepositoryService git;
+
     private HttpServer server;
     private Path work;
     private Git repo;
@@ -206,8 +209,7 @@ class GitDeploymentApiTest extends DeploymentTestBase {
 
         assertThat(versionShas(id)).containsExactly(head());
         assertThat(files.readCompose(hostId, "gitdeployment").orElseThrow()).contains(YAML_A);
-        Path gitConfig = files.repoDir(hostId, "gitdeployment").resolve(".git/config");
-        assertThat(Files.readString(gitConfig)).doesNotContain(TOKEN);
+        assertThat(files.repoDir(hostId, "gitdeployment").resolve(".git/config")).doesNotExist();
         assertThat(files.repoDir(hostId, "gitdeployment").resolve("compose.yaml")).exists();
     }
 
@@ -314,9 +316,7 @@ class GitDeploymentApiTest extends DeploymentTestBase {
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
 
         Path repoDir = files.repoDir(hostId, "gitdeployment");
-        try (Git checkout = Git.open(repoDir.toFile())) {
-            assertThat(checkout.getRepository().resolve("HEAD^{commit}").name()).isEqualTo(first);
-        }
+        assertThat(git.headCommit(repoDir)).isEqualTo(first);
         assertThat(Files.readString(repoDir.resolve("compose.yaml"))).isEqualTo(YAML_A);
         assertThat(files.readCompose(hostId, "gitdeployment").orElseThrow()).contains(YAML_A).doesNotContain("privileged");
         assertThat(jdbc.queryForObject("SELECT current_version_id FROM deployments WHERE id = ?::uuid", String.class, id))

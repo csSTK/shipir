@@ -121,7 +121,8 @@ class GitSyncLimitsTest {
         EgressPolicy policy = new EgressPolicy(new EgressProperties(true), InetAddress::getAllByName);
         GitProperties props = new GitProperties(true, Duration.ofSeconds(5), cloneTimeout, max);
         return new GitRepositoryService(mock(GitCredentialRepository.class), mock(SecretCipher.class),
-                new GitRemoteChecker(props, policy), props);
+                new GitRemoteChecker(props, policy), props,
+                new GitObjectStore(tmp.resolve("stacks")));
     }
 
     @Test

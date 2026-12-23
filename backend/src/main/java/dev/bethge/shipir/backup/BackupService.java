@@ -8,6 +8,7 @@ import dev.bethge.shipir.audit.Auditable;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.compose.DeploymentProperties;
 import dev.bethge.shipir.compose.file.ComposeFileRepository;
+import dev.bethge.shipir.git.GitObjectStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -287,8 +288,10 @@ public class BackupService {
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 // Git pull staging areas (<host>/.staging, with <name>.previous) hold a decrypted .env of an unapproved
                 // pull and only parked checkouts: a restore needs none of it, so they are never exported
-                if (base.relativize(dir).getNameCount() == 2
-                        && dir.getFileName().toString().equals(ComposeFileRepository.STAGING_DIR)) {
+                // The Git stores of the staging areas (.git-store/<host>/.staging) go with them
+                int depth = base.relativize(dir).getNameCount();
+                if (dir.getFileName().toString().equals(ComposeFileRepository.STAGING_DIR)
+                        && (depth == 2 || depth == 3 && base.relativize(dir).startsWith(GitObjectStore.DIRECTORY))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 if (!dir.equals(base)) {

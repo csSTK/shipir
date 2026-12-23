@@ -182,6 +182,10 @@ final class ArchitectureRules {
                     + "dir (Path arithmetic); reads through SecureFiles (no-follow) after PathValidationUtil"),
             Map.entry("config_editor.ConfigFileService", "user-facing editor: PathValidationUtil, symlink rejection "
                     + "and SecureFiles for every read and write"),
+            Map.entry("git.GitObjectStore", "Shipir-owned Git directories at paths derived from the validated checkout "
+                    + "dir; never inside a deployment directory"),
+            Map.entry("git.StoreCheckout", "works in the validated checkout dir: reads an old HEAD through "
+                    + "SecureFiles, deletes links and .git without following them"),
             Map.entry("git.CloneGuard", "measures and deletes a clone dir the service created itself, never following "
                     + "links"),
             Map.entry("git.GitRepositoryService", "creates and checks the checkout dir derived from the validated "
