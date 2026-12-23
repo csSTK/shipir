@@ -14,6 +14,8 @@
 - backend/src/main/java/dev/bethge/shipir/auth/UserSetupStatus.java: SetupStatus adapter: pending step PASSWORD, TWO_FACTOR or ENVIRONMENT
 - backend/src/main/java/dev/bethge/shipir/auth/{UserAdminService,UserAdminController,UserAdminException,LastAdminGuard}.java, backend/src/test/java/dev/bethge/shipir/auth/UserAdminApiTest.java: ADMIN /api/users management, one-time passwords, row-locked last-admin guard, session expiry, 2FA reset, audit
 - backend/src/main/java/dev/bethge/shipir/auth/SessionInvalidator.java, backend/src/test/java/dev/bethge/shipir/auth/SessionInvalidatorTest.java: expires a user's sessions after commit
+- backend/src/main/java/dev/bethge/shipir/auth/{SessionSignIn,CredentialMarker}.java, backend/src/test/java/dev/bethge/shipir/auth/SignInRaceTest.java: final sign-in step of all logins; ends it on changed credentials
+- backend/src/test/java/dev/bethge/shipir/auth/oidc/OidcSignInHandoverTest.java: SSO sign-in against a concurrent account change or over another user's session
 - backend/src/test/java/dev/bethge/shipir/auth/LastAdminConcurrencyTest.java: parallel demote/disable/delete of two ADMINs leaves exactly one (row lock)
 - backend/src/test/java/dev/bethge/shipir/auth/oidc/OidcLastAdminConcurrencyTest.java: two SSO logins losing the admin group at once keep one ADMIN
 - backend/src/main/java/dev/bethge/shipir/auth/{DatabaseUserDetailsService,LocalLoginPolicy}.java: UserDetailsService over UserRepository (disabled users refused); local-login policy port implemented by OIDC settings

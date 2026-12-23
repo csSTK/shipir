@@ -460,6 +460,15 @@ public class ExecSessionHandler {
         }
     }
 
+    /** Ends the consoles other users than {@code username} opened from this HTTP session. */
+    public void endForOtherUsers(String httpSessionId, String username) {
+        for (Session s : List.copyOf(sessions.values())) {
+            if (httpSessionId.equals(s.httpSessionId) && !s.username.equals(username)) {
+                finish(s, ExecMessage.Status.ENDED, "ACCESS_REVOKED");
+            }
+        }
+    }
+
     // public: this bean is proxied for @Auditable, and event/scheduling callbacks only reach the target through public methods
     @EventListener
     public void onHttpSessionIdChanged(HttpSessionIdChangedEvent event) {

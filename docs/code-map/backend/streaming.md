@@ -17,4 +17,4 @@
 - backend/src/main/java/dev/bethge/shipir/streaming/SameOriginHandshakeInterceptor.java: /ws handshake: Origin must equal scheme (https if configured) plus Host header, no X-Forwarded-*
 - backend/src/test/java/dev/bethge/shipir/streaming/{SameOriginHandshakeInterceptorTest,WebSocketOriginHandshakeTest,WebSocketOriginHttpsHandshakeTest}.java: origin check unit and raw /ws upgrade tests
 - backend/src/test/java/dev/bethge/shipir/streaming/{StompSlowClientTest,RawStompClient}.java: stalled clients delay nobody, frame order; plain-socket STOMP client
-- backend/src/main/java/dev/bethge/shipir/streaming/WebSocketSessions.java, backend/src/test/java/dev/bethge/shipir/streaming/{WebSocketSessionsTest,SessionRevocationTest}.java: ends consoles, subscriptions and sockets of revoked or destroyed (logout, timeout) HTTP sessions
+- backend/src/main/java/dev/bethge/shipir/streaming/WebSocketSessions.java, backend/src/test/java/dev/bethge/shipir/streaming/{WebSocketSessionsTest,SessionRevocationTest}.java: ends consoles and sockets of revoked, destroyed or taken-over (other user signs in) HTTP sessions

@@ -3,6 +3,7 @@ package dev.bethge.shipir.auth.oidc;
 import dev.bethge.shipir.audit.AuditLogEntry;
 import dev.bethge.shipir.audit.AuditRecord;
 import dev.bethge.shipir.audit.AuditService;
+import dev.bethge.shipir.auth.CredentialMarker;
 import dev.bethge.shipir.auth.LastAdminGuard;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.SessionInvalidator;
@@ -37,7 +38,12 @@ class OidcUserResolver {
 
     private static final Logger log = LoggerFactory.getLogger(OidcUserResolver.class);
 
-    record ResolvedUser(UUID id, String username, boolean provisioned) {
+    /** {@code marker}: the {@link CredentialMarker} of the user as resolved, to notice a change during the sign-in. */
+    record ResolvedUser(UUID id, String username, boolean provisioned, String marker) {
+
+        private static ResolvedUser of(User user, boolean provisioned) {
+            return new ResolvedUser(user.getId(), user.getUsername(), provisioned, CredentialMarker.of(user));
+        }
     }
 
     private final UserRepository users;
@@ -71,7 +77,7 @@ class OidcUserResolver {
                     && lastAdmin.isOnlyEnabledAdmin(user)) {
                 // Decided in shipr-kqbc.62: the mapping never locks out the instance. Keep ADMIN, leave a trace.
                 keepLastAdmin(user, role.orElse(null));
-                return new ResolvedUser(user.getId(), user.getUsername(), false);
+                return ResolvedUser.of(user, false);
             }
             Role mapped = role.orElseThrow(this::roleDenied);
             if (user.getRole() != mapped) {
@@ -79,7 +85,7 @@ class OidcUserResolver {
                 // Sessions carry the old authorities; the new login creates its session after this call.
                 sessions.expireSessionsOf(user.getUsername());
             }
-            return new ResolvedUser(user.getId(), user.getUsername(), false);
+            return ResolvedUser.of(user, false);
         }
         if (!config.autoProvision()) {
             throw new OidcException("USER_NOT_PROVISIONED", "No Shipir account is linked to this identity");
@@ -91,7 +97,7 @@ class OidcUserResolver {
         try {
             User user = users.saveAndFlush(User.external(username, unusable, mapped, config.issuer(), subject,
                     clock.instant()));
-            return new ResolvedUser(user.getId(), user.getUsername(), true);
+            return ResolvedUser.of(user, true);
         } catch (DataIntegrityViolationException e) {
             throw new OidcException("PROVISIONING_FAILED", "The account could not be created");
         }

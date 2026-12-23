@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.common.security.SessionUserChangedEvent;
 import dev.bethge.shipir.common.security.SessionsRevokedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,7 +36,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * The open WebSocket sessions and the HTTP session each was opened from. When HTTP sessions are revoked
  * ({@link SessionsRevokedEvent}) or destroyed (logout, timeout) their consoles and subscriptions end at once, every further frame of their sockets is
- * refused and the sockets are closed; no request of the browser is needed. A socket registered after the revocation
+ * refused and the sockets are closed; no request of the browser is needed. The same happens to what a user has bound to
+ * an HTTP session that another user signs in on ({@link SessionUserChangedEvent}). A socket registered after the revocation
  * (handshake racing it) is caught by asking the {@link SessionRegistry} once it is registered.
  */
 @Component
@@ -145,6 +147,18 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
         // before the subscriptions are dropped, so the console still reports why it ended
         isolated("exec", () -> execSessions.endForHttpSession(httpSessionId));
         ended.forEach(this::revoke);
+    }
+
+    /** Someone else signs in on the session: what is bound to it must not follow it to them. */
+    @EventListener
+    void onSessionUserChanged(SessionUserChangedEvent event) {
+        var others = sockets.values().stream()
+                .filter(s -> !s.revoked && event.httpSessionId().equals(s.httpSessionId))
+                .filter(s -> !event.username().equals(s.username))
+                .toList();
+        others.forEach(s -> s.revoked = true);
+        isolated("exec", () -> execSessions.endForOtherUsers(event.httpSessionId(), event.username()));
+        others.forEach(this::revoke);
     }
 
     private void revoke(Socket socket) {

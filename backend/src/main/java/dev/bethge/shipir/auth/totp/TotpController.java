@@ -1,8 +1,8 @@
 package dev.bethge.shipir.auth.totp;
 
 import dev.bethge.shipir.audit.Auditable;
+import dev.bethge.shipir.auth.SessionSignIn;
 import dev.bethge.shipir.auth.User;
-import dev.bethge.shipir.auth.stepup.StepUpSession;
 import dev.bethge.shipir.auth.dto.CurrentUserResponse;
 import dev.bethge.shipir.auth.totp.dto.CodeRequest;
 import dev.bethge.shipir.auth.totp.dto.DisableRequest;
@@ -14,18 +14,15 @@ import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.common.security.SetupStatus;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -44,17 +41,14 @@ class TotpController {
 
     private final TotpService totp;
     private final UserDetailsService userDetailsService;
-    private final SecurityContextRepository securityContextRepository;
-    private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
+    private final SessionSignIn sessionSignIn;
     private final SetupStatus setupStatus;
 
-    TotpController(TotpService totp, UserDetailsService userDetailsService,
-                   SecurityContextRepository securityContextRepository,
-                   SessionAuthenticationStrategy sessionAuthenticationStrategy, SetupStatus setupStatus) {
+    TotpController(TotpService totp, UserDetailsService userDetailsService, SessionSignIn sessionSignIn,
+                   SetupStatus setupStatus) {
         this.totp = totp;
         this.userDetailsService = userDetailsService;
-        this.securityContextRepository = securityContextRepository;
-        this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
+        this.sessionSignIn = sessionSignIn;
         this.setupStatus = setupStatus;
     }
 
@@ -78,11 +72,22 @@ class TotpController {
 
     @PostMapping("/verify")
     @Auditable(action = "MFA_VERIFY", targetType = "USER",
-            username = "#request.getSession(false)?.getAttribute('shipir.mfa.pending.user')")
+            username = "#request.getAttribute('shipir.mfa.pending.user')")
     ResponseEntity<?> verify(@Valid @RequestBody CodeRequest body, HttpServletRequest request,
                              HttpServletResponse response) {
+        // For the audit entry: taken first, so an expired or stale step is still attributed, and kept on the request,
+        // so it survives the session being discarded.
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            request.setAttribute(TotpService.PENDING_USER, session.getAttribute(TotpService.PENDING_USER));
+        }
         String username = totp.pendingUser(request).orElse(null);
         if (username == null) {
+            return unauthenticated();
+        }
+        // A password step on credentials that have changed since is as dead as an expired one: no code is checked.
+        String verified = totp.pendingMarker(request);
+        if (!sessionSignIn.isCurrent(username, verified)) {
             return unauthenticated();
         }
         if (!totp.verifyLogin(username, body.code())) {
@@ -95,15 +100,10 @@ class TotpController {
         }
         Authentication authentication = UsernamePasswordAuthenticationToken.authenticated(
                 details, null, details.getAuthorities());
-        // Same as the password-only login: rotate session id + CSRF token, then store the security context.
-        sessionAuthenticationStrategy.onAuthentication(authentication, request, response);
+        if (!sessionSignIn.signIn(authentication, verified, request, response)) {
+            return unauthenticated();
+        }
         totp.clearPending(request);
-        // The id rotation keeps session attributes: an earlier SSO user's auth_time must not count for this user
-        StepUpSession.clear(request.getSession(true));
-        SecurityContext context = SecurityContextHolder.createEmptyContext();
-        context.setAuthentication(authentication);
-        SecurityContextHolder.setContext(context);
-        securityContextRepository.saveContext(context, request, response);
         return ResponseEntity.ok(CurrentUserResponse.from(user, setupStatus.currentStep(username)));
     }
 

@@ -393,4 +393,59 @@ class SessionRevocationTest {
 
         tab.assertEnded();
     }
+
+    private String other(String suffix) {
+        String name = suffix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        account(name);
+        return name;
+    }
+
+    private HttpResponse<String> passwordStep(Browser browser, String username) throws Exception {
+        var r = browser.send("POST", "/api/auth/login",
+                "{\"username\":\"" + username + "\",\"password\":\"" + PASSWORD + "\"}");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+        return r;
+    }
+
+    private void enableTwoFactor(String username) {
+        jdbc.update("UPDATE users SET totp_enabled_at = now(), totp_secret_ciphertext = '\\x00'::bytea WHERE username = ?", username);
+    }
+
+    @Test
+    void signingInAsAnotherUserEndsTheFirstUsersConsoleAndSocketAndTheSecondCanConnect() throws Exception {
+        String second = other("second");
+        Browser shared = new Browser(target, PASSWORD);
+        Tab first = new Tab(shared, "first-user");
+
+        RealServerLogin.login(shared.http, shared.jar, port, second, PASSWORD);
+
+        first.assertEnded();
+        new Tab(shared, "second-user").assertAlive("after-takeover");
+    }
+
+    @Test
+    void thePasswordStepOfAnotherTwoFactorUserEndsTheFirstUsersConsoleAndSocket() throws Exception {
+        String second = other("second-mfa");
+        enableTwoFactor(second);
+        Browser shared = new Browser(target, PASSWORD);
+        Tab first = new Tab(shared, "before-mfa");
+
+        assertThat(passwordStep(shared, second).body()).contains("mfaRequired");
+
+        first.assertEnded();
+    }
+
+    @Test
+    void signingInAgainAsTheSameUserKeepsConsoleAndSocket() throws Exception {
+        Browser browser = new Browser(target, PASSWORD);
+        Tab tab = new Tab(browser, "same-user");
+
+        RealServerLogin.login(browser.http, browser.jar, port, target, PASSWORD);
+        tab.assertAlive("after-relogin");
+
+        enableTwoFactor(target);
+        assertThat(passwordStep(browser, target).body()).contains("mfaRequired");
+        tab.assertAlive("during-second-factor");
+    }
+
 }

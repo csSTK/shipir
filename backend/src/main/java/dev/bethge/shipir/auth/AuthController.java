@@ -9,7 +9,6 @@ import dev.bethge.shipir.auth.dto.PasswordPolicyErrorResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetConfirmRequest;
 import dev.bethge.shipir.auth.dto.PasswordResetAvailabilityResponse;
 import dev.bethge.shipir.auth.dto.PasswordResetRequest;
-import dev.bethge.shipir.auth.stepup.StepUpSession;
 import dev.bethge.shipir.auth.token.ApiTokenAuthentication;
 import dev.bethge.shipir.auth.totp.TotpService;
 import dev.bethge.shipir.auth.totp.dto.MfaRequiredResponse;
@@ -25,10 +24,8 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -49,7 +46,6 @@ class AuthController {
             new ErrorResponse("INVALID_CREDENTIALS", "Invalid credentials");
 
     private final AuthenticationManager authenticationManager;
-    private final SecurityContextRepository securityContextRepository;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final CsrfTokenRepository csrfTokenRepository;
     private final UserLookupService users;
@@ -62,9 +58,9 @@ class AuthController {
     private final TotpService totp;
     private final LocalLoginPolicy localLoginPolicy;
     private final SessionInvalidator sessionInvalidator;
+    private final SessionSignIn sessionSignIn;
 
     AuthController(AuthenticationManager authenticationManager,
-                   SecurityContextRepository securityContextRepository,
                    SessionAuthenticationStrategy sessionAuthenticationStrategy,
                    CsrfTokenRepository csrfTokenRepository,
                    UserLookupService users,
@@ -76,9 +72,9 @@ class AuthController {
                    ThrottleLockoutAuditor lockoutAuditor,
                    TotpService totp,
                    LocalLoginPolicy localLoginPolicy,
-                   SessionInvalidator sessionInvalidator) {
+                   SessionInvalidator sessionInvalidator,
+                   SessionSignIn sessionSignIn) {
         this.authenticationManager = authenticationManager;
-        this.securityContextRepository = securityContextRepository;
         this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
         this.csrfTokenRepository = csrfTokenRepository;
         this.users = users;
@@ -91,6 +87,7 @@ class AuthController {
         this.totp = totp;
         this.localLoginPolicy = localLoginPolicy;
         this.sessionInvalidator = sessionInvalidator;
+        this.sessionSignIn = sessionSignIn;
     }
 
     @PostMapping("/login")
@@ -105,6 +102,8 @@ class AuthController {
         if (!admission.admitted()) {
             return tooManyAttempts(admission.lockedFor().get());
         }
+        // Read before the check: whatever changes from here on ends this sign-in (see SessionSignIn).
+        String verified = users.findByUsername(body.username()).map(CredentialMarker::of).orElse(null);
         Authentication authentication;
         try {
             authentication = authenticationManager.authenticate(
@@ -129,17 +128,14 @@ class AuthController {
         if (user.isTwoFactorEnabled()) {
             // Password is right, second factor missing: nothing is authenticated yet, the session only remembers
             // who may submit a code to /api/auth/2fa/verify.
-            totp.beginPending(request, user.getUsername());
+            sessionSignIn.handOver(request, user.getUsername());
+            totp.beginPending(request, user.getUsername(), verified);
+            sessionSignIn.handOver(request, user.getUsername()); // and for what was bound during the rotation
             return ResponseEntity.ok(new MfaRequiredResponse(true));
         }
-        // Rotate the session id (fixation protection) and the CSRF token before the context is stored.
-        sessionAuthenticationStrategy.onAuthentication(authentication, request, response);
-        // The id rotation keeps session attributes: an earlier SSO user's auth_time must not count for this user
-        StepUpSession.clear(request.getSession(true));
-        SecurityContext context = SecurityContextHolder.createEmptyContext();
-        context.setAuthentication(authentication);
-        SecurityContextHolder.setContext(context);
-        securityContextRepository.saveContext(context, request, response);
+        if (!sessionSignIn.signIn(authentication, verified, request, response)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(INVALID_CREDENTIALS);
+        }
         return ResponseEntity.ok(CurrentUserResponse.from(user, setupStatus.stepFor(user)));
     }
 

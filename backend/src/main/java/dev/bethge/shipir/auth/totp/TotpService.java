@@ -46,6 +46,7 @@ public class TotpService {
 
     static final String PENDING_USER = "shipir.mfa.pending.user";
     static final String PENDING_UNTIL = "shipir.mfa.pending.until";
+    private static final String PENDING_MARKER = "shipir.mfa.pending.marker";
     private static final Logger log = LoggerFactory.getLogger(TotpService.class);
     private static final String ISSUER = "Shipir";
     private static final int RECOVERY_CODE_COUNT = 10;
@@ -78,7 +79,7 @@ public class TotpService {
     // ---- login step ----
 
     /** Marks the session as "password verified, second factor pending" (new session id, nothing authenticated). */
-    public void beginPending(HttpServletRequest request, String username) {
+    public void beginPending(HttpServletRequest request, String username, String credentialMarker) {
         if (request.getSession(false) != null) {
             request.changeSessionId();
         }
@@ -87,6 +88,7 @@ public class TotpService {
         session.removeAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
         SecurityContextHolder.clearContext();
         session.setAttribute(PENDING_USER, username);
+        session.setAttribute(PENDING_MARKER, credentialMarker);
         session.setAttribute(PENDING_UNTIL, clock.instant().plus(properties.pendingTtl()));
     }
 
@@ -104,6 +106,12 @@ public class TotpService {
         return Optional.empty();
     }
 
+    /** The {@code CredentialMarker} of what the password step checked. */
+    String pendingMarker(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        return session != null && session.getAttribute(PENDING_MARKER) instanceof String marker ? marker : null;
+    }
+
     public Optional<User> findUser(String username) {
         return users.findByUsername(username);
     }
@@ -113,6 +121,7 @@ public class TotpService {
         if (session != null) {
             session.removeAttribute(PENDING_USER);
             session.removeAttribute(PENDING_UNTIL);
+            session.removeAttribute(PENDING_MARKER);
         }
     }
 

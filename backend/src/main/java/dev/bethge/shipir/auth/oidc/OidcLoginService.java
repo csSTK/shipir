@@ -1,6 +1,7 @@
 package dev.bethge.shipir.auth.oidc;
 
 import dev.bethge.shipir.audit.Auditable;
+import dev.bethge.shipir.auth.SessionSignIn;
 import dev.bethge.shipir.auth.User;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.auth.stepup.StepUpService;
@@ -15,7 +16,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -46,8 +46,6 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
-import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -118,8 +116,7 @@ class OidcLoginService {
     private final OidcDiscoveryCache discoveryCache;
     private final OidcUserResolver resolver;
     private final UserDetailsService userDetailsService;
-    private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
-    private final SecurityContextRepository securityContextRepository;
+    private final SessionSignIn sessionSignIn;
     private final OidcProperties properties;
     private final UserRepository users;
     private final StepUpService stepUp;
@@ -133,8 +130,7 @@ class OidcLoginService {
 
     OidcLoginService(OidcSettingsService settings, OidcDiscoveryClient discovery, OidcDiscoveryCache discoveryCache,
                      OidcUserResolver resolver,
-                     UserDetailsService userDetailsService, SessionAuthenticationStrategy sessionAuthenticationStrategy,
-                     SecurityContextRepository securityContextRepository, OidcProperties properties,
+                     UserDetailsService userDetailsService, SessionSignIn sessionSignIn, OidcProperties properties,
                      UserRepository users, StepUpService stepUp) {
         this.users = users;
         this.stepUp = stepUp;
@@ -143,8 +139,7 @@ class OidcLoginService {
         this.discoveryCache = discoveryCache;
         this.resolver = resolver;
         this.userDetailsService = userDetailsService;
-        this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
-        this.securityContextRepository = securityContextRepository;
+        this.sessionSignIn = sessionSignIn;
         this.properties = properties;
         this.tokenClient = tokenClient(discovery);
     }
@@ -211,9 +206,8 @@ class OidcLoginService {
         String groupsClaim = config.groupsClaim() == null ? DEFAULT_GROUPS_CLAIM : config.groupsClaim();
         OidcUserResolver.ResolvedUser user = resolver.resolve(config, subject, displayName(idToken, subject),
                 groups(idToken.getClaims().get(groupsClaim)));
-        signIn(user.username(), request, response);
+        signIn(user, request, response);
         // The provider says when the user authenticated; kept so a step-up right after sign-in needs no second prompt.
-        StepUpSession.clear(request.getSession(true));
         authTime(idToken).ifPresent(t -> StepUpSession.recordAuthTime(request.getSession(true), t));
         return new LoginResult(user.id(), user.username(), user.provisioned());
     }
@@ -390,16 +384,15 @@ class OidcLoginService {
         return decoder;
     }
 
-    private void signIn(String username, HttpServletRequest request, HttpServletResponse response) {
-        UserDetails details = userDetailsService.loadUserByUsername(username);
+    private void signIn(OidcUserResolver.ResolvedUser user, HttpServletRequest request,
+                        HttpServletResponse response) {
+        UserDetails details = userDetailsService.loadUserByUsername(user.username());
         Authentication authentication = UsernamePasswordAuthenticationToken.authenticated(details, null,
                 details.getAuthorities());
-        // Same as the password login: rotate the session id and CSRF token before the context is stored.
-        sessionAuthenticationStrategy.onAuthentication(authentication, request, response);
-        SecurityContext context = SecurityContextHolder.createEmptyContext();
-        context.setAuthentication(authentication);
-        SecurityContextHolder.setContext(context);
-        securityContextRepository.saveContext(context, request, response);
+        if (!sessionSignIn.signIn(authentication, user.marker(), request, response)) {
+            // the code of a sign-in to start again; the browser gets the generic text for it
+            throw failure("INVALID_STATE", "The account changed during the sign-in");
+        }
     }
 
     private OidcConfig activeConfig() {
