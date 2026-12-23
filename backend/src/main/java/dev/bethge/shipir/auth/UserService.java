@@ -27,15 +27,18 @@ class UserService {
     /**
      * Verifies the current password, applies the policy and stores the new hash.
      *
-     * @throws InvalidCurrentPasswordException if the current password does not match (checked first)
+     * @return the {@link CredentialMarker} of the changed account, to notice a change that follows this one
+     * @throws InvalidCurrentPasswordException if the account is disabled or external, or the current password does not
+     *                                         match (checked first)
      * @throws PasswordPolicyException         if the new password breaks any rule
      */
     @Transactional
-    void changePassword(String username, String currentPassword, String newPassword) {
+    String changePassword(String username, String currentPassword, String newPassword) {
         // Locked: the password is verified against what a concurrent reset committed, and nothing of it is overwritten
         User user = users.findByUsernameForUpdate(username).orElseThrow(InvalidCurrentPasswordException::new);
-        if (user.isExternal()) {
-            // SSO users have no local password; refuse so none can be set while local login is enabled
+        if (user.isExternal() || user.isDisabled()) {
+            // SSO users have no local password; refuse so none can be set while local login is enabled. A disable may
+            // have committed after this request was authenticated.
             throw new InvalidCurrentPasswordException();
         }
         if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
@@ -48,6 +51,7 @@ class UserService {
         user.changePasswordHash(passwordEncoder.encode(newPassword), Instant.now());
         // Tokens survive neither a changed nor a stolen-and-changed password: the user mints new ones in the session.
         apiTokens.revokeAllOf(user.getId());
+        return CredentialMarker.of(user);
     }
 
     /** Stores the user's UI language (already validated by the request); null clears it. */

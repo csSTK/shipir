@@ -67,6 +67,10 @@ class OidcUserResolver {
     @Transactional
     ResolvedUser resolve(OidcConfig config, String subject, String preferredName, Collection<String> groups) {
         Optional<Role> role = RoleMapping.resolve(config.roleMapping(), groups);
+        // Argon2 is slow: a first-time sign-in hashes before any row lock is taken. An exists query, so that the user
+        // is not loaded ahead of its lock.
+        String prepared = config.autoProvision() && role.isPresent()
+                && !users.existsByExternalIssuerAndExternalSubject(config.issuer(), subject) ? unusableHash() : null;
         if (role.orElse(null) != Role.ADMIN) {
             // May demote or deny an ADMIN: the admin rows are locked before the user (lock order, see UserRepository)
             lastAdmin.lockEnabledAdmins();
@@ -96,8 +100,8 @@ class OidcUserResolver {
         }
         Role mapped = role.orElseThrow(this::roleDenied);
         String username = freeUsername(preferredName, subject);
-        // Nobody ever learns this secret: the account can only be entered through the provider.
-        String unusable = encoder.encode(Base64.getEncoder().encodeToString(randomBytes()));
+        // null only if the linked account vanished after the exists query
+        String unusable = prepared != null ? prepared : unusableHash();
         try {
             User user = users.saveAndFlush(User.external(username, unusable, mapped, config.issuer(), subject,
                     clock.instant()));
@@ -138,10 +142,11 @@ class OidcUserResolver {
         return candidate;
     }
 
-    private byte[] randomBytes() {
-        byte[] b = new byte[48];
-        random.nextBytes(b);
-        return b;
+    /** Hash of a secret nobody ever learns: the account can only be entered through the provider. */
+    private String unusableHash() {
+        byte[] secret = new byte[48];
+        random.nextBytes(secret);
+        return encoder.encode(Base64.getEncoder().encodeToString(secret));
     }
 
     private static String sha256Hex(String s) {

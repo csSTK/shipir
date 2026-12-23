@@ -11,6 +11,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -28,9 +30,12 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * A change of one's own account that overlaps a not yet committed reset or disable must wait for it (row lock) and
@@ -57,6 +62,8 @@ class LocalUserLockTest {
     JdbcTemplate jdbc;
     @Autowired
     PlatformTransactionManager txManager;
+    @MockitoSpyBean
+    SessionAuthenticationStrategy sessionStrategy;
 
     private final List<UUID> created = new ArrayList<>();
 
@@ -198,6 +205,50 @@ class LocalUserLockTest {
         assertThat(creation.get(10, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(401);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM api_tokens WHERE user_id = ?", Integer.class,
                 user.getId())).isZero();
+    }
+
+    @Test
+    void aSessionExpiredByAResetBeforeItsRotationStaysExpired() throws Exception {
+        User user = newUser(Role.OPERATOR);
+        Cookie csrf = mvc.perform(get("/api/auth/me")).andReturn().getResponse().getCookie("XSRF-TOKEN");
+        MockHttpSession session = (MockHttpSession) mvc.perform(post("/api/auth/login").cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue()).contentType(APPLICATION_JSON)
+                        .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(user.getUsername(), PASSWORD)))
+                .andReturn().getRequest().getSession(false);
+        String idBefore = session.getId();
+        // the reset commits after the change and its session expiry, right before the id rotation
+        doAnswer(invocation -> {
+            admin.resetPassword(user.getId(), "nobody");
+            return invocation.callRealMethod();
+        }).when(sessionStrategy).onAuthentication(any(), any(), any());
+
+        MvcResult change = mvc.perform(post("/api/auth/password").session(session)
+                .with(request -> {
+                    request.setRequestedSessionId(session.getId());
+                    return request;
+                })
+                .cookie(csrf).header("X-XSRF-TOKEN", csrf.getValue()).contentType(APPLICATION_JSON)
+                .content("{\"currentPassword\":\"%s\",\"newPassword\":\"Another-Str0ng-Passw0rd-42!\"}"
+                        .formatted(PASSWORD))).andReturn();
+
+        assertThat(change.getResponse().getStatus()).isEqualTo(204);
+        assertThat(session.getId()).isNotEqualTo(idBefore);
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void aPasswordChangeOfAConcurrentlyDisabledUserIsRefused() throws Exception {
+        User user = newUser(Role.OPERATOR);
+        String oldHash = user.getPasswordHash();
+
+        CompletableFuture<Void> change = overlapping(() -> admin.disable(user.getId(), "nobody"), () -> {
+            userService.changePassword(user.getUsername(), PASSWORD, "Another-Str0ng-Passw0rd-42!");
+            return null;
+        });
+
+        assertThatThrownBy(() -> change.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(UserService.InvalidCurrentPasswordException.class);
+        assertThat(column(user.getId(), "password_hash")).isEqualTo(oldHash);
     }
 
     /**

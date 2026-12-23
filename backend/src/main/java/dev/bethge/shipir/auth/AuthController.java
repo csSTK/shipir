@@ -163,8 +163,9 @@ class AuthController {
         if (!admission.admitted()) {
             return tooManyAttempts(admission.lockedFor().get());
         }
+        String changed;
         try {
-            userService.changePassword(authentication.getName(), body.currentPassword(), body.newPassword());
+            changed = userService.changePassword(authentication.getName(), body.currentPassword(), body.newPassword());
         } catch (UserService.InvalidCurrentPasswordException ex) {
             auditLockout(admission, LoginThrottle.Scope.PASSWORD, authentication.getName(), address);
             throw ex;
@@ -183,6 +184,11 @@ class AuthController {
         // A token request has no session to rotate (the strategy would register an empty one).
         if (!(authentication instanceof ApiTokenAuthentication)) {
             sessionAuthenticationStrategy.onAuthentication(authentication, request, response);
+            // The rotation registers the new id as not expired, so it would revive a session that a concurrent reset
+            // or disable had just expired. As in SessionSignIn: compare once the new id is registered.
+            if (!sessionSignIn.isCurrent(authentication.getName(), changed)) {
+                sessionInvalidator.expireSessionsOf(authentication.getName());
+            }
         }
         return ResponseEntity.noContent().build();
     }

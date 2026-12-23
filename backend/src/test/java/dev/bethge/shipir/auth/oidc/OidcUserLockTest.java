@@ -8,6 +8,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +25,8 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 /** The role update of an SSO sign-in against a concurrent account change, and its lock order. */
 @SpringBootTest
@@ -38,6 +43,8 @@ class OidcUserLockTest {
     JdbcTemplate jdbc;
     @Autowired
     PlatformTransactionManager txManager;
+    @MockitoSpyBean
+    PasswordEncoder encoder;
 
     private final OidcConfig config = new OidcConfig(ISSUER, "client", "secret", "openid", "groups",
             Map.of(Role.OPERATOR, List.of("operators")), false);
@@ -46,6 +53,7 @@ class OidcUserLockTest {
     void cleanUp() {
         jdbc.update("DELETE FROM audit_log WHERE user_id IN (?, ?)", LOWEST, TARGET);
         jdbc.update("DELETE FROM users WHERE id IN (?, ?)", LOWEST, TARGET);
+        jdbc.update("DELETE FROM users WHERE external_issuer = ?", ISSUER);
     }
 
     private void insert(UUID id, String role, String subject) {
@@ -109,5 +117,25 @@ class OidcUserLockTest {
         signIn[0].get(10, TimeUnit.SECONDS);
         assertThat(jdbc.queryForObject("SELECT role FROM users WHERE id = ?", String.class, TARGET))
                 .isEqualTo("OPERATOR");
+    }
+
+    @Test
+    void firstTimeProvisioningHashesBeforeItLocksTheAdminRows() {
+        jdbc.update("INSERT INTO users (id, username, password_hash, role) VALUES (?, 'lock-lowest', 'x', 'ADMIN')",
+                LOWEST);
+        OidcConfig provisioning = new OidcConfig(ISSUER, "client", "secret", "openid", "groups",
+                Map.of(Role.OPERATOR, List.of("operators")), true);
+        List<Boolean> adminRowFree = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            // another thread, so another connection: NOWAIT fails if the signing-in transaction holds the row
+            adminRowFree.add(CompletableFuture.supplyAsync(() -> jdbc.queryForList(
+                            "SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE NOWAIT", LOWEST))
+                    .handle((rows, failure) -> failure == null).get(10, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(encoder).encode(any());
+
+        resolver.resolve(provisioning, "lock-new", "lock-new", List.of("operators"));
+
+        assertThat(adminRowFree).containsExactly(true);
     }
 }
