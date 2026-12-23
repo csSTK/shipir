@@ -10,6 +10,7 @@ import tools.jackson.dataformat.yaml.YAMLMapper;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 import org.snakeyaml.engine.v2.api.lowlevel.Parse;
 import org.snakeyaml.engine.v2.events.AliasEvent;
+import org.snakeyaml.engine.v2.events.CollectionStartEvent;
 import org.snakeyaml.engine.v2.events.Event;
 import org.snakeyaml.engine.v2.events.MappingEndEvent;
 import org.snakeyaml.engine.v2.events.MappingStartEvent;
@@ -25,8 +26,12 @@ import java.util.Deque;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -34,14 +39,30 @@ import java.util.Set;
  * on the Shipir host, not on the target host): {@code env_file} (all forms), {@code include} (path, env_file,
  * project_directory), {@code extends.file} and {@code secrets}/{@code configs} {@code file}. Works on the raw YAML because
  * compose inlines env_file contents into the resolved config, so those paths are not visible in
- * {@code config --format json}. Local included files are followed (paths relative to the including file). Paths are
+ * {@code config --format json}. Local included and extended files are followed. Every relative path in a file must stay
+ * inside seen from <em>both</em> of these, and the existing targets of both readings are followed:
+ * <ul>
+ * <li>the file's own folder;</li>
+ * <li>the project directory compose resolves against (verified with {@code docker compose config} 5.8.1): the entry file's
+ * folder; in an included file the include entry's {@code project_directory}, else the folder of its first {@code path}
+ * (every path of the entry, and nested includes, share it); in an extended file the folder of the referenced path (of a
+ * symlink, not of its target).</li>
+ * </ul>
+ * The first is deliberately conservative: a path that leaves the directory only seen from its own folder is refused although
+ * compose would stay inside, so a base computed differently than compose does can never widen access. A declared
+ * {@code project_directory} must be an existing directory (compose silently uses another one otherwise). Compose removes
+ * {@code ..} textually while the OS follows symlinks first, so both of these readings must stay inside as well. Paths are
  * resolved with symlinks; variable interpolation, {@code ~} and URLs are rejected because their value cannot be known here.
+ * The work per run is bounded (path segments resolved, findings collected); beyond that the file is refused.
  * The whole tree is walked, so anchors defined anywhere and merge keys of mappings ({@code <<: *x}) cannot hide an
  * entry (conservative: an {@code env_file} key anywhere counts). Jackson does not expand aliases used as values (it
  * yields the anchor name), so {@link #aliasViolations} rejects, at YAML event level, every alias used as a value inside
  * or under {@code env_file}/{@code include}/{@code extends}/{@code secrets}/{@code configs}/{@code file}/{@code path}/
  * {@code project_directory}/{@code provider} (a provider service runs an executable on the Shipir host), and any merge key in such a context or at the document root. Aliases elsewhere
  * ({@code image: *img}, {@code <<: *defaults} in a service) stay allowed.
+ * <p>Compose drops a {@code !reset} node while the tree keeps its value, so at or below {@code include} it is refused: it
+ * could give compose another project directory than the one checked here ({@code include: !reset null} excepted).
+ * Elsewhere it only makes compose read less.
  *
  * <p>Graph hash interaction (shipr-kqbc.53, shipr-kqbc.56): {@code unhashedReferences} returns every violation, so a
  * variable ({@code $}), {@code ~}, remote or outside-the-deployment-directory reference counts as a reference the graph
@@ -52,16 +73,66 @@ import java.util.Set;
 final class ComposeFilePolicy {
 
     private static final int MAX_DEPTH = 8;
+    /**
+     * Cap on scans of already scanned files under another project directory, over all files. It bounds includes that keep
+     * producing new directories (e.g. through self-pointing symlinks) without limiting how many files a project has.
+     */
+    private static final int MAX_EXTRA_BASES = 128;
+    /** Path segments resolved per run, over all references and both bases: about 20000 ordinary paths. */
+    private static final int MAX_SEGMENTS = 200_000;
+    private static final int MAX_PATH_CHARS = 4096;
+    private static final int MAX_FINDINGS = 100;
     private static final YAMLMapper YAML = YAMLMapper.builder().build();
 
     private final Path allowed;
     private final boolean failClosed;
-    private final List<ComposeFileViolation> violations = new ArrayList<>();
+    private final Set<ComposeFileViolation> violations = new LinkedHashSet<>(); // a file scanned twice reports once
 
     private void add(ComposeFileViolation.Kind kind, String message) {
+        if (exhausted) {
+            return;
+        }
+        if (violations.size() >= MAX_FINDINGS && !violations.contains(new ComposeFileViolation(kind, message))) {
+            exhaust("too many findings, the rest is not checked");
+            return;
+        }
         violations.add(new ComposeFileViolation(kind, message));
     }
-    private final Set<Path> visited = new HashSet<>();
+
+    /** Stops all further work. The finding is an execution risk, so nothing unchecked passes stop or delete either. */
+    private void exhaust(String reason) {
+        exhausted = true;
+        violations.add(new ComposeFileViolation(ComposeFileViolation.Kind.TOO_LARGE_TO_CHECK, reason));
+    }
+
+    private boolean exhausted;
+    private int segments;
+
+    /** A file is analysed once per project directory: its relative paths mean something else under another one. */
+    private record Visit(Path file, Path projectDir) {}
+
+    private final Set<Visit> visited = new HashSet<>();
+    private final Set<Path> scannedFiles = new HashSet<>();
+    private int extraBases;
+    /** What each file says, so that it is read and parsed once however many project directories it is loaded with. */
+    private final Map<Path, List<Action>> parsed = new HashMap<>();
+
+    /** The two directories a file's relative paths are checked against (see class doc). */
+    private record Bases(Path projectDir, Path ownDir) {}
+
+    /** One thing a file says that has to be checked. */
+    private interface Action {
+        void apply(Bases at, int depth);
+    }
+
+    /**
+     * A checked local reference.
+     *
+     * @param path           the path as compose writes it down ({@code ..} removed textually, against the project directory)
+     * @param composeTargets the textual and the OS reading against the project directory, symlinks resolved
+     * @param targets        those plus the readings against the file's own folder: everything that is followed
+     */
+    private record Ref(Path path, List<Path> composeTargets, List<Path> targets) {}
 
     private ComposeFilePolicy(Path allowed, boolean failClosed) {
         this.allowed = allowed;
@@ -85,8 +156,8 @@ final class ComposeFilePolicy {
                     "deployment directory cannot be resolved"));
         }
         ComposeFilePolicy policy = new ComposeFilePolicy(realAllowed, failClosed);
-        policy.scan(composeFile.toAbsolutePath().normalize(), 0);
-        return policy.violations;
+        policy.scanEntry(composeFile);
+        return List.copyOf(policy.violations);
     }
 
     /**
@@ -100,7 +171,7 @@ final class ComposeFilePolicy {
         }
         ComposeFilePolicy policy = new ComposeFilePolicy(realAllowed, true);
         policy.unhashed = unhashed;
-        policy.scan(composeFile.toAbsolutePath().normalize(), 0);
+        policy.scanEntry(composeFile);
         return policy.violations.stream().map(ComposeFileViolation::message).toList();
     }
 
@@ -114,9 +185,18 @@ final class ComposeFilePolicy {
     private static final String UNHASHED_NOTE = ": points into a path the deploy hash does not cover";
     private List<Path> unhashed = List.of();
 
-    private void scan(Path file, int depth) {
+    private void scanEntry(Path composeFile) {
+        Path file = composeFile.toAbsolutePath().normalize();
+        scan(file, file.getParent(), 0); // compose runs with --project-directory = the folder of the compose file
+    }
+
+    private void scan(Path file, Path projectDir, int depth) {
         Path real = ComposeSecurityPolicy.real(file);
-        if (real == null || !visited.add(real)) {
+        if (exhausted || real == null || !visited.add(new Visit(real, projectDir))) {
+            return;
+        }
+        if (!scannedFiles.add(real) && ++extraBases > MAX_EXTRA_BASES) {
+            add(ComposeFileViolation.Kind.NESTING_TOO_DEEP, "include: too many project directories for the same files");
             return;
         }
         if (depth > MAX_DEPTH) {
@@ -128,6 +208,23 @@ final class ComposeFilePolicy {
             add(ComposeFileViolation.Kind.ENTRY_OUTSIDE, "compose file " + display(file) + " is outside the deployment directory");
             return;
         }
+        List<Action> actions = parsed.get(real);
+        if (actions == null) {
+            actions = load(file, real);
+            parsed.put(real, actions);
+        }
+        Bases at = new Bases(projectDir, file.getParent());
+        for (Action action : actions) {
+            if (exhausted) {
+                return;
+            }
+            action.apply(at, depth);
+        }
+    }
+
+    /** Reads and parses {@code file}; what cannot be analysed is reported here, once. */
+    private List<Action> load(Path file, Path real) {
+        String name = display(file);
         JsonNode root;
         try {
             String text = read(real);
@@ -136,26 +233,28 @@ final class ComposeFilePolicy {
                 throw new IllegalArgumentException("multi-document YAML");
             }
             java.util.Optional<List<String>> aliases = aliasViolations(text);
-            aliases.ifPresent(list -> list.forEach(a -> add(ComposeFileViolation.Kind.ALIAS, display(file) + ": " + a)));
+            aliases.ifPresent(list -> list.forEach(a -> add(ComposeFileViolation.Kind.ALIAS, name + ": " + a)));
             root = YAML.readTree(text);
             if (aliases.isEmpty()) {
                 // the event pass failed although Jackson parsed the file: never pass what could not be checked
-                add(ComposeFileViolation.Kind.ALIAS_UNCHECKED, display(file) + ": YAML could not be checked for aliases");
+                add(ComposeFileViolation.Kind.ALIAS_UNCHECKED, name + ": YAML could not be checked for aliases");
             }
         } catch (Refused e) {
             // never accepted unscanned, whatever failClosed says: the file exists but the policy may not read it
-            add(ComposeFileViolation.Kind.UNANALYSED, "compose file " + display(file) + " cannot be analysed");
-            return;
+            add(ComposeFileViolation.Kind.UNANALYSED, "compose file " + name + " cannot be analysed");
+            return List.of();
         } catch (IOException | RuntimeException e) {
             if (Files.exists(file)) {
                 // lenient pass: compose may still accept what Jackson rejects, so it must not run; strict: fail closed
                 add(failClosed ? ComposeFileViolation.Kind.UNANALYSED : ComposeFileViolation.Kind.UNPARSEABLE, failClosed
-                        ? "compose file " + display(file) + " cannot be analysed"
-                        : ComposeFileUnparseable.violation(display(file)));
+                        ? "compose file " + name + " cannot be analysed"
+                        : ComposeFileUnparseable.violation(name));
             }
-            return;
+            return List.of();
         }
-        walk(root, file.getParent(), file, depth, true);
+        List<Action> actions = new ArrayList<>();
+        walk(root, actions, true);
+        return actions;
     }
 
     /**
@@ -197,21 +296,31 @@ final class ComposeFilePolicy {
 
     private static final String MERGE_TAG = "tag:yaml.org,2002:merge";
 
+    private static final String RESET_TAG = "!reset";
+    private static final String RESET_REFUSED = "!reset is not allowed at or below include";
+
     private static final class Frame {
         final boolean mapping;
         final boolean sensitive;
         final boolean root;
+        final boolean include;
         int children;
         String lastKey = "";
 
-        Frame(boolean mapping, boolean sensitive, boolean root) {
+        Frame(boolean mapping, boolean sensitive, boolean root, boolean include) {
             this.mapping = mapping;
             this.sensitive = sensitive;
             this.root = root;
+            this.include = include;
         }
 
         boolean inValuePosition() {
             return mapping && children % 2 == 1;
+        }
+
+        /** Whether the next child of this frame is the top-level {@code include} value or lies below it. */
+        boolean childInInclude() {
+            return include || root && inValuePosition() && "include".equals(lastKey);
         }
     }
 
@@ -250,10 +359,14 @@ final class ComposeFilePolicy {
                     boolean value = parent != null && parent.inValuePosition();
                     boolean sensitive = parent != null && (parent.sensitive || (value && PATH_KEYS.contains(parent.lastKey)));
                     boolean root = parent == null && event instanceof MappingStartEvent;
+                    boolean include = parent != null && parent.childInInclude();
+                    if (include && ((CollectionStartEvent) event).getTag().filter(RESET_TAG::equals).isPresent()) {
+                        found.add(RESET_REFUSED);
+                    }
                     if (parent != null) {
                         parent.children++;
                     }
-                    stack.push(new Frame(event instanceof MappingStartEvent, sensitive, root));
+                    stack.push(new Frame(event instanceof MappingStartEvent, sensitive, root, include));
                 } else if (event instanceof MappingEndEvent || event instanceof SequenceEndEvent) {
                     stack.pop();
                 } else if (event instanceof AliasEvent alias) {
@@ -281,6 +394,11 @@ final class ComposeFilePolicy {
                             // compose-go decodes e.g. a !!binary key to another key name; the checks below would not see it
                             found.add("explicit YAML tags are not allowed on keys or file-path values");
                         }
+                        // "include: !reset null" itself removes the whole key and names no path, so it stays allowed
+                        boolean clearsInclude = parent.root && Set.of("", "~", "null").contains(scalar.getValue());
+                        if (parent.childInInclude() && !clearsInclude && scalar.getTag().filter(RESET_TAG::equals).isPresent()) {
+                            found.add(RESET_REFUSED);
+                        }
                         if (key) {
                             parent.lastKey = scalar.getValue();
                             if ((parent.root || parent.sensitive)
@@ -298,9 +416,9 @@ final class ComposeFilePolicy {
         return java.util.Optional.of(found);
     }
 
-    private void walk(JsonNode node, Path baseDir, Path file, int depth, boolean top) {
+    private void walk(JsonNode node, List<Action> actions, boolean top) {
         if (node.isArray()) {
-            node.forEach(child -> walk(child, baseDir, file, depth, false));
+            node.forEach(child -> walk(child, actions, false));
             return;
         }
         if (!node.isObject()) {
@@ -310,45 +428,107 @@ final class ComposeFilePolicy {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
             switch (key) {
-                case "env_file" -> pathsOf(value).forEach(p -> check(p, baseDir, "env_file"));
-                case "label_file" -> pathsOf(value).forEach(p -> check(p, baseDir, "label_file"));
+                case "env_file", "label_file" -> dataFiles(pathsOf(value), key, actions);
                 case "provider" -> {
                     // a provider service makes compose execute a binary (or plugin) on the Shipir host (Compose 2.36+)
                     if (value.isObject() && value.has("type")) {
-                        add(ComposeFileViolation.Kind.PROVIDER, "provider services are not allowed (they run an executable on the Shipir host)");
+                        actions.add((at, depth) -> add(ComposeFileViolation.Kind.PROVIDER,
+                                "provider services are not allowed (they run an executable on the Shipir host)"));
                     }
                 }
                 case "extends" -> {
                     if (value.isObject() && value.has("file")) {
-                        pathsOf(value.get("file")).forEach(p -> follow(checkLocalSource(p, baseDir, "extends file"), file, depth));
+                        List<String> files = pathsOf(value.get("file"));
+                        actions.add((at, depth) -> files.forEach(p -> {
+                            Ref ref = checkLocalSource(p, at, "extends file");
+                            if (ref != null) {
+                                follow(ref, ref.path().getParent(), depth);
+                            }
+                        }));
                     }
                 }
                 case "include" -> {
                     if (top) {
-                        include(value, baseDir, file, depth);
+                        include(value, actions);
                     }
                 }
                 case "secrets", "configs" -> {
                     if (top && value.isObject()) {
-                        value.forEach(def -> pathsOf(def.path("file")).forEach(p -> check(p, baseDir, key + " file")));
+                        value.forEach(def -> dataFiles(pathsOf(def.path("file")), key + " file", actions));
                     }
                 }
                 default -> { }
             }
-            walk(value, baseDir, file, depth, false);
+            walk(value, actions, false);
         });
     }
 
-    private void include(JsonNode include, Path baseDir, Path file, int depth) {
+    private void dataFiles(List<String> paths, String what, List<Action> actions) {
+        if (!paths.isEmpty()) {
+            actions.add((at, depth) -> paths.forEach(p -> check(p, at, what)));
+        }
+    }
+
+    private void include(JsonNode include, List<Action> actions) {
         for (JsonNode entry : include.isArray() ? include : List.of(include)) {
             if (entry.isTextual()) {
-                follow(checkLocalSource(entry.asString(), baseDir, "include"), file, depth);
+                String path = entry.asString();
+                actions.add((at, depth) -> {
+                    Ref ref = checkLocalSource(path, at, "include");
+                    if (ref != null) {
+                        follow(ref, ref.path().getParent(), depth);
+                    }
+                });
             } else if (entry.isObject()) {
-                pathsOf(entry.get("path")).forEach(p -> follow(checkLocalSource(p, baseDir, "include"), file, depth));
                 // an include entry's env_file is covered by the generic env_file check in walk()
-                pathsOf(entry.get("project_directory")).forEach(p -> check(p, baseDir, "include project_directory"));
+                boolean pathList = isPathList(entry.get("path"));
+                List<String> paths = pathsOf(entry.get("path"));
+                JsonNode declared = entry.get("project_directory");
+                actions.add((at, depth) -> {
+                    if (!pathList) {
+                        add(ComposeFileViolation.Kind.SOURCE_REFERENCE, "include path must be a path or a list of paths");
+                    }
+                    List<Ref> refs = paths.stream().map(p -> checkLocalSource(p, at, "include")).toList();
+                    Path projectDir = includeProjectDir(declared, refs, at);
+                    if (projectDir != null) { // else the include is refused already and its paths have no known base
+                        refs.stream().filter(Objects::nonNull).forEach(ref -> follow(ref, projectDir, depth));
+                    }
+                });
             }
         }
+    }
+
+    /** The directory compose resolves everything in an include entry's files against, or null if the entry is refused. */
+    private Path includeProjectDir(JsonNode declared, List<Ref> paths, Bases at) {
+        if (declared == null || declared.isNull() || declared.isTextual() && declared.asString().isEmpty()) {
+            return paths.isEmpty() || paths.getFirst() == null ? null : paths.getFirst().path().getParent();
+        }
+        if (!declared.isTextual() || declared.asString().isBlank()) {
+            add(ComposeFileViolation.Kind.SOURCE_REFERENCE, "include project_directory must be a path");
+            return null;
+        }
+        Ref ref = check(declared.asString(), at, "include project_directory");
+        if (ref == null) {
+            return null;
+        }
+        if (!ref.composeTargets().stream().allMatch(Files::isDirectory)) {
+            add(ComposeFileViolation.Kind.SOURCE_REFERENCE,
+                    "include project_directory " + declared.asString() + ": not an existing directory");
+            return null;
+        }
+        return ref.path();
+    }
+
+    private static boolean isPathList(JsonNode path) {
+        if (path == null || path.isArray() && path.isEmpty()) {
+            return false;
+        }
+        for (JsonNode item : path.isArray() ? path : List.of(path)) {
+            if (!item.isTextual() || item.asString().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -361,19 +541,21 @@ final class ComposeFilePolicy {
      * Compose treats them as local. A broader
      * "dot in first segment" heuristic would wrongly reject those local paths.
      */
-    private Path checkLocalSource(String raw, Path baseDir, String what) {
+    private Ref checkLocalSource(String raw, Bases at, String what) {
         String first = raw.startsWith("./") ? raw.substring(2) : raw;
         boolean githubShorthand = first.regionMatches(true, 0, "github.com/", 0, "github.com/".length());
         if (raw.contains(":") || githubShorthand) {
             add(ComposeFileViolation.Kind.REMOTE_SOURCE, what + " " + raw + ": remote sources are not allowed");
             return null;
         }
-        return check(raw, baseDir, what);
+        return check(raw, at, what);
     }
 
-    private void follow(Path included, Path from, int depth) {
-        if (included != null && Files.exists(included)) { // a non-regular file is reported by scan's read, not skipped
-            scan(included, depth + 1);
+    private void follow(Ref ref, Path projectDir, int depth) {
+        for (Path target : ref.targets()) {
+            if (Files.exists(target)) { // a non-regular file is reported by scan's read, not skipped
+                scan(target, projectDir, depth + 1);
+            }
         }
     }
 
@@ -399,33 +581,54 @@ final class ComposeFilePolicy {
      * directory, which {@link PathValidationUtil} rejects outright. The read itself ({@link #read}) goes through
      * PathValidationUtil and SecureFiles.
      *
-     * <p>Records a violation unless the path stays in the allowed directory; returns the resolved path when it does.
+     * <p>Records a violation unless the path stays in the allowed directory against both bases, each both as compose writes
+     * it down ({@code ..} removed textually) and as the OS would read it unchanged; returns the reference when it does.
      */
-    private Path check(String raw, Path baseDir, String what) {
+    private Ref check(String raw, Bases at, String what) {
         ComposeFileViolation.Kind kind = DATA_FILE_WHATS.contains(what) ? ComposeFileViolation.Kind.DATA_FILE_REFERENCE : ComposeFileViolation.Kind.SOURCE_REFERENCE;
-        if (raw.isBlank()) {
+        if (exhausted || raw.isEmpty()) {
+            return null;
+        }
+        if (raw.length() > MAX_PATH_CHARS) {
+            add(kind, what + ": path is too long");
             return null;
         }
         if (raw.contains("$") || raw.startsWith("~") || raw.contains("://")) {
             add(kind, what + " " + raw + ": variables, ~ and URLs are not allowed");
             return null;
         }
-        Path resolved;
+        Path written = null;
+        List<Path> composeTargets = new ArrayList<>(2);
+        List<Path> targets = new ArrayList<>(4);
         try {
-            resolved = ComposeSecurityPolicy.real(baseDir.resolve(raw));
+            for (Path base : at.projectDir().equals(at.ownDir()) ? List.of(at.projectDir()) : List.of(at.projectDir(), at.ownDir())) {
+                Path asRead = base.resolve(raw);
+                segments += asRead.getNameCount();
+                if (segments > MAX_SEGMENTS) {
+                    exhaust("too many file references, the rest is not checked");
+                    return null;
+                }
+                Path textual = asRead.normalize();
+                targets.add(ComposeSecurityPolicy.real(textual));
+                targets.add(ComposeSecurityPolicy.real(asRead));
+                if (written == null) { // the project directory comes first: compose's reading
+                    written = textual;
+                    composeTargets.addAll(targets);
+                }
+            }
         } catch (RuntimeException e) {
             add(kind, what + " " + raw + ": invalid path");
             return null;
         }
-        if (resolved == null || !resolved.startsWith(allowed)) {
+        if (targets.stream().anyMatch(t -> t == null || !t.startsWith(allowed))) {
             add(kind, what + " " + raw + ": outside the deployment directory");
             return null;
         }
-        if (unhashed.stream().anyMatch(resolved::startsWith)) {
+        if (targets.stream().anyMatch(t -> unhashed.stream().anyMatch(t::startsWith))) {
             add(kind, what + " " + raw + UNHASHED_NOTE);
             return null;
         }
-        return resolved;
+        return new Ref(written, composeTargets, targets.stream().distinct().toList());
     }
 
     private String display(Path file) {

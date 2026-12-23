@@ -24,6 +24,8 @@ public record ComposeFileViolation(Kind kind, String message) {
         UNANALYSED(true),
         /** Include nesting deeper than the policy follows: what is beyond is unchecked. */
         NESTING_TOO_DEEP(true),
+        /** More references or findings than the policy processes: the rest is unchecked. */
+        TOO_LARGE_TO_CHECK(true),
         /** The entry compose file itself is outside the deployment directory. */
         ENTRY_OUTSIDE(true),
         /** Remote ({@code oci://}, git, https) include/extends source: compose fetches and loads it. */
