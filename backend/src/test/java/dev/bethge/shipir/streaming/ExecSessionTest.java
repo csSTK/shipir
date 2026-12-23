@@ -404,6 +404,42 @@ class ExecSessionTest {
         assertThat(q.poll(5, TimeUnit.SECONDS)).contains("ACCESS_REVOKED");
     }
 
+    // --- demoted ADMIN ---
+
+    /** An ADMIN's console on a container of the system-managed proxy, which only an ADMIN may hold. */
+    private Client adminWithProxyConsole() throws Exception {
+        Client target = operatorClient("execdemoted", Role.ADMIN);
+        grantHost(target, "OPERATE");
+        jdbc.update("INSERT INTO deployments (name, host_id, compose_file_path, created_by, system_managed) "
+                        + "VALUES ('proxy', ?, 'x', ?, TRUE)", hostId,
+                users.findByUsername("execadmin").orElseThrow().getId());
+        containerOf("traefik", "proxy");
+        return target;
+    }
+
+    @Test
+    void demotingAnAdminToOperatorEndsTheirConsoleOnTheSystemManagedProxy() throws Exception {
+        Client admin = admin();
+        Client target = adminWithProxyConsole();
+        String id = target.create("traefik");
+        StompSession s = target.connect();
+        BlockingQueue<String> q = subscribe(s, "/topic/exec/" + id);
+        putRole(admin, target, "OPERATOR");
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("ACCESS_REVOKED");
+    }
+
+    /** Independent of session expiry: a role that is lower than at start ends the console by itself. */
+    @Test
+    void aConsoleOpenedAsAdminEndsWhenAnAccessChangeFindsTheUserNoLongerAdmin() throws Exception {
+        Client target = adminWithProxyConsole();
+        String id = target.create("traefik");
+        StompSession s = target.connect();
+        BlockingQueue<String> q = subscribe(s, "/topic/exec/" + id);
+        jdbc.update("UPDATE users SET role = 'OPERATOR' WHERE id = ?", userId(target));
+        publisher.publishEvent(new UserAccessChangedEvent(target.username));
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("ACCESS_REVOKED");
+    }
+
     // --- grant paths other than the user's own grant list ---
 
     private UUID team(Client admin, String name) throws Exception {
@@ -788,7 +824,12 @@ class ExecSessionTest {
 
         assertThat(q.poll(5, TimeUnit.SECONDS)).contains("\"status\":\"ENDED\"").contains("ACCESS_REVOKED");
         verify(handle, org.mockito.Mockito.timeout(5000)).close();
-        s.send("/app/exec/" + id + "/input", SECRET_INPUT.getBytes(StandardCharsets.UTF_8));
+        // the demotion revoked the HTTP session, so the server closes the socket: nothing can be typed any more
+        try {
+            s.send("/app/exec/" + id + "/input", SECRET_INPUT.getBytes(StandardCharsets.UTF_8));
+        } catch (IllegalStateException alreadyClosed) {
+            // the close beat the send
+        }
         await().atMost(5, TimeUnit.SECONDS).until(() -> !s.isConnected());
         verify(handle, never()).write(SECRET_INPUT.getBytes(StandardCharsets.UTF_8));
     }

@@ -44,6 +44,15 @@ class ChatTopicSubscriptions {
                 && (subscriptionId == null || s.subscriptionId.equals(subscriptionId)));
     }
 
+    /** Ends every chat subscription of the STOMP session, in the broker too (the socket may not be closed yet). */
+    void endAll(String sessionId) {
+        for (Subscription s : subscriptions) {
+            if (s.sessionId.equals(sessionId) && subscriptions.remove(s)) {
+                sendUnsubscribe(s.sessionId, s.subscriptionId);
+            }
+        }
+    }
+
     int count() {
         return subscriptions.size();
     }

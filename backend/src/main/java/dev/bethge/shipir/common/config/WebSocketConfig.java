@@ -3,6 +3,7 @@ package dev.bethge.shipir.common.config;
 import dev.bethge.shipir.streaming.CsrfHandshakeInterceptor;
 import dev.bethge.shipir.streaming.SameOriginHandshakeInterceptor;
 import dev.bethge.shipir.streaming.StompSecurityInterceptor;
+import dev.bethge.shipir.streaming.WebSocketSessions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
@@ -11,6 +12,7 @@ import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 
 /**
  * STOMP over plain WebSocket at {@code /ws}. The handshake is an HTTP request and therefore goes through the
@@ -18,7 +20,7 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
  * {@link SameOriginHandshakeInterceptor} (Origin must equal scheme and Host header, port included). Frame-level
  * rules (CSRF on CONNECT, subscription destinations) live in the inbound interceptor. Outbound frames are written on
  * virtual threads: a write to a client that does not read blocks its thread, and a fixed pool could be used up by a
- * few such clients, stalling everyone.
+ * few such clients, stalling everyone. {@link WebSocketSessions} ends the sockets of revoked HTTP sessions.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableWebSocketMessageBroker
@@ -26,11 +28,14 @@ class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final StompSecurityInterceptor stompSecurityInterceptor;
 
+    private final WebSocketSessions webSocketSessions;
+
     private final boolean https;
 
-    WebSocketConfig(StompSecurityInterceptor stompSecurityInterceptor,
+    WebSocketConfig(StompSecurityInterceptor stompSecurityInterceptor, WebSocketSessions webSocketSessions,
                     @Value("${shipir.security.https:false}") boolean https) {
         this.stompSecurityInterceptor = stompSecurityInterceptor;
+        this.webSocketSessions = webSocketSessions;
         this.https = https;
     }
 
@@ -50,7 +55,13 @@ class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        registration.interceptors(stompSecurityInterceptor);
+        // revoked sessions first: the security interceptor consumes console SENDs itself
+        registration.interceptors(webSocketSessions, stompSecurityInterceptor);
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registry) {
+        registry.addDecoratorFactory(webSocketSessions);
     }
 
     @Override

@@ -23,6 +23,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.web.session.HttpSessionDestroyedEvent;
 import org.springframework.security.web.session.HttpSessionIdChangedEvent;
 import org.springframework.stereotype.Service;
@@ -48,8 +49,8 @@ import java.util.regex.Pattern;
  * OPERATE on the host or the container's managed deployment). {@link #start} opens the exec and returns a session id; the
  * owner subscribes to {@code /topic/exec/{id}} (output frames, see {@link ExecMessage}) and SENDs keystrokes to
  * {@code /app/exec/{id}/input} and a size to {@code /app/exec/{id}/resize}. Output produced before the subscription
- * is buffered. The exec is closed on process exit, UNSUBSCRIBE, disconnect, logout of the HTTP session it was
- * started from, or when no input arrived for the idle timeout. Start and end are audited (EXEC_START / EXEC_END);
+ * is buffered. The exec is closed on process exit, UNSUBSCRIBE, disconnect, logout or revocation of the HTTP session it
+ * was started from, or when no input arrived for the idle timeout. Start and end are audited (EXEC_START / EXEC_END);
  * input bytes are never logged, stored or audited.
  */
 @Service
@@ -121,11 +122,14 @@ public class ExecSessionHandler {
     private final ExecProperties properties;
     private final JsonMapper mapper;
     private final Clock clock;
+    private final SessionRegistry sessionRegistry;
 
     ExecSessionHandler(ExecService exec, DockerHostRepository hosts, HostEndpointResolver endpoints,
                        UserRepository users, StreamAccess access, ContainerService containers,
                        ManagedDeploymentLookup managedDeployments, StompFrameSender sender, AuditService audit,
-                       ExecProperties properties, JsonMapper mapper, Clock clock) {
+                       ExecProperties properties, JsonMapper mapper, Clock clock,
+                       SessionRegistry sessionRegistry) {
+        this.sessionRegistry = sessionRegistry;
         this.exec = exec;
         this.hosts = hosts;
         this.endpoints = endpoints;
@@ -176,6 +180,9 @@ public class ExecSessionHandler {
         if (role == Role.OPERATOR) {
             deploymentId = authorizeOperator(username, host, containerId);
         }
+        if (httpSessionId == null) {
+            throw unauthenticated();
+        }
         UUID userId = users.findByUsername(username).map(u -> u.getId()).orElse(null);
         Session session = new Session(hostId, containerId, chosenShell, username, userId, role, deploymentId,
                 httpSessionId, clock.instant());
@@ -188,6 +195,7 @@ public class ExecSessionHandler {
             sessions.put(session.id, session);
         }
         try {
+            requireStillEntitled(session);
             ExecHandle handle = exec.open(hostId, endpoints.endpointOf(host), containerId, List.of(chosenShell), c, r,
                     bytes -> onOutput(session, bytes), failure -> onEnd(session, failure));
             boolean alreadyEnded;
@@ -213,6 +221,25 @@ public class ExecSessionHandler {
             throw e;
         }
         return session.id;
+    }
+
+    /**
+     * Put first, checked second: a revocation either finds the console or is seen here. Fails closed: the registry
+     * forgets a revoked HTTP session once a later request destroyed it. The role of an ADMIN is read again, as a
+     * console opened as ADMIN is not checked against any grant.
+     */
+    private void requireStillEntitled(Session s) {
+        var httpSession = sessionRegistry.getSessionInformation(s.httpSessionId);
+        if (httpSession == null || httpSession.isExpired()) {
+            throw unauthenticated();
+        }
+        if (s.role == Role.ADMIN && access.roleOf(s.username).orElse(null) != Role.ADMIN) {
+            throw forbidden();
+        }
+    }
+
+    private static ExecException unauthenticated() {
+        return new ExecException(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "Authentication required");
     }
 
     private static ExecException forbidden() {
@@ -383,6 +410,25 @@ public class ExecSessionHandler {
         }
     }
 
+    /** Ends the consoles opened as ADMIN: the user is not one any more, and ADMIN ones carry no owning deployment. */
+    public void endAdminConsoles(String username) {
+        for (Session s : List.copyOf(sessions.values())) {
+            if (s.username.equals(username) && s.role == Role.ADMIN) {
+                finish(s, ExecMessage.Status.ENDED, "ACCESS_REVOKED");
+            }
+        }
+    }
+
+    /** Ends the user's consoles of every HTTP session but {@code keptHttpSessionId} (null: all of them). */
+    public void endRevoked(String username, String keptHttpSessionId) {
+        for (Session s : List.copyOf(sessions.values())) {
+            if (s.username.equals(username)
+                    && (keptHttpSessionId == null || !keptHttpSessionId.equals(s.httpSessionId))) {
+                finish(s, ExecMessage.Status.ENDED, "ACCESS_REVOKED");
+            }
+        }
+    }
+
     /** Ends the consoles of containers that belonged to the deleted deployment (their grants are gone with it). */
     public void endForDeployment(UUID deploymentId) {
         for (Session s : List.copyOf(sessions.values())) {
@@ -438,6 +484,11 @@ public class ExecSessionHandler {
                 sessions.remove(s.id, s);
             }
         }
+    }
+
+    /** Every console still remembered, ended ones included. */
+    int consoleEntries() {
+        return sessions.size();
     }
 
     int openSessions() {

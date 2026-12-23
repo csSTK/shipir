@@ -281,13 +281,18 @@ public class StompSecurityInterceptor implements ExecutorChannelInterceptor {
 
     @EventListener
     void onDisconnect(SessionDisconnectEvent event) {
-        streams.unsubscribe(event.getSessionId(), null);
-        chatSubscriptions.remove(event.getSessionId(), null);
-        logStreams.unsubscribe(event.getSessionId(), null);
-        deploymentLogs.unsubscribe(event.getSessionId(), null);
-        eventStreams.unsubscribe(event.getSessionId(), null);
-        statsStreams.unsubscribe(event.getSessionId(), null);
-        execSessions.detach(event.getSessionId(), null);
+        dropSubscriptions(event.getSessionId());
+    }
+
+    /** Ends everything the STOMP session subscribed to, including its attached consoles. */
+    void dropSubscriptions(String sessionId) {
+        streams.unsubscribe(sessionId, null);
+        chatSubscriptions.endAll(sessionId);
+        logStreams.unsubscribe(sessionId, null);
+        deploymentLogs.unsubscribe(sessionId, null);
+        eventStreams.unsubscribe(sessionId, null);
+        statsStreams.unsubscribe(sessionId, null);
+        execSessions.detach(sessionId, null);
     }
 
     /**

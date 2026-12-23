@@ -6,6 +6,8 @@ import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.broker.OrderedMessageChannelDecorator;
+import org.springframework.messaging.simp.stomp.StompCommand;
+import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MimeTypeUtils;
@@ -13,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 
-/** Sends one JSON frame directly to a single STOMP subscription, in publish order per session. */
+/** Sends frames directly to a single STOMP session, in publish order per session. */
 @Component
 class StompFrameSender {
 
@@ -35,5 +37,14 @@ class StompFrameSender {
         accessor.setLeaveMutable(true);
         byte[] body = mapper.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8);
         clientOutbound.send(MessageBuilder.createMessage(body, accessor.getMessageHeaders()));
+    }
+
+    /** Sends an ERROR frame after everything sent so far; the server closes the connection behind it. */
+    void disconnect(String sessionId) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.ERROR);
+        accessor.setSessionId(sessionId);
+        accessor.setMessage("Session ended");
+        accessor.setLeaveMutable(true);
+        clientOutbound.send(MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders()));
     }
 }

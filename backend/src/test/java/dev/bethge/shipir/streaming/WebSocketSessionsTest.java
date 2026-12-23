@@ -1,0 +1,159 @@
+package dev.bethge.shipir.streaming;
+
+import dev.bethge.shipir.common.security.SessionsRevokedEvent;
+import org.junit.jupiter.api.Test;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageDeliveryException;
+import org.springframework.messaging.MessageHandler;
+import org.springframework.messaging.simp.stomp.StompCommand;
+import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
+import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.security.core.session.SessionInformation;
+import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.web.session.HttpSessionIdChangedEvent;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
+
+import java.security.Principal;
+import java.time.Duration;
+import java.util.Date;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Which WebSocket sessions a revocation hits, and that a revoked one can do nothing any more. */
+class WebSocketSessionsTest {
+
+    private final SessionRegistry registry = mock(SessionRegistry.class);
+    private final ExecSessionHandler exec = mock(ExecSessionHandler.class);
+    private final StompSecurityInterceptor subscriptions = mock(StompSecurityInterceptor.class);
+    private final StompFrameSender sender = mock(StompFrameSender.class);
+    private final WebSocketSessions sessions = new WebSocketSessions(registry, exec, subscriptions, sender);
+    private final MessageChannel channel = mock(MessageChannel.class);
+
+    private void httpSession(String id, boolean expired) {
+        SessionInformation info = new SessionInformation("alice", id, new Date());
+        if (expired) {
+            info.expireNow();
+        }
+        when(registry.getSessionInformation(id)).thenReturn(info);
+    }
+
+    private void open(String socketId, String user, String httpSessionId) throws Exception {
+        WebSocketSession socket = mock(WebSocketSession.class);
+        Principal principal = () -> user;
+        when(socket.getId()).thenReturn(socketId);
+        when(socket.getPrincipal()).thenReturn(principal);
+        when(socket.getAttributes()).thenReturn(Map.of(CsrfHandshakeInterceptor.HTTP_SESSION_ATTRIBUTE, httpSessionId));
+        sessions.decorate(mock(WebSocketHandler.class)).afterConnectionEstablished(socket);
+    }
+
+    private static Message<byte[]> frame(StompCommand command, String socketId) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
+        accessor.setSessionId(socketId);
+        accessor.setLeaveMutable(true);
+        return MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    }
+
+    private void assertRefused(String socketId) {
+        for (StompCommand c : new StompCommand[] {StompCommand.CONNECT, StompCommand.STOMP, StompCommand.SUBSCRIBE,
+                StompCommand.SEND}) {
+            assertThatThrownBy(() -> sessions.preSend(frame(c, socketId), channel))
+                    .as(c.name()).isInstanceOf(MessageDeliveryException.class);
+        }
+    }
+
+    private void assertAccepted(String socketId) {
+        var send = frame(StompCommand.SEND, socketId);
+        assertThat(sessions.preSend(send, channel)).isSameAs(send);
+    }
+
+    @Test
+    void revocationRefusesFramesOfTheRevokedSocketsOnly() throws Exception {
+        httpSession("kept", false);
+        httpSession("stolen", false);
+        httpSession("other", false);
+        open("s-kept", "alice", "kept");
+        open("s-stolen", "alice", "stolen");
+        open("s-other", "bob", "other");
+
+        sessions.onSessionsRevoked(new SessionsRevokedEvent("alice", "kept"));
+
+        assertRefused("s-stolen");
+        assertAccepted("s-kept");
+        assertAccepted("s-other");
+        verify(exec).endRevoked("alice", "kept");
+        verify(subscriptions).dropSubscriptions("s-stolen");
+        verify(subscriptions, never()).dropSubscriptions("s-kept");
+        verify(sender).disconnect("s-stolen");
+        verify(sender, never()).disconnect("s-kept");
+        verify(sender, never()).disconnect("s-other");
+    }
+
+    @Test
+    void aSocketWhoseHttpSessionWasRevokedBeforeItWasRegisteredIsRefusedAtOnce() throws Exception {
+        httpSession("expired", true);
+
+        open("late", "alice", "expired");
+        open("gone", "alice", "destroyed");
+
+        assertRefused("late");
+        assertRefused("gone");
+        verify(sender).disconnect("late");
+        verify(sender).disconnect("gone");
+    }
+
+    @Test
+    void framesOfAnUnregisteredSocketAreRefused() {
+        assertRefused("unknown");
+    }
+
+    @Test
+    void aSubscriptionRegisteredWhileTheRevocationRanIsDroppedAgain() throws Exception {
+        httpSession("stolen", false);
+        open("s", "alice", "stolen");
+        sessions.onSessionsRevoked(new SessionsRevokedEvent("alice", null));
+
+        sessions.afterMessageHandled(frame(StompCommand.SUBSCRIBE, "s"), channel, mock(MessageHandler.class), null);
+
+        verify(subscriptions, org.mockito.Mockito.times(2)).dropSubscriptions("s");
+    }
+
+    @Test
+    void aSocketWhoseClientNeverTakesTheErrorFrameIsCutAfterTheDelay() throws Exception {
+        var quick = new WebSocketSessions(registry, exec, subscriptions, sender, Duration.ofMillis(20));
+        httpSession("stolen", false);
+        WebSocketSession socket = mock(WebSocketSession.class);
+        when(socket.getId()).thenReturn("stalled");
+        when(socket.getPrincipal()).thenReturn(() -> "alice");
+        when(socket.getAttributes()).thenReturn(Map.of(CsrfHandshakeInterceptor.HTTP_SESSION_ATTRIBUTE, "stolen"));
+        when(socket.isOpen()).thenReturn(true);
+        quick.decorate(mock(WebSocketHandler.class)).afterConnectionEstablished(socket);
+
+        quick.onSessionsRevoked(new SessionsRevokedEvent("alice", null));
+
+        verify(socket, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    @Test
+    void theKeptSessionIsRecognisedByItsRotatedId() throws Exception {
+        httpSession("old", false);
+        open("s", "alice", "old");
+        var httpSession = mock(jakarta.servlet.http.HttpSession.class);
+        when(httpSession.getId()).thenReturn("new");
+
+        sessions.onHttpSessionIdChanged(new HttpSessionIdChangedEvent(
+                httpSession, "old"));
+        sessions.onSessionsRevoked(new SessionsRevokedEvent("alice", "new"));
+
+        assertAccepted("s");
+    }
+}

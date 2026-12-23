@@ -67,6 +67,9 @@ class AccessRevalidator {
         isolated("event viewer role", () -> eventStreams.refreshAdmin(user, admin));
         isolated("stats viewer role", () -> statsStreams.refreshAdmin(user, admin));
         // each revalidator is isolated: one failing must not leave the other channels of this user unchecked
+        if (!admin) {
+            isolated("admin exec", () -> execSessions.endAdminConsoles(user));
+        }
         isolated("exec", () -> execSessions.revalidate(user,
                 (hostId, deploymentId) -> access.mayExec(user, hostId, deploymentId, execSessions.operatorEnabled())));
         isolated("log", () -> logStreams.revalidate(user, t -> access.mayFollowContainer(user, t.hostId(), t.containerId())));

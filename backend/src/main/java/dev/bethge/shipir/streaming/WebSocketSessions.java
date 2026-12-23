@@ -1,0 +1,199 @@
+package dev.bethge.shipir.streaming;
+
+import dev.bethge.shipir.common.security.SessionsRevokedEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageDeliveryException;
+import org.springframework.messaging.MessageHandler;
+import org.springframework.messaging.simp.stomp.StompCommand;
+import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
+import org.springframework.messaging.support.ExecutorChannelInterceptor;
+import org.springframework.messaging.support.MessageHeaderAccessor;
+import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.web.session.HttpSessionIdChangedEvent;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
+import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
+
+import java.io.IOException;
+import java.security.Principal;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The open WebSocket sessions and the HTTP session each was opened from. When HTTP sessions are revoked
+ * ({@link SessionsRevokedEvent}) their consoles and subscriptions end at once, every further frame of their sockets is
+ * refused and the sockets are closed; no request of the browser is needed. A socket registered after the revocation
+ * (handshake racing it) is caught by asking the {@link SessionRegistry} once it is registered.
+ */
+@Component
+public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, ExecutorChannelInterceptor {
+
+    private static final Logger log = LoggerFactory.getLogger(WebSocketSessions.class);
+    /** A client that does not read keeps the closing ERROR frame from being written: cut the socket then. */
+    private static final Duration FORCE_CLOSE_AFTER = Duration.ofSeconds(10);
+
+    private static final class Socket {
+        final WebSocketSession session;
+        final String username;
+        volatile String httpSessionId;
+        volatile boolean revoked;
+
+        Socket(WebSocketSession session, String username, String httpSessionId) {
+            this.session = session;
+            this.username = username;
+            this.httpSessionId = httpSessionId;
+        }
+    }
+
+    private final Map<String, Socket> sockets = new ConcurrentHashMap<>();
+    private final SessionRegistry registry;
+    private final ExecSessionHandler execSessions;
+    private final StompSecurityInterceptor subscriptions;
+    private final StompFrameSender sender;
+
+    private final Duration forceCloseAfter;
+
+    @Autowired
+    WebSocketSessions(SessionRegistry registry, ExecSessionHandler execSessions,
+                      StompSecurityInterceptor subscriptions, StompFrameSender sender) {
+        this(registry, execSessions, subscriptions, sender, FORCE_CLOSE_AFTER);
+    }
+
+    WebSocketSessions(SessionRegistry registry, ExecSessionHandler execSessions,
+                      StompSecurityInterceptor subscriptions, StompFrameSender sender, Duration forceCloseAfter) {
+        this.forceCloseAfter = forceCloseAfter;
+        this.registry = registry;
+        this.execSessions = execSessions;
+        this.subscriptions = subscriptions;
+        this.sender = sender;
+    }
+
+    @Override
+    public WebSocketHandler decorate(WebSocketHandler handler) {
+        return new WebSocketHandlerDecorator(handler) {
+            @Override
+            public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+                Principal principal = session.getPrincipal();
+                String httpSessionId = (String) session.getAttributes()
+                        .get(CsrfHandshakeInterceptor.HTTP_SESSION_ATTRIBUTE);
+                Socket socket = new Socket(session, principal == null ? null : principal.getName(), httpSessionId);
+                sockets.put(session.getId(), socket);
+                super.afterConnectionEstablished(session);
+                // registered first, checked second: a revocation either finds the socket or is seen here
+                if (!alive(socket.httpSessionId)) {
+                    revoke(socket);
+                }
+            }
+
+            @Override
+            public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
+                sockets.remove(session.getId());
+                super.afterConnectionClosed(session, status);
+            }
+        };
+    }
+
+    /** Fails closed: a session the registry does not know (destroyed) counts as revoked. */
+    private boolean alive(String httpSessionId) {
+        if (httpSessionId == null) {
+            return false;
+        }
+        var info = registry.getSessionInformation(httpSessionId);
+        return info != null && !info.isExpired();
+    }
+
+    @TransactionalEventListener(fallbackExecution = true)
+    void onSessionsRevoked(SessionsRevokedEvent event) {
+        var revoked = sockets.values().stream()
+                .filter(s -> event.username().equals(s.username))
+                .filter(s -> event.keptHttpSessionId() == null || !event.keptHttpSessionId().equals(s.httpSessionId))
+                .toList();
+        // mark all before anything else: no further frame of any of them is accepted from here on
+        revoked.forEach(s -> s.revoked = true);
+        // by HTTP session, not by socket: also consoles that nobody has subscribed to yet
+        isolated("exec", () -> execSessions.endRevoked(event.username(), event.keptHttpSessionId()));
+        revoked.forEach(this::revoke);
+    }
+
+    private void revoke(Socket socket) {
+        socket.revoked = true;
+        String id = socket.session.getId();
+        isolated("subscription", () -> subscriptions.dropSubscriptions(id));
+        // an ERROR frame queued behind the frames already sent (e.g. "access revoked"); it closes the socket
+        isolated("disconnect", () -> sender.disconnect(id));
+        CompletableFuture.delayedExecutor(forceCloseAfter.toMillis(), TimeUnit.MILLISECONDS, Thread::startVirtualThread)
+                .execute(() -> forceClose(socket.session));
+    }
+
+    private static void forceClose(WebSocketSession session) {
+        if (session.isOpen()) {
+            try {
+                session.close(CloseStatus.POLICY_VIOLATION);
+            } catch (IOException | RuntimeException e) {
+                log.debug("Closing a revoked WebSocket failed: {}", e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    @EventListener
+    void onHttpSessionIdChanged(HttpSessionIdChangedEvent event) {
+        for (Socket s : sockets.values()) {
+            if (event.getOldSessionId().equals(s.httpSessionId)) {
+                s.httpSessionId = event.getNewSessionId();
+            }
+        }
+    }
+
+    @Override
+    public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+        if (accessor == null || accessor.getCommand() == null) {
+            return message;
+        }
+        switch (accessor.getCommand()) {
+            case CONNECT, STOMP, SUBSCRIBE, SEND -> {
+                if (refused(accessor.getSessionId())) {
+                    throw new MessageDeliveryException("Session ended");
+                }
+            }
+            default -> {
+                // UNSUBSCRIBE, DISCONNECT and heartbeats only give things up
+            }
+        }
+        return message;
+    }
+
+    /** A SUBSCRIBE that passed {@link #preSend} while the revocation ran may have registered after the drop. */
+    @Override
+    public void afterMessageHandled(Message<?> message, MessageChannel channel, MessageHandler handler, Exception ex) {
+        StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+        if (accessor != null && accessor.getCommand() == StompCommand.SUBSCRIBE && refused(accessor.getSessionId())) {
+            subscriptions.dropSubscriptions(accessor.getSessionId());
+        }
+    }
+
+    private boolean refused(String socketId) {
+        Socket socket = socketId == null ? null : sockets.get(socketId);
+        return socket == null || socket.revoked;
+    }
+
+    private static void isolated(String step, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException e) {
+            log.warn("Revoking a WebSocket ({}) failed: {}", step, e.getClass().getSimpleName());
+        }
+    }
+}
