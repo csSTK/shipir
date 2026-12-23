@@ -13,4 +13,4 @@
 - frontend/src/features/settings/{BackupSettingsPage.tsx,BackupSettingsPage.test.tsx}: ADMIN encrypted backup download `/settings/backup` (passphrase, step-up confirmation)
 - frontend/src/features/settings/{OidcSettingsPage.tsx,OidcSettingsPage.test.tsx}: ADMIN single sign-on `/settings/oidc`: issuer, client, write-only secret, role mapping, test
 - frontend/src/features/settings/{GitCredentialsSettingsPage.tsx,GitCredentialsSettingsPage.test.tsx}: ADMIN git credentials `/settings/git` with write-only token and test connection
-- frontend/src/features/settings/{RegistriesSettingsPage.tsx,RegistriesSettingsPage.test.tsx}: ADMIN private registry logins `/settings/registries` with write-only secret and test login
+- frontend/src/features/settings/{RegistriesSettingsPage.tsx,RegistriesSettingsPage.test.tsx}: ADMIN private registry logins `/settings/registries` with write-only secret (re-entered on host change) and test login

@@ -52,3 +52,22 @@ test('operator cannot reach the page', async ({ page, api }) => {
   await page.goto('/settings/registries')
   await expect(page.getByText('You are not allowed to view this page.')).toBeVisible()
 })
+
+test('changing the host asks for the secret again', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', { body: user('ADMIN') })
+  api.mock('GET', '/api/registries', { body: [cred] })
+  api.mock('PUT', '/api/registries/r1', { body: { ...cred, registryHost: 'registry.example.com' } })
+  await page.goto('/settings/registries')
+  await page.getByRole('button', { name: 'Edit GHCR' }).click()
+  await page.getByLabel('Registry host').fill('registry.example.com')
+  const secret = page.getByLabel('Password or token')
+  await expect(secret).toHaveAttribute('aria-required', 'true')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('alert')).toHaveText('The registry host changed: enter the password or token again.')
+
+  await secret.fill('new-secret')
+  const sent = page.waitForRequest((r) => r.method() === 'PUT')
+  await page.getByRole('button', { name: 'Save' }).click()
+  expect((await sent).postDataJSON()).toMatchObject({ registryHost: 'registry.example.com', secret: 'new-secret' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})

@@ -105,6 +105,48 @@ class RegistryCredentialApiTest extends RegistryTestBase {
     }
 
     @Test
+    void hostChangeWithoutSecretIsRefusedAndStoresNothing() throws Exception {
+        Login l = login("admin");
+        String id = create(l, "GHCR", "ghcr.io");
+        Map<String, Object> before = jdbc.queryForMap("SELECT * FROM registry_credentials");
+
+        for (String host : List.of("evil.example", "ghcr.io.evil.example", "ghcr.io:443", "ghcr.io:5000", "docker.io")) {
+            for (String secret : java.util.Arrays.asList(null, "", "   ")) {
+                mvc.perform(l.write(put("/api/registries/" + id)).contentType(APPLICATION_JSON)
+                                .content(json("Renamed", host, "other", secret)))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("SECRET_REQUIRED"));
+            }
+        }
+
+        assertThat(jdbc.queryForMap("SELECT * FROM registry_credentials"))
+                .usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @Test
+    void anotherSpellingOfTheSameHostKeepsSecret() throws Exception {
+        Login l = login("admin");
+        String ghcr = create(l, "GHCR", "ghcr.io");
+        String hub = create(l, "Hub", "docker.io");
+        List<byte[]> before = ciphertexts();
+
+        mvc.perform(l.write(put("/api/registries/" + ghcr)).contentType(APPLICATION_JSON)
+                        .content(json("GHCR", " GHCR.IO ", "robot", null)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.registryHost").value("ghcr.io"));
+        for (String alias : List.of("Index.Docker.IO", "registry-1.docker.io", "registry.hub.docker.com")) {
+            mvc.perform(l.write(put("/api/registries/" + hub)).contentType(APPLICATION_JSON)
+                            .content(json("Hub", alias, "robot", null)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.registryHost").value("docker.io"));
+        }
+
+        assertThat(ciphertexts()).containsExactlyElementsOf(before);
+    }
+
+    private List<byte[]> ciphertexts() {
+        return jdbc.queryForList("SELECT secret_ciphertext FROM registry_credentials ORDER BY name", byte[].class);
+    }
+
+    @Test
     void createRequiresSecretAndValidFields() throws Exception {
         Login l = login("admin");
         mvc.perform(l.write(post("/api/registries")).contentType(APPLICATION_JSON)

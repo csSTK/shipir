@@ -188,6 +188,8 @@
   "RegistriesSettingsPage.thisIsNotAValid": "This is not a valid registry host (for example ghcr.io or registry.example.com:5000).",
   "RegistriesSettingsPage.theServerHasNoEncryption": "The server has no encryption key. Set SHIPIR_ENCRYPTION_KEY to store registry secrets.",
   "RegistriesSettingsPage.enterThePasswordOrToken": "Enter the password or token.",
+  "RegistriesSettingsPage.hostChangedEnterAgain": "The registry host changed: enter the password or token again.",
+  "RegistriesSettingsPage.requiredBecauseHostChanged": "Required because the registry host changed. The stored secret is never sent to a different host.",
   "RegistriesSettingsPage.thisCredentialNoLongerExists": "This credential no longer exists.",
   "RegistriesSettingsPage.checkTheEnteredValues": "Check the entered values.",
   "RegistriesSettingsPage.loginSuccessful": "Login successful.",

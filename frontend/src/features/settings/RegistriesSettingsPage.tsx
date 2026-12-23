@@ -19,6 +19,14 @@ import './SettingsPage.css'
 
 const FIELD_MAX = 255
 
+const DOCKER_HUB_ALIASES = ['docker.io', 'index.docker.io', 'registry-1.docker.io', 'registry.hub.docker.com']
+
+/** Mirrors the backend's normalisation; anything it cannot match counts as another host. */
+function canonicalHost(host: string): string {
+  const h = host.trim().toLowerCase()
+  return DOCKER_HUB_ALIASES.includes(h) ? 'docker.io' : h
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.code === 'REGISTRY_NAME_TAKEN') return i18n.t('settings:RegistriesSettingsPage.thisNameIsAlreadyIn')
@@ -50,6 +58,7 @@ function CredentialDialog({ credential, onClose }: { credential: RegistryCredent
   const create = useCreateRegistry()
   const update = useUpdateRegistry()
   const pending = create.isPending || update.isPending
+  const hostChanged = credential !== null && canonicalHost(registryHost) !== canonicalHost(credential.registryHost)
 
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -60,11 +69,18 @@ function CredentialDialog({ credential, onClose }: { credential: RegistryCredent
     if (h.length < 1 || h.length > FIELD_MAX) return setProblem(t('RegistriesSettingsPage.theRegistryHostMustBe', { FIELD_MAX }))
     if (u.length < 1 || u.length > FIELD_MAX) return setProblem(t('RegistriesSettingsPage.theUsernameMustBe1', { FIELD_MAX }))
     if (!credential && secret.trim() === '') return setProblem(t('RegistriesSettingsPage.enterThePasswordOrToken'))
+    if (hostChanged && secret.trim() === '') return setProblem(t('RegistriesSettingsPage.hostChangedEnterAgain'))
     setProblem(null)
     const input = { name: n, registryHost: h, username: u, ...(secret.trim() !== '' ? { secret: secret.trim() } : {}) }
     const options = {
       onSuccess: onClose,
-      onError: (err: unknown) => setProblem(errorMessage(err, t('RegistriesSettingsPage.couldNotSaveTheCredential'))),
+      onError: (err: unknown) =>
+        setProblem(
+          // On an edit the server only asks for a secret because the host differs from the stored one.
+          credential && err instanceof ApiError && err.code === 'SECRET_REQUIRED'
+            ? t('RegistriesSettingsPage.hostChangedEnterAgain')
+            : errorMessage(err, t('RegistriesSettingsPage.couldNotSaveTheCredential')),
+        ),
     }
     if (credential) update.mutate({ id: credential.id, input }, options)
     else create.mutate(input, options)
@@ -96,8 +112,15 @@ function CredentialDialog({ credential, onClose }: { credential: RegistryCredent
           value={secret}
           onChange={(e) => setSecret(e.target.value)}
           autoComplete="off"
-          placeholder={credential ? t('RegistriesSettingsPage.leaveEmptyToKeepThe') : ''}
-          help={credential ? t('RegistriesSettingsPage.currentSecrethint', { secretHint: credential.secretHint }) : undefined}
+          aria-required={!credential || hostChanged}
+          placeholder={credential && !hostChanged ? t('RegistriesSettingsPage.leaveEmptyToKeepThe') : ''}
+          help={
+            hostChanged
+              ? t('RegistriesSettingsPage.requiredBecauseHostChanged')
+              : credential
+                ? t('RegistriesSettingsPage.currentSecrethint', { secretHint: credential.secretHint })
+                : undefined
+          }
         />
         {problem && (
           <p role="alert" className="settings__error">

@@ -188,6 +188,8 @@
   "RegistriesSettingsPage.thisIsNotAValid": "Das ist kein gültiger Registry-Host (zum Beispiel ghcr.io oder registry.example.com:5000).",
   "RegistriesSettingsPage.theServerHasNoEncryption": "Auf dem Server ist kein Verschlüsselungsschlüssel konfiguriert. Setze SHIPIR_ENCRYPTION_KEY, um Registry-Secrets zu speichern.",
   "RegistriesSettingsPage.enterThePasswordOrToken": "Gib das Passwort oder Token ein.",
+  "RegistriesSettingsPage.hostChangedEnterAgain": "Der Registry-Host hat sich geändert: Gib das Passwort oder Token erneut ein.",
+  "RegistriesSettingsPage.requiredBecauseHostChanged": "Erforderlich, weil sich der Registry-Host geändert hat. Das gespeicherte Secret wird nie an einen anderen Host gesendet.",
   "RegistriesSettingsPage.thisCredentialNoLongerExists": "Diese Zugangsdaten existieren nicht mehr.",
   "RegistriesSettingsPage.checkTheEnteredValues": "Prüfe die eingegebenen Werte.",
   "RegistriesSettingsPage.loginSuccessful": "Anmeldung erfolgreich.",

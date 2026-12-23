@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import i18n from 'i18next'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { RegistriesSettingsPage } from './RegistriesSettingsPage.tsx'
 import type { RegistryCredential } from './api.ts'
@@ -11,9 +12,10 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
 }))
 const apiFetchMock = vi.mocked(apiFetch)
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   vi.resetAllMocks()
+  await i18n.changeLanguage('en')
 })
 
 const cred: RegistryCredential = {
@@ -137,5 +139,65 @@ describe('RegistriesSettingsPage', () => {
     status = 'UNREACHABLE'
     fireEvent.click(screen.getByRole('button', { name: 'Run test' }))
     expect(await screen.findByText(/could not be reached/)).toBeInTheDocument()
+  })
+
+  async function openEdit() {
+    await screen.findByText('GHCR')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GHCR' }))
+  }
+  const setHost = (value: string) => fireEvent.change(screen.getByLabelText('Registry host'), { target: { value } })
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  it('requires the secret again when the host changes', async () => {
+    renderPage(() => cred)
+    await openEdit()
+    const secret = screen.getByLabelText('Password or token')
+    expect(secret).not.toHaveAttribute('aria-required', 'true')
+    setHost('registry.example.com')
+    expect(secret).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText(/Required because the registry host changed/)).toBeInTheDocument()
+    save()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The registry host changed: enter the password or token again.')
+    expect(calls('PUT')).toHaveLength(0)
+
+    fireEvent.change(secret, { target: { value: 'new-pw' } })
+    save()
+    await waitFor(() => expect(calls('PUT')).toHaveLength(1))
+    expect((calls('PUT')[0][1] as { body: unknown }).body).toEqual({
+      name: 'GHCR', registryHost: 'registry.example.com', username: 'octocat', secret: 'new-pw',
+    })
+  })
+
+  it.each(['ghcr.io:443', 'https://ghcr.io', 'ghcr.io/'])('treats %s as another host', async (host) => {
+    renderPage()
+    await openEdit()
+    setHost(host)
+    expect(screen.getByLabelText('Password or token')).toHaveAttribute('aria-required', 'true')
+  })
+
+  it.each([
+    ['ghcr.io', ' GHCR.IO '],
+    ['docker.io', 'Index.Docker.IO'],
+    ['docker.io', 'registry-1.docker.io'],
+    ['docker.io', 'registry.hub.docker.com'],
+  ])('keeps the secret when %s is written as %s', async (stored, typed) => {
+    renderPage(() => cred, [{ ...cred, registryHost: stored }])
+    await openEdit()
+    setHost(typed)
+    expect(screen.getByLabelText('Password or token')).not.toHaveAttribute('aria-required', 'true')
+    save()
+    await waitFor(() => expect(calls('PUT')).toHaveLength(1))
+  })
+
+  it.each([
+    ['en', 'Edit GHCR', 'Save', 'The registry host changed: enter the password or token again.'],
+    ['de', 'Bearbeiten GHCR', 'Speichern', 'Der Registry-Host hat sich geändert: Gib das Passwort oder Token erneut ein.'],
+  ])('shows the refusal of the server in %s', async (language, editLabel, saveLabel, message) => {
+    await i18n.changeLanguage(language)
+    renderPage(() => new ApiError(400, 'x', 'SECRET_REQUIRED'))
+    await screen.findByText('GHCR')
+    fireEvent.click(screen.getByRole('button', { name: editLabel }))
+    fireEvent.click(screen.getByRole('button', { name: saveLabel }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
   })
 })

@@ -93,7 +93,13 @@ public class RegistryCredentialService {
         if (!c.getRegistryHost().equals(host) && credentials.existsByRegistryHost(host)) {
             throw hostTaken();
         }
-        if (request.secret() != null && !request.secret().isBlank()) {
+        boolean newSecret = request.secret() != null && !request.secret().isBlank();
+        // Both sides are normalised; any remaining difference (even an explicit default port) counts as another server.
+        if (!newSecret && !c.getRegistryHost().equals(host)) {
+            throw new RegistryException(HttpStatus.BAD_REQUEST, "SECRET_REQUIRED",
+                    "The stored secret is not sent to a different registry host: enter the password or token again");
+        }
+        if (newSecret) {
             requireKey();
             c.replaceSecret(cipher.encrypt(request.secret()), hint(request.secret()));
         }
