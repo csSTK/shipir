@@ -14,8 +14,9 @@ import java.time.Duration;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
-/** A crash between spooling a build context and the worker's cleanup leaves {@code build-*} directories behind. */
+/** A crash or kill skips the {@code finally} that removes build spools, credential directories and spool files. */
 class BuildTempSweeperTest {
 
     private static final Instant NOW = Instant.parse("2026-10-26T12:00:00Z");
@@ -23,7 +24,7 @@ class BuildTempSweeperTest {
     private static BuildTempSweeper sweeper(Path root) {
         return new BuildTempSweeper(
                 new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), root.toString()),
-                Clock.fixed(NOW, Clock.systemUTC().getZone()));
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10));
     }
 
     private static Path dirWithAge(Path root, String name, Duration age) throws IOException {
@@ -91,7 +92,7 @@ class BuildTempSweeperTest {
         Path foreign = dirWithAge(systemTemp, "build-9999", Duration.ofDays(2));
         BuildTempSweeper unconfigured = new BuildTempSweeper(
                 new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), ""),
-                Clock.fixed(NOW, Clock.systemUTC().getZone()));
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10));
         String previous = System.getProperty("java.io.tmpdir");
         System.setProperty("java.io.tmpdir", systemTemp.toString());
         try {
@@ -119,7 +120,7 @@ class BuildTempSweeperTest {
     private static BuildTempSweeper sweeperWithTimeout(Path root, Duration timeout) {
         return new BuildTempSweeper(
                 new ImageBuildProperties(DataSize.ofMegabytes(200), timeout, root.toString()),
-                Clock.fixed(NOW, Clock.systemUTC().getZone()));
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10));
     }
 
     @Test
@@ -165,7 +166,7 @@ class BuildTempSweeperTest {
         Path link = Files.createSymbolicLink(systemTemp.resolve("shipir-build-link"), outside);
         BuildTempSweeper unconfigured = new BuildTempSweeper(
                 new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), ""),
-                Clock.fixed(NOW, Clock.systemUTC().getZone()));
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10));
         String previous = System.getProperty("java.io.tmpdir");
         System.setProperty("java.io.tmpdir", systemTemp.toString());
         try {
@@ -176,5 +177,143 @@ class BuildTempSweeperTest {
 
         assertThat(target).hasContent("keep");
         assertThat(Files.exists(link, LinkOption.NOFOLLOW_LINKS)).isTrue();
+    }
+
+    private static final Duration OLD = Duration.ofDays(2);
+
+    private static Path fileWithAge(Path root, String name, Duration age) throws IOException {
+        Path file = Files.writeString(root.resolve(name), "secret");
+        Files.setLastModifiedTime(file, FileTime.from(NOW.minus(age)));
+        return file;
+    }
+
+    /** Runs a whole sweep with {@code systemTemp} as {@code java.io.tmpdir}, never the machine's real one. */
+    private static void sweepWithSystemTemp(Path systemTemp, BuildTempSweeper sweeper) {
+        String previous = System.getProperty("java.io.tmpdir");
+        System.setProperty("java.io.tmpdir", systemTemp.toString());
+        try {
+            sweeper.sweep();
+        } finally {
+            System.setProperty("java.io.tmpdir", previous);
+        }
+    }
+
+    @Test
+    void removesStaleCredentialDirectoriesAndSpoolFiles(@TempDir Path systemTemp) throws IOException {
+        Path tls = dirWithAge(systemTemp, "shipir-tls-123", OLD);
+        Path config = dirWithAge(systemTemp, "shipir-docker-config-123", OLD);
+        Path backup = fileWithAge(systemTemp, "shipir-backup-123.jsonl", OLD);
+        Path restore = fileWithAge(systemTemp, "shipir-restore-123.tar", OLD);
+
+        sweepWithSystemTemp(systemTemp, sweeper(systemTemp.resolve("builds")));
+
+        assertThat(tls).doesNotExist();
+        assertThat(config).doesNotExist();
+        assertThat(backup).doesNotExist();
+        assertThat(restore).doesNotExist();
+    }
+
+    @Test
+    void keepsCredentialEntriesThatARunningProcessMayStillUse(@TempDir Path systemTemp) throws IOException {
+        Path tls = dirWithAge(systemTemp, "shipir-tls-123", Duration.ofMinutes(30));
+        Path config = dirWithAge(systemTemp, "shipir-docker-config-123", Duration.ofMinutes(30));
+        Path backup = fileWithAge(systemTemp, "shipir-backup-123.jsonl", Duration.ofMinutes(30));
+        Path restore = fileWithAge(systemTemp, "shipir-restore-123.tar", Duration.ofMinutes(30));
+
+        sweepWithSystemTemp(systemTemp, sweeper(systemTemp.resolve("builds")));
+
+        assertThat(tls).isDirectory();
+        assertThat(config).isDirectory();
+        assertThat(backup).exists();
+        assertThat(restore).exists();
+    }
+
+    @Test
+    void keepsForeignNamesAndEntriesOfTheWrongKind(@TempDir Path systemTemp) throws IOException {
+        Path foreignDir = dirWithAge(systemTemp, "shipir-other-123", OLD);
+        Path foreignFile = fileWithAge(systemTemp, "backup-123.jsonl", OLD);
+        Path wrongSuffix = fileWithAge(systemTemp, "shipir-backup-notes.txt", OLD);
+        Path fileNamedTls = fileWithAge(systemTemp, "shipir-tls-file", OLD);
+        Path dirNamedBackup = dirWithAge(systemTemp, "shipir-backup-dir.jsonl", OLD);
+
+        sweepWithSystemTemp(systemTemp, sweeper(systemTemp.resolve("builds")));
+
+        assertThat(foreignDir).isDirectory();
+        assertThat(foreignFile).exists();
+        assertThat(wrongSuffix).exists();
+        assertThat(fileNamedTls).exists();
+        assertThat(dirNamedBackup).isDirectory();
+    }
+
+    @Test
+    void neverFollowsSymlinksWithCredentialNames(@TempDir Path systemTemp, @TempDir Path outside) throws IOException {
+        Path target = fileWithAge(outside, "precious.txt", OLD);
+        Files.setLastModifiedTime(outside, FileTime.from(NOW.minus(OLD)));
+        Path tls = Files.createSymbolicLink(systemTemp.resolve("shipir-tls-link"), outside);
+        Path config = Files.createSymbolicLink(systemTemp.resolve("shipir-docker-config-link"), outside);
+        Path backup = Files.createSymbolicLink(systemTemp.resolve("shipir-backup-link.jsonl"), target);
+        Path restore = Files.createSymbolicLink(systemTemp.resolve("shipir-restore-link.tar"), target);
+
+        sweepWithSystemTemp(systemTemp, sweeper(systemTemp.resolve("builds")));
+
+        assertThat(target).hasContent("secret");
+        for (Path link : new Path[] {tls, config, backup, restore}) {
+            assertThat(Files.exists(link, LinkOption.NOFOLLOW_LINKS)).isTrue();
+        }
+    }
+
+    @Test
+    void removesStaleRestoreCopyWrittenByTheVolumeBackupService(@TempDir Path systemTemp) throws IOException {
+        Path copy = VolumeBackupService.copyPrivately(
+                new java.io.ByteArrayInputStream(new byte[10]), 100, systemTemp);
+        Files.setLastModifiedTime(copy, FileTime.from(NOW.minus(OLD)));
+
+        sweepWithSystemTemp(systemTemp, sweeper(systemTemp.resolve("builds")));
+
+        assertThat(copy).doesNotExist();
+    }
+
+    @Test
+    void credentialThresholdIsTwiceTheComposeTimeoutWhenThatExceedsOneHour(@TempDir Path systemTemp) throws IOException {
+        Path running = dirWithAge(systemTemp, "shipir-tls-running", Duration.ofHours(3));
+        Path abandoned = dirWithAge(systemTemp, "shipir-tls-abandoned", Duration.ofHours(5));
+
+        sweepWithSystemTemp(systemTemp, new BuildTempSweeper(
+                new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), ""),
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofHours(2)));
+
+        assertThat(running).isDirectory();
+        assertThat(abandoned).doesNotExist();
+    }
+
+    @Test
+    void keepsEntriesOwnedByAnotherUser(@TempDir Path systemTemp) throws IOException {
+        Path tls = dirWithAge(systemTemp, "shipir-tls-123", OLD);
+        Path backup = fileWithAge(systemTemp, "shipir-backup-123.jsonl", OLD);
+        Path build = dirWithAge(systemTemp, "shipir-build-123", OLD);
+
+        sweepWithSystemTemp(systemTemp, new BuildTempSweeper(
+                new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), ""),
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10),
+                root -> () -> "another-user"));
+
+        assertThat(tls).isDirectory();
+        assertThat(backup).exists();
+        assertThat(build).isDirectory();
+    }
+
+    @Test
+    void aFailingSweepDoesNotThrow(@TempDir Path systemTemp) throws IOException {
+        Path tls = dirWithAge(systemTemp, "shipir-tls-123", OLD);
+        BuildTempSweeper failing = new BuildTempSweeper(
+                new ImageBuildProperties(DataSize.ofMegabytes(200), Duration.ofMinutes(30), ""),
+                Clock.fixed(NOW, Clock.systemUTC().getZone()), Duration.ofMinutes(10),
+                root -> {
+                    throw new IOException("unwritable");
+                });
+
+        assertThatCode(() -> sweepWithSystemTemp(systemTemp, failing)).doesNotThrowAnyException();
+
+        assertThat(tls).isDirectory();
     }
 }

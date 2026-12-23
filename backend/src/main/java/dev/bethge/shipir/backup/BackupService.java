@@ -82,6 +82,10 @@ import java.util.zip.GZIPOutputStream;
 @Service
 public class BackupService {
 
+    /** Name of a table spool in the system temp dir; swept after a crash. */
+    public static final String SPOOL_PREFIX = "shipir-backup-";
+    public static final String SPOOL_SUFFIX = ".jsonl";
+
     static final int ITERATIONS = 600_000;
     private static final Logger log = LoggerFactory.getLogger(BackupService.class);
     private static final Pattern SAFE_NAME = Pattern.compile("[a-z0-9_]+");
@@ -252,7 +256,7 @@ public class BackupService {
     }
 
     private void exportTable(Connection c, String table, TarWriter tar, long now) throws SQLException, IOException {
-        Path spool = Files.createTempFile("shipir-backup-", ".jsonl");
+        Path spool = Files.createTempFile(SPOOL_PREFIX, SPOOL_SUFFIX);
         try {
             try (OutputStream o = new BufferedOutputStream(Files.newOutputStream(spool));
                  Statement st = c.createStatement()) {

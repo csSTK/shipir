@@ -35,6 +35,10 @@ import java.util.stream.Stream;
 @EnableConfigurationProperties(ComposeProperties.class)
 public class ComposeExecutionService {
 
+    /** Prefixes of the per-run temp dirs holding the client key and registry logins; swept after a crash. */
+    public static final String TLS_DIR_PREFIX = "shipir-tls-";
+    public static final String DOCKER_CONFIG_DIR_PREFIX = "shipir-docker-config-";
+
     private static final FileAttribute<Set<PosixFilePermission>> DIR_PERMISSIONS =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
     private static final FileAttribute<Set<PosixFilePermission>> FILE_PERMISSIONS =
@@ -356,7 +360,7 @@ public class ComposeExecutionService {
                 }
                 Path certDir = null;
                 try {
-                    certDir = createTempDir("shipir-tls-");
+                    certDir = createTempDir(TLS_DIR_PREFIX);
                     writeFile(certDir.resolve("ca.pem"), tcp.tls().caPem());
                     writeFile(certDir.resolve("cert.pem"), tcp.tls().certPem());
                     writeFile(certDir.resolve("key.pem"), tcp.tls().keyPem());
@@ -393,7 +397,7 @@ public class ComposeExecutionService {
         }
         Path configDir = null;
         try {
-            configDir = createTempDir("shipir-docker-config-");
+            configDir = createTempDir(DOCKER_CONFIG_DIR_PREFIX);
             writeFile(configDir.resolve("config.json"), configJson(auths, pluginDirs.get()));
         } catch (IOException e) {
             deleteRecursively(configDir);

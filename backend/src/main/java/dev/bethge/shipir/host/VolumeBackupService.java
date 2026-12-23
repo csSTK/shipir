@@ -41,6 +41,9 @@ import java.util.regex.Pattern;
 @EnableConfigurationProperties(VolumeBackupProperties.class)
 public class VolumeBackupService {
 
+    static final String RESTORE_COPY_PREFIX = "shipir-restore-";
+    static final String RESTORE_COPY_SUFFIX = ".tar";
+
     private static final Logger log = LoggerFactory.getLogger(VolumeBackupService.class);
 
     private static final Pattern VOLUME_NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}");
@@ -205,8 +208,8 @@ public class VolumeBackupService {
         Path copy = null;
         try {
             copy = tempDir == null
-                    ? Files.createTempFile("shipir-restore-", ".tar")
-                    : Files.createTempFile(tempDir, "shipir-restore-", ".tar"); // owner-only (0600) on POSIX
+                    ? Files.createTempFile(RESTORE_COPY_PREFIX, RESTORE_COPY_SUFFIX)
+                    : Files.createTempFile(tempDir, RESTORE_COPY_PREFIX, RESTORE_COPY_SUFFIX); // owner-only (0600) on POSIX
             try (var out = Files.newOutputStream(copy)) {
                 // at most max + 1 bytes: a file that grew past the limit is refused without filling the disk
                 long copied = copyBounded(in, out, max + 1);

@@ -187,8 +187,8 @@ final class ArchitectureRules {
             Map.entry("git.GitRepositoryService", "creates and checks the checkout dir derived from the validated "
                     + "deployment dir; compose file reads go through SecureFiles"),
             Map.entry("host.BuildContextArchiver", "tars a Shipir-owned git checkout, skipping links and .git"),
-            Map.entry("host.BuildTempSweeper", "deletes stale Shipir-prefixed spool dirs in the configured build temp "
-                    + "dir without following links"),
+            Map.entry("host.BuildTempSweeper", "deletes stale Shipir-prefixed credential dirs, spool files and build "
+                    + "spools in the system temp dir and configured build temp dir: own user only, no links followed"),
             Map.entry("host.DockerfileReferenceScanner", "reads an upload that was spooled to a Shipir temp dir"),
             Map.entry("host.ImageBuildService", "spools uploads into its own temp dir (random name) and removes it "
                     + "afterwards; no user-supplied path"),
