@@ -60,6 +60,8 @@ jobs:
         with:
           context: ${{ matrix.image }}
           platforms: linux/amd64
+          # New value per run (and re-run), so the apk upgrade layer is never taken from an older release.
+          build-args: APK_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           load: true
           tags: shipir-${{ matrix.image }}:scan
           labels: ${{ steps.meta.outputs.labels }}
@@ -88,6 +90,8 @@ jobs:
         with:
           context: ${{ matrix.image }}
           platforms: linux/amd64
+          # Must equal the value of the Build step, or the pushed image is not the scanned one.
+          build-args: APK_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

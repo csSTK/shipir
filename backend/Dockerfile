@@ -17,9 +17,12 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 # Runtime stage: JRE plus the Docker and Compose CLIs, non-root user, no build tools or sources.
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine AS runtime
 
+# Pick up Alpine security fixes the base image tag does not contain yet. release.yml passes a new value
+# for every run, so the layer cache never serves old packages to a later release.
+ARG APK_CACHE_BUST=local
 # docker-cli talks to the mounted socket; docker-cli-compose provides `docker compose`, which the
 # app runs as a subprocess for Compose stacks. Installed as root, before the USER switch.
-RUN apk add --no-cache docker-cli docker-cli-compose
+RUN apk upgrade --no-cache && apk add --no-cache docker-cli docker-cli-compose
 
 RUN addgroup -S -g 10001 shipir \
  && adduser -S -u 10001 -G shipir -h /app shipir

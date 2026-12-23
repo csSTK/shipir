@@ -23,6 +23,18 @@
         <jgit.version>8.0.0.202612020050-r</jgit.version>
     </properties>
 
+    <dependencyManagement>
+        <dependencies>
+            <!-- docker-java-core 3.7.1 brings Guava 33.4.8, which has a known vulnerability (CVE-2026-102554).
+                 Remove this entry once the docker-java version used here brings 33.7.2 or newer itself. -->
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>33.7.2-jre</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>

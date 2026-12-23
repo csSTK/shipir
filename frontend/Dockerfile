@@ -12,6 +12,12 @@ COPY . .
 RUN pnpm build
 
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine
+# Pick up Alpine security fixes the base image tag does not contain yet. release.yml passes a new value
+# for every run, so the layer cache never serves old packages to a later release.
+ARG APK_CACHE_BUST=local
+USER root
+RUN apk upgrade --no-cache
+USER 101
 # envsubst renders /etc/nginx/templates/*.template into /etc/nginx/conf.d at start
 ENV BACKEND_URL=http://backend:8080
 # Docker's embedded DNS; override outside Docker
