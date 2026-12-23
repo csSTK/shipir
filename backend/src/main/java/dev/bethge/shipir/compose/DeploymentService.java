@@ -584,7 +584,8 @@ public class DeploymentService {
         }
         if (!violations.isEmpty()) {
             throw new DeploymentException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
-                    "Privileged mode, host namespaces, devices, security options and host bind mounts need the ADMIN role",
+                    "Privileged mode, host namespaces, devices, security options, host bind mounts, pre_start hooks, jobs and "
+                            + "annotations need the ADMIN role",
                     violations);
         }
     }

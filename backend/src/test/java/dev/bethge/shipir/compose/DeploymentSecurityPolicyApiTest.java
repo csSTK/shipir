@@ -334,6 +334,66 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
         return id;
     }
 
+    private static final String PRE_START =
+            "services:\n  x:\n    image: alpine\n    pre_start:\n      - {image: busybox, command: [id], volumes: ['/srv:/h']}\n";
+    private static final String JOBS =
+            "services:\n  x:\n    image: alpine\njobs:\n  j:\n    image: busybox\n    triggers: {manual: true}\n";
+
+    private static final String ANNOTATIONS =
+            "services:\n  x:\n    image: alpine\n    annotations: {org.systemd.property.Description: \"'x'\"}\n";
+    private static final String ANNOTATION_LIST =
+            "services:\n  x:\n    image: alpine\n    annotations: ['com.example.key=v']\n";
+
+    @ParameterizedTest
+    @ValueSource(strings = {PRE_START, JOBS, ANNOTATIONS, ANNOTATION_LIST})
+    void operatorCannotSaveOrRunHooksJobsAndAnnotationsAndAdminMay(String yaml) throws Exception {
+        String key = yaml.equals(JOBS) ? "jobs: j" : yaml.equals(PRE_START) ? "x: pre_start" : "x: annotations";
+        Login op = login("operator");
+        mvc.perform(op.write(post(url()).contentType(APPLICATION_JSON).content(body("evil", yaml))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"))
+                .andExpect(jsonPath("$.details").value(org.hamcrest.Matchers.hasItem(key)));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
+        UUID own = create(op, "upd", YAML);
+        mvc.perform(op.write(put(url() + "/" + own).contentType(APPLICATION_JSON).content(body(null, yaml))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        assertThat(files.readCompose(hostId, "upd")).contains(YAML);
+
+        Login admin = login("admin");
+        UUID id = adminDeployed("ok", yaml);
+        UUID versionId = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? ORDER BY created_at LIMIT 1", UUID.class, id);
+        for (String path : List.of("/deploy", "/start", "/services/x/up", "/services/x/restart", "/services/x/pull",
+                "/pull-update", "/versions/" + versionId + "/rollback")) {
+            mvc.perform(op.write(post(url() + "/" + id + path).contentType(APPLICATION_JSON)))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        }
+        assertThat(commands).isEmpty();
+        mvc.perform(admin.write(post(url() + "/" + id + "/deploy"))).andExpect(status().isAccepted());
+    }
+
+    /** An automatic run of an ADMIN-approved hook mount goes through, and is refused once the directory changed. */
+    @Test
+    void systemRunsTreatAPreStartMountLikeAnOrdinaryBindMount() throws Exception {
+        UUID id = adminDeployed("hooked", PRE_START);
+        assertThat(jdbc.queryForObject("SELECT graph_hash FROM deployment_versions WHERE deployment_id = ? AND deployed_at IS NOT NULL",
+                String.class, id)).matches("[0-9a-f]{64}");
+        assertThat(runs.webhookTrigger(id).runId()).isNotBlank();
+        awaitPullUpdateResults(id, 1);
+        addAuxFile("hooked");
+        commands.clear();
+        assertThatThrownBy(() -> runs.webhookTrigger(id))
+                .isInstanceOfSatisfying(DeploymentException.class, e -> assertThat(e.code()).isEqualTo("ADMIN_REQUIRED"));
+        assertThat(commands).doesNotContain(ComposeCommand.PULL, ComposeCommand.UP);
+    }
+
+    @Test
+    void adminDeployWithAPreStartMountOfABackupDirectoryStoresNoGraphHash() throws Exception {
+        String source = files.deploymentDir(hostId, "hookref") + "/.shipir-backups";
+        UUID id = adminDeployed("hookref", "services:\n  x:\n    image: alpine\n    pre_start:\n      - command: [id]\n"
+                + "        volumes: [{type: bind, source: %s, target: /b}]\n".formatted(source));
+        assertThat(jdbc.queryForObject("SELECT graph_hash FROM deployment_versions WHERE deployment_id = ? AND deployed_at IS NOT NULL",
+                String.class, id)).isNull();
+    }
+
     @Test
     void adminDeployRecordsTheGraphHashOfTheDirectory() throws Exception {
         UUID id = adminDeployed("hashed", PRIVILEGED);

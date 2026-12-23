@@ -48,13 +48,14 @@ import java.util.UUID;
  * {@code host}, {@code devices}, {@code security_opt}, {@code userns_mode}, every bind mount (also via volume
  * {@code driver_opts}, and {@code secrets}/{@code configs} with {@code file:} that a service mounts, which compose bind-mounts),
  * existing containers or volumes of the deployment that already reach the host's files, {@code use_api_socket}, {@code uts}/{@code cgroup} host, {@code cgroup_parent},
- * {@code device_cgroup_rules}, {@code gpus}, device reservations, {@code container:} namespaces, {@code volumes_from}, build
+ * {@code device_cgroup_rules}, {@code gpus}, {@code annotations}, device reservations, {@code container:} namespaces, {@code volumes_from}, build
  * {@code privileged}/{@code network: host}/{@code entitlements} and build {@code context}/{@code dockerfile}/{@code additional_contexts}
  * outside the directory ({@code sysctls} and {@code group_add} are allowed by decision), a building service tagged as an image of
  * the managed proxy, and named volumes outside the allowlist (driver local or unset; no {@code driver_opts.type}, or tmpfs; any
  * other driver or filesystem type such as nfs, cifs, fuse.* is denied, shipr-kqbc.19), plus {@code secrets}/{@code configs} files
  * outside the deployment directory and (see {@link ComposeFilePolicy}) {@code env_file}/{@code include}/{@code extends} paths
- * outside it. Named volumes stay allowed. Callers decide who is ADMIN; this class only evaluates.
+ * outside it, and {@code pre_start} hooks and top-level {@code jobs} as a whole (they define containers of their own, none
+ * of the rules above look into them). Named volumes stay allowed. Callers decide who is ADMIN; this class only evaluates.
  */
 @Service
 public class ComposeSecurityPolicy {
@@ -600,7 +601,15 @@ public class ComposeSecurityPolicy {
                 }
             }
             fileMountViolations(service, s, config, violations);
+            // a pre_start hook is a container definition of its own (image, volumes, privileged, ...): refused as a whole
+            if (nonEmpty(s.path("pre_start"))) {
+                violations.add(service + ": pre_start");
+            }
         });
+        // every top-level job defines a container and may carry a schedule; newer compose versions list them next to services
+        if (nonEmpty(config.path("jobs"))) {
+            violations.add("jobs: " + String.join(", ", config.path("jobs").propertyNames()));
+        }
         for (String section : List.of("secrets", "configs")) {
             config.path(section).propertyStream().forEach(entry -> {
                 String file = entry.getValue().path("file").asString("");
@@ -706,8 +715,13 @@ public class ComposeSecurityPolicy {
     /** Namespace modes that may also join another container ({@code container:<id>}, possibly one outside Shipir's control). */
     private static final Set<String> CONTAINER_NAMESPACE_KEYS = Set.of("pid", "ipc", "network_mode");
 
-    /** Keys that are denied as soon as they carry a value (sysctls and group_add are deliberately allowed). */
-    private static final List<String> NON_EMPTY_DENIED_KEYS = List.of("cgroup_parent", "device_cgroup_rules", "gpus", "volumes_from");
+    /**
+     * Keys that are denied as soon as they carry a value (sysctls and group_add are deliberately allowed).
+     * {@code annotations} go to the OCI runtime on the host: runc turns {@code org.systemd.property.*} into properties of
+     * the container's systemd unit, other runtimes read keys of their own, so no key is allowed.
+     */
+    private static final List<String> NON_EMPTY_DENIED_KEYS = List.of("annotations", "cgroup_parent", "device_cgroup_rules",
+            "gpus", "volumes_from");
 
     /**
      * Build section of a service. Compose resolves {@code context} and {@code additional_contexts} paths to absolute ones

@@ -39,6 +39,28 @@ public final class DockerSupport {
         Assumptions.assumeTrue(ok, "docker compose CLI not available");
     }
 
+    /**
+     * Skips the current test unless the {@code docker compose} CLI reports at least {@code version} (major.minor.patch).
+     * Decided by the reported version only, never by whether the command under test works.
+     */
+    public static void assumeComposeAtLeast(String version, String why) {
+        String found = "unknown";
+        try {
+            Process p = new ProcessBuilder("docker", "compose", "version", "--short").redirectErrorStream(true).start();
+            found = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            p.waitFor();
+        } catch (java.io.IOException e) {
+            found = "unknown";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("v?(\\d+\\.\\d+\\.\\d+).*").matcher(found);
+        boolean ok = m.matches()
+                && java.lang.module.ModuleDescriptor.Version.parse(m.group(1))
+                        .compareTo(java.lang.module.ModuleDescriptor.Version.parse(version)) >= 0;
+        Assumptions.assumeTrue(ok, "docker compose " + version + " or newer needed, found " + found + ": " + why);
+    }
+
     /** Skips the current test or class setup unless a Docker daemon is reachable. */
     public static void assumeAvailable() {
         Assumptions.assumeTrue(available(), "No Docker daemon available");

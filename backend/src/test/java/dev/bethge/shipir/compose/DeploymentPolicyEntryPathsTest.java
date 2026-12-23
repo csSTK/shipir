@@ -6,6 +6,7 @@ import dev.bethge.shipir.ai.tools.ToolContext;
 import dev.bethge.shipir.ai.tools.ToolResult;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
+import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.git.GitCheckout;
 import dev.bethge.shipir.git.GitRepositoryService;
@@ -84,6 +85,21 @@ class DeploymentPolicyEntryPathsTest extends DeploymentTestBase {
         mvc.perform(login("admin").write(post(adoptUrl()).contentType(APPLICATION_JSON).content(json(Map.of("yaml", PRIVILEGED)))))
                 .andExpect(status().isCreated());
         assertThat(deployments()).isEqualTo(1);
+    }
+
+    @Test
+    void operatorCannotAdoptAProjectWithAPreStartHookOrJobs() throws Exception {
+        // the running container has no mounts of its own, so only the file can be the reason
+        when(containers.inspect(any(), any(), any())).thenReturn(new ContainerDetailsDto("c1", "x-1", "alpine", "running",
+                null, null, 0, null, List.of(), List.of(), false, false, List.of(), List.of(), Map.of(), List.of(), List.of(),
+                null, "legacy", "x"));
+        for (String yaml : List.of("services:\n  x:\n    image: alpine\n    pre_start: [{command: [id]}]\n",
+                "services:\n  x:\n    image: alpine\njobs:\n  j: {image: alpine, triggers: {manual: true}}\n")) {
+            mvc.perform(login("operator").write(post(adoptUrl()).contentType(APPLICATION_JSON).content(json(Map.of("yaml", yaml)))))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"));
+        }
+        assertThat(deployments()).isZero();
+        assertThat(commands).doesNotContain(ComposeCommand.UP);
     }
 
     // ---- Git create ----
