@@ -1,6 +1,7 @@
 package dev.bethge.shipir.auth.token;
 
 import dev.bethge.shipir.audit.Auditable;
+import dev.bethge.shipir.auth.CredentialMarker;
 import dev.bethge.shipir.auth.User;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.auth.token.dto.ApiTokenResponse;
@@ -42,15 +43,26 @@ public class ApiTokenService {
                 .toList();
     }
 
+    /** The user's {@link CredentialMarker}, to take before the request is authorised and pass to {@link #create}. */
+    @Transactional(readOnly = true)
+    public String credentialMarker(String username) {
+        return CredentialMarker.of(userOf(username));
+    }
+
     /**
+     * @throws ApiTokenException 401 UNAUTHENTICATED if the account was disabled or has changed since {@code verifiedMarker}
      * @throws ApiTokenException 400 INVALID_EXPIRY if {@code expiresAt} is not in the future or beyond the maximum lifetime
      * @throws ApiTokenException 409 TOKEN_LIMIT_REACHED if the user already holds the maximum number of tokens
      */
     @Transactional
     @Auditable(action = "API_TOKEN_CREATE", targetType = "API_TOKEN", targetId = "#result?.id",
             details = "{'prefix': #result.prefix}")
-    public CreatedApiTokenResponse create(String username, CreateApiTokenRequest request) {
-        User user = userOf(username);
+    public CreatedApiTokenResponse create(String username, CreateApiTokenRequest request, String verifiedMarker) {
+        // Locked until the commit: a reset either is visible here, or waits and then revokes the new token too.
+        // The lock also makes parallel creations of one user count one after the other.
+        User user = users.findByUsernameForUpdate(username)
+                .filter(u -> !u.isDisabled() && CredentialMarker.of(u).equals(verifiedMarker))
+                .orElseThrow(ApiTokenService::unauthenticated);
         Instant now = clock.instant();
         Instant latest = now.plus(properties.maxLifetime());
         Instant expiresAt = request.expiresAt() == null ? latest : request.expiresAt();
@@ -58,7 +70,6 @@ public class ApiTokenService {
             throw new ApiTokenException(HttpStatus.BAD_REQUEST, "INVALID_EXPIRY",
                     "The expiry must be in the future and within " + properties.maxLifetime().toDays() + " days");
         }
-        tokens.lockUser(user.getId());
         if (tokens.countByUserId(user.getId()) >= properties.maxPerUser()) {
             throw new ApiTokenException(HttpStatus.CONFLICT, "TOKEN_LIMIT_REACHED",
                     "At most " + properties.maxPerUser() + " API tokens are allowed per user; revoke one first");
@@ -86,13 +97,16 @@ public class ApiTokenService {
      */
     @Transactional
     public void revokeAllOf(UUID userId) {
-        // Same lock as create: a creation in flight finishes first, so its new token is deleted too.
+        // Same row lock as create: a creation in flight finishes first, so its new token is deleted too.
         tokens.lockUser(userId);
         tokens.deleteAllByUserId(userId);
     }
 
     private User userOf(String username) {
-        return users.findByUsername(username).orElseThrow(
-                () -> new ApiTokenException(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "Authentication required"));
+        return users.findByUsername(username).orElseThrow(ApiTokenService::unauthenticated);
+    }
+
+    private static ApiTokenException unauthenticated() {
+        return new ApiTokenException(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "Authentication required");
     }
 }

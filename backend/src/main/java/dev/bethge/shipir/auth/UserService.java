@@ -32,7 +32,8 @@ class UserService {
      */
     @Transactional
     void changePassword(String username, String currentPassword, String newPassword) {
-        User user = users.findByUsername(username).orElseThrow(InvalidCurrentPasswordException::new);
+        // Locked: the password is verified against what a concurrent reset committed, and nothing of it is overwritten
+        User user = users.findByUsernameForUpdate(username).orElseThrow(InvalidCurrentPasswordException::new);
         if (user.isExternal()) {
             // SSO users have no local password; refuse so none can be set while local login is enabled
             throw new InvalidCurrentPasswordException();
@@ -52,7 +53,7 @@ class UserService {
     /** Stores the user's UI language (already validated by the request); null clears it. */
     @Transactional
     void changeLocale(String username, String locale) {
-        users.findByUsername(username).ifPresent(user -> user.changeLocale(locale));
+        users.findByUsernameForUpdate(username).ifPresent(user -> user.changeLocale(locale));
     }
 
     static final class InvalidCurrentPasswordException extends RuntimeException {

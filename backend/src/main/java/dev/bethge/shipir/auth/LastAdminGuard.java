@@ -19,6 +19,15 @@ public class LastAdminGuard {
     }
 
     /**
+     * Takes the guard's row locks ahead of {@link #isOnlyEnabledAdmin}. A caller that may remove an ADMIN calls this
+     * before it locks its target (lock order, see {@link UserRepository}).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockEnabledAdmins() {
+        users.lockEnabledAdminIds();
+    }
+
+    /**
      * True if no other enabled ADMIN exists besides {@code target}. The caller must change the target in the
      * same transaction (the lock is held until it ends).
      */

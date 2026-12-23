@@ -50,9 +50,11 @@ class ApiTokenController {
     CreatedApiTokenResponse create(@Valid @RequestBody CreateApiTokenRequest request, Authentication authentication,
                                     HttpServletRequest http) {
         requireSession(authentication);
+        // Read before the step-up: whatever changes from here on refuses the token.
+        String verified = service.credentialMarker(authentication.getName());
         // A token outlives the session and skips two-factor, so minting one needs a fresh proof of identity.
         stepUp.require(authentication, http, request.stepUp());
-        return service.create(authentication.getName(), request);
+        return service.create(authentication.getName(), request, verified);
     }
 
     @DeleteMapping("/{id}")

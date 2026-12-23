@@ -67,7 +67,11 @@ class OidcUserResolver {
     @Transactional
     ResolvedUser resolve(OidcConfig config, String subject, String preferredName, Collection<String> groups) {
         Optional<Role> role = RoleMapping.resolve(config.roleMapping(), groups);
-        Optional<User> existing = users.findByExternalIssuerAndExternalSubject(config.issuer(), subject);
+        if (role.orElse(null) != Role.ADMIN) {
+            // May demote or deny an ADMIN: the admin rows are locked before the user (lock order, see UserRepository)
+            lastAdmin.lockEnabledAdmins();
+        }
+        Optional<User> existing = users.findByExternalIdentityForUpdate(config.issuer(), subject);
         if (existing.isPresent()) {
             User user = existing.get();
             if (user.isDisabled()) {

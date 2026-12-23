@@ -13,6 +13,9 @@ import jakarta.servlet.http.HttpSession;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.session.SessionInformation;
+import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.stereotype.Service;
@@ -61,11 +64,13 @@ public class TotpService {
     private final TwoFactorAttemptLimiter limiter;
     private final TwoFactorProperties properties;
     private final Clock clock;
+    private final SessionRegistry sessionRegistry;
     private final SecureRandom random = new SecureRandom();
 
     TotpService(UserRepository users, UserRecoveryCodeRepository recoveryCodes, SecuritySettingsService settings,
                 SecretCipher cipher, PasswordEncoder encoder, TwoFactorAttemptLimiter limiter,
-                TwoFactorProperties properties, Clock clock) {
+                TwoFactorProperties properties, Clock clock, SessionRegistry sessionRegistry) {
+        this.sessionRegistry = sessionRegistry;
         this.users = users;
         this.recoveryCodes = recoveryCodes;
         this.settings = settings;
@@ -84,12 +89,25 @@ public class TotpService {
             request.changeSessionId();
         }
         HttpSession session = request.getSession(true);
+        unregisterOtherUser(session.getId(), username);
         // A session that was logged in as someone else must not stay that user while a new login is pending.
         session.removeAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
         SecurityContextHolder.clearContext();
         session.setAttribute(PENDING_USER, username);
         session.setAttribute(PENDING_MARKER, credentialMarker);
         session.setAttribute(PENDING_UNTIL, clock.instant().plus(properties.pendingTtl()));
+    }
+
+    /**
+     * The new id is still registered to whoever was signed in on the session before: expiring that user's sessions
+     * would end this pending step.
+     */
+    private void unregisterOtherUser(String sessionId, String username) {
+        SessionInformation registered = sessionRegistry.getSessionInformation(sessionId);
+        if (registered != null && registered.getPrincipal() instanceof UserDetails previous
+                && !previous.getUsername().equalsIgnoreCase(username)) {
+            sessionRegistry.removeSessionInformation(sessionId);
+        }
     }
 
     /** The user whose password was verified in this session and who still owes the second factor. */

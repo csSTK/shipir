@@ -89,6 +89,7 @@ class UserAdminService {
     @Auditable(action = "USER_ROLE_CHANGE", targetType = "USER", targetId = "#id")
     @Transactional
     UserResponse changeRole(UUID id, Role role, String actor) {
+        lastAdmin.lockEnabledAdmins();
         User user = find(id);
         if (user.getRole() != role) {
             if (isSelf(user, actor)) {
@@ -106,6 +107,7 @@ class UserAdminService {
     @Auditable(action = "USER_DISABLE", targetType = "USER", targetId = "#id")
     @Transactional
     UserResponse disable(UUID id, String actor) {
+        lastAdmin.lockEnabledAdmins();
         User user = find(id);
         if (isSelf(user, actor)) {
             throw new UserAdminException(HttpStatus.BAD_REQUEST, "SELF_DISABLE", "You cannot disable your own account");
@@ -178,6 +180,7 @@ class UserAdminService {
     }
 
     private User deleteInTransaction(UUID id, String actor) {
+        lastAdmin.lockEnabledAdmins();
         User user = find(id);
         if (isSelf(user, actor)) {
             throw new UserAdminException(HttpStatus.BAD_REQUEST, "SELF_DELETE", "You cannot delete your own account");
@@ -190,8 +193,9 @@ class UserAdminService {
         return user;
     }
 
+    /** Row-locked: every caller changes the user. */
     private User find(UUID id) {
-        return users.findById(id).orElseThrow(
+        return users.findByIdForUpdate(id).orElseThrow(
                 () -> new UserAdminException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
     }
 

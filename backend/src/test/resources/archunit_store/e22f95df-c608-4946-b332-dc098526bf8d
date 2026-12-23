@@ -26,7 +26,7 @@ Cycle detected: Slice audit -> \
     - Method <dev.bethge.shipir.auth.oidc.ExternalIdentityService.unlink(java.util.UUID, java.lang.String)> is annotated with <dev.bethge.shipir.audit.Auditable> in (ExternalIdentityService.java:0)\
     - Method <dev.bethge.shipir.auth.oidc.OidcLoginService.complete(jakarta.servlet.http.HttpServletRequest, jakarta.servlet.http.HttpServletResponse, java.lang.String, java.lang.String, java.lang.String)> is annotated with <dev.bethge.shipir.audit.Auditable> in (OidcLoginService.java:0)\
     - Method <dev.bethge.shipir.auth.oidc.OidcSettingsService.update(dev.bethge.shipir.auth.oidc.dto.OidcSettingsRequest, java.lang.String, jakarta.servlet.http.HttpServletRequest)> is annotated with <dev.bethge.shipir.audit.Auditable> in (OidcSettingsService.java:0)\
-    - Method <dev.bethge.shipir.auth.token.ApiTokenService.create(java.lang.String, dev.bethge.shipir.auth.token.dto.CreateApiTokenRequest)> is annotated with <dev.bethge.shipir.audit.Auditable> in (ApiTokenService.java:0)\
+    - Method <dev.bethge.shipir.auth.token.ApiTokenService.create(java.lang.String, dev.bethge.shipir.auth.token.dto.CreateApiTokenRequest, java.lang.String)> is annotated with <dev.bethge.shipir.audit.Auditable> in (ApiTokenService.java:0)\
     (11 further dependencies have been omitted...)
 Cycle detected: Slice compose -> \
                 Slice host -> \

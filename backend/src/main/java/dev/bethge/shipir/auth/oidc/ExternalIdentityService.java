@@ -82,7 +82,7 @@ public class ExternalIdentityService {
     }
 
     private UserResponse persistLink(UUID id, String cleanIssuer, String subject) {
-        User user = users.findById(id).orElseThrow(this::notFound);
+        User user = users.findByIdForUpdate(id).orElseThrow(this::notFound);
         if (user.isExternal()) {
             throw new OidcException(HttpStatus.CONFLICT, "IDENTITY_ALREADY_LINKED",
                     "This user is already linked to an identity; unlink it first");
@@ -103,7 +103,7 @@ public class ExternalIdentityService {
     @Auditable(action = "USER_IDENTITY_UNLINK", targetType = "USER", targetId = "#id")
     @Transactional
     public UserResponse unlink(UUID id, String actor) {
-        User user = users.findById(id).orElseThrow(this::notFound);
+        User user = users.findByIdForUpdate(id).orElseThrow(this::notFound);
         if (user.getUsername().equals(actor)) {
             throw new OidcException(HttpStatus.BAD_REQUEST, "SELF_UNLINK",
                     "You cannot unlink your own identity");
