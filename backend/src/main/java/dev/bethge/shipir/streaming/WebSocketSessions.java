@@ -14,6 +14,7 @@ import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ExecutorChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.web.session.HttpSessionDestroyedEvent;
 import org.springframework.security.web.session.HttpSessionIdChangedEvent;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -33,7 +34,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The open WebSocket sessions and the HTTP session each was opened from. When HTTP sessions are revoked
- * ({@link SessionsRevokedEvent}) their consoles and subscriptions end at once, every further frame of their sockets is
+ * ({@link SessionsRevokedEvent}) or destroyed (logout, timeout) their consoles and subscriptions end at once, every further frame of their sockets is
  * refused and the sockets are closed; no request of the browser is needed. A socket registered after the revocation
  * (handshake racing it) is caught by asking the {@link SessionRegistry} once it is registered.
  */
@@ -125,6 +126,25 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
         // by HTTP session, not by socket: also consoles that nobody has subscribed to yet
         isolated("exec", () -> execSessions.endRevoked(event.username(), event.keptHttpSessionId()));
         revoked.forEach(this::revoke);
+    }
+
+    /**
+     * Logout or timeout: whatever is bound to that HTTP session ends, other sessions of the user stay. A change of the
+     * session id is no destruction. At shutdown, when every session is destroyed, a failing step is only logged.
+     */
+    @EventListener
+    void onHttpSessionDestroyed(HttpSessionDestroyedEvent event) {
+        String httpSessionId = event.getId();
+        // forgotten first: a socket or console registered from here on is refused (the registry's own listener may
+        // run after this one)
+        isolated("registry", () -> registry.removeSessionInformation(httpSessionId));
+        var ended = sockets.values().stream()
+                .filter(s -> !s.revoked && httpSessionId.equals(s.httpSessionId))
+                .toList();
+        ended.forEach(s -> s.revoked = true);
+        // before the subscriptions are dropped, so the console still reports why it ended
+        isolated("exec", () -> execSessions.endForHttpSession(httpSessionId));
+        ended.forEach(this::revoke);
     }
 
     private void revoke(Socket socket) {

@@ -11,6 +11,7 @@ import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.core.session.SessionInformation;
 import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.web.session.HttpSessionDestroyedEvent;
 import org.springframework.security.web.session.HttpSessionIdChangedEvent;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketHandler;
@@ -141,6 +142,64 @@ class WebSocketSessionsTest {
         quick.onSessionsRevoked(new SessionsRevokedEvent("alice", null));
 
         verify(socket, timeout(5000)).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    private static HttpSessionDestroyedEvent destroyed(String httpSessionId) {
+        var httpSession = mock(jakarta.servlet.http.HttpSession.class);
+        when(httpSession.getId()).thenReturn(httpSessionId);
+        when(httpSession.getAttributeNames()).thenReturn(java.util.Collections.emptyEnumeration());
+        return new HttpSessionDestroyedEvent(httpSession);
+    }
+
+    @Test
+    void aDestroyedHttpSessionEndsItsSocketsAndNoOthers() throws Exception {
+        httpSession("gone", false);
+        httpSession("stays", false);
+        open("tab-1", "alice", "gone");
+        open("tab-2", "alice", "gone");
+        open("elsewhere", "alice", "stays");
+
+        sessions.onHttpSessionDestroyed(destroyed("gone"));
+
+        assertRefused("tab-1");
+        assertRefused("tab-2");
+        assertAccepted("elsewhere");
+        verify(exec).endForHttpSession("gone");
+        verify(subscriptions).dropSubscriptions("tab-1");
+        verify(subscriptions).dropSubscriptions("tab-2");
+        verify(subscriptions, never()).dropSubscriptions("elsewhere");
+        verify(sender).disconnect("tab-1");
+        verify(sender).disconnect("tab-2");
+        verify(sender, never()).disconnect("elsewhere");
+    }
+
+    @Test
+    void theRegistryForgetsADestroyedSessionBeforeItsSocketsAreLookedFor() throws Exception {
+        httpSession("gone", false);
+        open("s", "alice", "gone");
+
+        sessions.onHttpSessionDestroyed(destroyed("gone"));
+
+        // a socket or console registered from here on sees the session as unknown and is refused
+        var order = org.mockito.Mockito.inOrder(registry, exec, sender);
+        order.verify(registry).removeSessionInformation("gone");
+        order.verify(exec).endForHttpSession("gone");
+        order.verify(sender).disconnect("s");
+    }
+
+    @Test
+    void aRotatedSessionIdIsNotADestruction() throws Exception {
+        httpSession("old", false);
+        open("s", "alice", "old");
+        var rotated = mock(jakarta.servlet.http.HttpSession.class);
+        when(rotated.getId()).thenReturn("new");
+        sessions.onHttpSessionIdChanged(new HttpSessionIdChangedEvent(rotated, "old"));
+
+        sessions.onHttpSessionDestroyed(destroyed("old"));
+        assertAccepted("s");
+
+        sessions.onHttpSessionDestroyed(destroyed("new"));
+        assertRefused("s");
     }
 
     @Test

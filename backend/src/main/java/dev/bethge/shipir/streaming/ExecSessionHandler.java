@@ -24,7 +24,6 @@ import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.session.SessionRegistry;
-import org.springframework.security.web.session.HttpSessionDestroyedEvent;
 import org.springframework.security.web.session.HttpSessionIdChangedEvent;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -226,7 +225,8 @@ public class ExecSessionHandler {
     /**
      * Put first, checked second: a revocation either finds the console or is seen here. Fails closed: the registry
      * forgets a revoked HTTP session once a later request destroyed it. The role of an ADMIN is read again, as a
-     * console opened as ADMIN is not checked against any grant.
+     * console opened as ADMIN is not checked against any grant; an OPERATOR's permission is checked again, as a grant
+     * removed while the console was opening found nothing to end.
      */
     private void requireStillEntitled(Session s) {
         var httpSession = sessionRegistry.getSessionInformation(s.httpSessionId);
@@ -234,6 +234,10 @@ public class ExecSessionHandler {
             throw unauthenticated();
         }
         if (s.role == Role.ADMIN && access.roleOf(s.username).orElse(null) != Role.ADMIN) {
+            throw forbidden();
+        }
+        if (s.role == Role.OPERATOR
+                && !access.mayExec(s.username, s.hostId, s.deploymentId, properties.operatorEnabled())) {
             throw forbidden();
         }
     }
@@ -447,17 +451,16 @@ public class ExecSessionHandler {
         }
     }
 
-    // public: this bean is proxied for @Auditable, and event/scheduling callbacks only reach the target through public methods
-    @EventListener
-    public void onHttpSessionDestroyed(HttpSessionDestroyedEvent event) {
-        String id = event.getId();
+    /** Ends the consoles of a destroyed HTTP session (logout, timeout); called by {@link WebSocketSessions}. */
+    public void endForHttpSession(String httpSessionId) {
         for (Session s : List.copyOf(sessions.values())) {
-            if (id.equals(s.httpSessionId)) {
+            if (httpSessionId.equals(s.httpSessionId)) {
                 finish(s, ExecMessage.Status.ENDED, "LOGOUT");
             }
         }
     }
 
+    // public: this bean is proxied for @Auditable, and event/scheduling callbacks only reach the target through public methods
     @EventListener
     public void onHttpSessionIdChanged(HttpSessionIdChangedEvent event) {
         for (Session s : sessions.values()) {

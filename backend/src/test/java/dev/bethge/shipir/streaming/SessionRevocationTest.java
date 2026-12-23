@@ -92,6 +92,8 @@ class SessionRevocationTest {
     JdbcTemplate jdbc;
     @Autowired
     LogStreamHandler logStreams;
+    @Autowired
+    org.springframework.context.ApplicationContext context;
     @MockitoBean
     ExecService execService;
     @MockitoBean
@@ -175,7 +177,11 @@ class SessionRevocationTest {
         }
 
         void assertEnded() throws Exception {
-            assertThat(console.poll(5, TimeUnit.SECONDS)).contains("ACCESS_REVOKED");
+            assertEnded("ACCESS_REVOKED");
+        }
+
+        void assertEnded(String reason) throws Exception {
+            assertThat(console.poll(5, TimeUnit.SECONDS)).contains(reason);
             await().atMost(5, TimeUnit.SECONDS).until(() -> !socket.isConnected());
             verify(consoles.get(container), timeout(5000)).close();
             assertThat(logSubscribers()).isZero();
@@ -345,6 +351,37 @@ class SessionRevocationTest {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
 
         tab.assertEnded();
+    }
+
+    @Test
+    void logoutEndsConsoleLogAndSocketOfThatSessionOnly() throws Exception {
+        Browser leaving = new Browser(target, PASSWORD);
+        Tab first = new Tab(leaving, "leaving-1");
+        Tab second = new Tab(leaving, "leaving-2");
+        Tab other = new Tab(new Browser(target, PASSWORD), "staying");
+
+        var r = leaving.send("POST", "/api/auth/logout", "");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(204);
+
+        first.assertEnded("LOGOUT");
+        second.assertEnded("LOGOUT");
+        other.assertAlive("after-logout");
+    }
+
+    /** What an idle timeout publishes; no request, and no help from the servlet container closing the socket. */
+    @Test
+    void aDestroyedHttpSessionEndsConsoleLogAndSocket() throws Exception {
+        Browser timedOut = new Browser(target, PASSWORD);
+        Tab tab = new Tab(timedOut, "timeout");
+        Tab other = new Tab(new Browser(target, PASSWORD), "fresh");
+        var httpSession = mock(jakarta.servlet.http.HttpSession.class);
+        when(httpSession.getId()).thenReturn(timedOut.jar.get("JSESSIONID"));
+        when(httpSession.getAttributeNames()).thenReturn(java.util.Collections.emptyEnumeration());
+
+        context.publishEvent(new org.springframework.security.web.session.HttpSessionDestroyedEvent(httpSession));
+
+        tab.assertEnded("LOGOUT");
+        other.assertAlive("after-timeout");
     }
 
     @Test
