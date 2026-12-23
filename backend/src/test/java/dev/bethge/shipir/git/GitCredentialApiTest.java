@@ -70,6 +70,67 @@ class GitCredentialApiTest extends GitTestBase {
     }
 
     @Test
+    void hostChangeWithoutTokenIsRefusedAndStoresNothing() throws Exception {
+        Login l = login("admin");
+        String id = createOn(l, "github.com");
+        Map<String, Object> before = jdbc.queryForMap("SELECT * FROM git_credentials");
+
+        for (String host : List.of("evil.example", "github.com.evil.example", "api.github.com", "github.com:443",
+                "github.com:8443")) {
+            for (String token : java.util.Arrays.asList(null, "", "   ")) {
+                mvc.perform(l.write(put("/api/git/credentials/" + id)).contentType(APPLICATION_JSON)
+                                .content(json("Renamed", host, "other", token)))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("TOKEN_REQUIRED"));
+            }
+        }
+
+        assertThat(jdbc.queryForMap("SELECT * FROM git_credentials")).usingRecursiveComparison().isEqualTo(before);
+        assertThat(jdbc.queryForList("SELECT outcome FROM audit_log WHERE action = 'GIT_CREDENTIAL_UPDATE'",
+                String.class)).isNotEmpty().containsOnly("FAILURE");
+    }
+
+    @Test
+    void unboundCredentialNeedsTheTokenToGetAHost() throws Exception {
+        Login l = login("admin");
+        String id = createOn(l, "github.com");
+        jdbc.update("UPDATE git_credentials SET host = NULL");
+
+        mvc.perform(l.write(put("/api/git/credentials/" + id)).contentType(APPLICATION_JSON)
+                        .content(json("GitHub", "github.com", "octocat", null)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TOKEN_REQUIRED"));
+        assertThat(jdbc.queryForObject("SELECT host FROM git_credentials", String.class)).isNull();
+
+        mvc.perform(l.write(put("/api/git/credentials/" + id)).contentType(APPLICATION_JSON)
+                        .content(json("GitHub", "github.com", "octocat", TOKEN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.host").value("github.com"));
+    }
+
+    @Test
+    void anotherSpellingOfTheSameHostKeepsToken() throws Exception {
+        Login l = login("admin");
+        String id = createOn(l, "github.com");
+        byte[] before = jdbc.queryForObject("SELECT token_ciphertext FROM git_credentials", byte[].class);
+
+        for (String host : List.of(" GitHub.COM ", "github.com.")) {
+            mvc.perform(l.write(put("/api/git/credentials/" + id)).contentType(APPLICATION_JSON)
+                            .content(json("GitHub", host, "octocat", null)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.host").value("github.com"));
+        }
+
+        assertThat(jdbc.queryForObject("SELECT token_ciphertext FROM git_credentials", byte[].class)).isEqualTo(before);
+    }
+
+    private String createOn(Login l, String host) throws Exception {
+        MvcResult r = mvc.perform(l.write(post("/api/git/credentials")).contentType(APPLICATION_JSON)
+                .content(json("GitHub", host, "octocat", TOKEN))).andExpect(status().isCreated()).andReturn();
+        return com.jayway.jsonpath.JsonPath.read(r.getResponse().getContentAsString(), "$.id");
+    }
+
+    @Test
     void createRequiresTokenAndValidFields() throws Exception {
         Login l = login("admin");
         for (String bad : List.of(json("A", "u", null), json("A", "u", ""), json("", "u", TOKEN),

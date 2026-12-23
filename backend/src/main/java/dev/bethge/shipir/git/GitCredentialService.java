@@ -73,7 +73,14 @@ public class GitCredentialService {
         if (!c.getName().equals(request.name()) && credentials.existsByName(request.name())) {
             throw nameTaken();
         }
-        if (request.token() != null && !request.token().isBlank()) {
+        boolean newToken = request.token() != null && !request.token().isBlank();
+        // Both sides are normalised; any remaining difference (even an explicit default port) counts as another host.
+        // An unbound credential (no host yet) needs the token too.
+        if (!newToken && !host.equals(c.getHost())) {
+            throw new GitException(HttpStatus.BAD_REQUEST, "TOKEN_REQUIRED",
+                    "The stored token is not sent to a different host: enter the access token again");
+        }
+        if (newToken) {
             requireKey();
             c.replaceToken(cipher.encrypt(request.token()), hint(request.token()));
         }

@@ -143,7 +143,7 @@ class GitCredentialHostBindingTest extends GitTestBase {
                 .andReturn().getResponse().getContentAsString();
         String id = com.jayway.jsonpath.JsonPath.read(body, "$.id");
         mvc.perform(l.write(put("/api/git/credentials/" + id)).contentType(APPLICATION_JSON)
-                        .content(json("B", "git.example.org:8443", "octocat", null)))
+                        .content(json("B", "git.example.org:8443", "octocat", TOKEN)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.host").value("git.example.org:8443"));
     }

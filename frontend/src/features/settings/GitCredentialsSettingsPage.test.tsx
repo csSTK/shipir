@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import i18n from 'i18next'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { GitCredentialsSettingsPage } from './GitCredentialsSettingsPage.tsx'
 import type { GitCredential } from './api.ts'
@@ -11,9 +12,10 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
 }))
 const apiFetchMock = vi.mocked(apiFetch)
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   vi.resetAllMocks()
+  await i18n.changeLanguage('en')
 })
 
 const cred: GitCredential = {
@@ -178,5 +180,70 @@ describe('GitCredentialsSettingsPage', () => {
     fireEvent.change(screen.getByLabelText('Repository URL'), { target: { value: 'ftp://x' } })
     fireEvent.click(screen.getByRole('button', { name: 'Run test' }))
     expect(await screen.findByText(/not a valid https repository URL/)).toBeInTheDocument()
+  })
+
+  async function openEdit() {
+    await screen.findByText('GitHub work')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GitHub work' }))
+  }
+  const setHost = (value: string) => fireEvent.change(screen.getByLabelText('Host'), { target: { value } })
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  it('requires the token again when the host changes', async () => {
+    renderPage(() => cred)
+    await openEdit()
+    const token = screen.getByLabelText('Access token')
+    expect(token).not.toHaveAttribute('aria-required', 'true')
+    setHost('git.example.org')
+    expect(token).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText(/Required because the host changed/)).toBeInTheDocument()
+    save()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The host changed: enter the access token again.')
+    expect(calls('PUT')).toHaveLength(0)
+
+    fireEvent.change(token, { target: { value: 'new-token' } })
+    save()
+    await waitFor(() => expect(calls('PUT')).toHaveLength(1))
+    expect((calls('PUT')[0][1] as { body: unknown }).body).toEqual({
+      name: 'GitHub work', host: 'git.example.org', username: 'octocat', token: 'new-token',
+    })
+  })
+
+  it.each(['github.com:443', 'https://github.com', 'github.com/', 'api.github.com', 'github.com..'])(
+    'treats %s as another host',
+    async (host) => {
+      renderPage()
+      await openEdit()
+      setHost(host)
+      expect(screen.getByLabelText('Access token')).toHaveAttribute('aria-required', 'true')
+    },
+  )
+
+  it.each([' GitHub.COM ', 'github.com.'])('keeps the token when the host is written as %s', async (typed) => {
+    renderPage(() => cred)
+    await openEdit()
+    setHost(typed)
+    expect(screen.getByLabelText('Access token')).not.toHaveAttribute('aria-required', 'true')
+    save()
+    await waitFor(() => expect(calls('PUT')).toHaveLength(1))
+  })
+
+  it('requires the token for a credential that has no host yet', async () => {
+    renderPage(undefined, [{ ...cred, host: null }])
+    await openEdit()
+    setHost('github.com')
+    expect(screen.getByLabelText('Access token')).toHaveAttribute('aria-required', 'true')
+  })
+
+  it.each([
+    ['en', 'Edit GitHub work', 'Save', 'The host changed: enter the access token again.'],
+    ['de', 'Bearbeiten GitHub work', 'Speichern', 'Der Host hat sich geändert: Gib das Zugriffstoken erneut ein.'],
+  ])('shows the refusal of the server in %s', async (language, editLabel, saveLabel, message) => {
+    await i18n.changeLanguage(language)
+    renderPage(() => new ApiError(400, 'x', 'TOKEN_REQUIRED'))
+    await screen.findByText('GitHub work')
+    fireEvent.click(screen.getByRole('button', { name: editLabel }))
+    fireEvent.click(screen.getByRole('button', { name: saveLabel }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
   })
 })

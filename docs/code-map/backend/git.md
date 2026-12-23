@@ -1,6 +1,6 @@
 # Code map: backend git
 
-- backend/src/main/java/dev/bethge/shipir/git/{GitCredential,GitCredentialRepository,GitCredentialService,GitCredentialController,GitException}.java, backend/src/main/java/dev/bethge/shipir/git/dto/*: ADMIN /api/git/credentials CRUD and test; PAT encrypted, bound to one host, audited
+- backend/src/main/java/dev/bethge/shipir/git/{GitCredential,GitCredentialRepository,GitCredentialService,GitCredentialController,GitException}.java, backend/src/main/java/dev/bethge/shipir/git/dto/*: ADMIN /api/git/credentials CRUD and test; PAT encrypted, bound to one host, re-entered on host change, audited
 - backend/src/main/java/dev/bethge/shipir/git/{GitRemoteChecker,GitProperties}.java: JGit ls-remote and URL validation, timeouts and size limits; every JGit connection goes through the egress guard
 - backend/src/main/java/dev/bethge/shipir/git/GitHostBinding.java, backend/src/main/java/dev/bethge/shipir/git/HostBoundCredentialsProvider.java: credential host binding (exact host match) enforced wherever a token is decrypted
 - backend/src/main/java/dev/bethge/shipir/git/{EgressGuardedConnectionFactory,PinnedHttpConnection}.java: JGit connection factory that pins every connection to an address validated by EgressPolicy, no redirects, TLS never relaxed

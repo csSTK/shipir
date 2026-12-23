@@ -93,6 +93,8 @@
   "GitCredentialsSettingsPage.thisCredentialIsStillUsed": "This credential is still used by one or more deployments. Detach it there first.",
   "GitCredentialsSettingsPage.theServerHasNoEncryption": "The server has no encryption key. Set SHIPIR_ENCRYPTION_KEY to store access tokens.",
   "GitCredentialsSettingsPage.enterTheAccessToken": "Enter the access token.",
+  "GitCredentialsSettingsPage.hostChangedEnterAgain": "The host changed: enter the access token again.",
+  "GitCredentialsSettingsPage.requiredBecauseHostChanged": "Required because the host changed. The stored token is never sent to a different host.",
   "GitCredentialsSettingsPage.thisIsNotAValid": "This is not a valid https repository URL.",
   "GitCredentialsSettingsPage.useOnlyAHostName": "Use only a host name such as github.com, optionally with a port (git.example.org:8443).",
   "GitCredentialsSettingsPage.theRepositoryUrlIsNot": "The repository URL is not on the host this credential is bound to.",

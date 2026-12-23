@@ -19,6 +19,11 @@ import './SettingsPage.css'
 
 const FIELD_MAX = 255
 
+/** Mirrors the backend's normalisation; anything it cannot match counts as another host. */
+function canonicalHost(host: string): string {
+  return host.trim().toLowerCase().replace(/^([^:]*)\.(?=:|$)/, '$1')
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.code === 'CREDENTIAL_NAME_TAKEN') return i18n.t('settings:GitCredentialsSettingsPage.thisNameIsAlreadyIn')
@@ -57,6 +62,7 @@ function CredentialDialog({ credential, onClose }: { credential: GitCredential |
   const create = useCreateGitCredential()
   const update = useUpdateGitCredential()
   const pending = create.isPending || update.isPending
+  const hostChanged = credential !== null && canonicalHost(host) !== canonicalHost(credential.host ?? '')
 
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -67,11 +73,18 @@ function CredentialDialog({ credential, onClose }: { credential: GitCredential |
     if (u.length < 1 || u.length > FIELD_MAX) return setProblem(t('GitCredentialsSettingsPage.theUsernameMustBe1', { FIELD_MAX }))
     if (h === '') return setProblem(t('GitCredentialsSettingsPage.enterTheHostTheToken'))
     if (!credential && token.trim() === '') return setProblem(t('GitCredentialsSettingsPage.enterTheAccessToken'))
+    if (hostChanged && token.trim() === '') return setProblem(t('GitCredentialsSettingsPage.hostChangedEnterAgain'))
     setProblem(null)
     const input = { name: n, host: h, username: u, ...(token.trim() !== '' ? { token: token.trim() } : {}) }
     const options = {
       onSuccess: onClose,
-      onError: (err: unknown) => setProblem(errorMessage(err, t('GitCredentialsSettingsPage.couldNotSaveTheCredential'))),
+      onError: (err: unknown) =>
+        setProblem(
+          // On an edit the server only asks for a token because the host differs from the stored one.
+          credential && err instanceof ApiError && err.code === 'TOKEN_REQUIRED'
+            ? t('GitCredentialsSettingsPage.hostChangedEnterAgain')
+            : errorMessage(err, t('GitCredentialsSettingsPage.couldNotSaveTheCredential')),
+        ),
     }
     if (credential) update.mutate({ id: credential.id, input }, options)
     else create.mutate(input, options)
@@ -110,8 +123,15 @@ function CredentialDialog({ credential, onClose }: { credential: GitCredential |
           value={token}
           onChange={(e) => setToken(e.target.value)}
           autoComplete="off"
-          placeholder={credential ? t('GitCredentialsSettingsPage.leaveEmptyToKeepThe') : ''}
-          help={credential ? t('GitCredentialsSettingsPage.currentTokenhint', { tokenHint: credential.tokenHint }) : undefined}
+          aria-required={!credential || hostChanged}
+          placeholder={credential && !hostChanged ? t('GitCredentialsSettingsPage.leaveEmptyToKeepThe') : ''}
+          help={
+            hostChanged
+              ? t('GitCredentialsSettingsPage.requiredBecauseHostChanged')
+              : credential
+                ? t('GitCredentialsSettingsPage.currentTokenhint', { tokenHint: credential.tokenHint })
+                : undefined
+          }
         />
         {problem && (
           <p role="alert" className="settings__error">

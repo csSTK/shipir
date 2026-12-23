@@ -49,3 +49,22 @@ test('operator cannot reach the page', async ({ page, api }) => {
   await page.goto('/settings/git')
   await expect(page.getByText('You are not allowed to view this page.')).toBeVisible()
 })
+
+test('changing the host asks for the token again', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', { body: user('ADMIN') })
+  api.mock('GET', '/api/git/credentials', { body: [cred] })
+  api.mock('PUT', '/api/git/credentials/g1', { body: { ...cred, host: 'git.example.org' } })
+  await page.goto('/settings/git')
+  await page.getByRole('button', { name: 'Edit GitHub work' }).click()
+  await page.getByLabel('Host', { exact: true }).fill('git.example.org')
+  const token = page.getByLabel('Access token')
+  await expect(token).toHaveAttribute('aria-required', 'true')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('alert')).toHaveText('The host changed: enter the access token again.')
+
+  await token.fill('new-token')
+  const sent = page.waitForRequest((r) => r.method() === 'PUT')
+  await page.getByRole('button', { name: 'Save' }).click()
+  expect((await sent).postDataJSON()).toMatchObject({ host: 'git.example.org', token: 'new-token' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})

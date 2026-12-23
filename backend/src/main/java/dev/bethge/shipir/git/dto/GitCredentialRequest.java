@@ -5,7 +5,8 @@ import jakarta.validation.constraints.Size;
 
 /**
  * Create and update body. {@code host} is the only host the token may be sent to (e.g. github.com or git.example.org:8443).
- * {@code token} is required on create; on update null or blank keeps the stored token. */
+ * {@code token} is required on create and when the update changes the host; otherwise null or blank keeps the stored token.
+ */
 public record GitCredentialRequest(@NotBlank @Size(max = 255) String name,
                                    @NotBlank @Size(max = 255) String host,
                                    @NotBlank @Size(max = 255) String username,
