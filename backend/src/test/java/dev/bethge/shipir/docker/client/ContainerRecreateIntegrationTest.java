@@ -139,6 +139,34 @@ class ContainerRecreateIntegrationTest {
     }
 
     @Test
+    void reportsHostLevelSettingsOfARealContainerAndRecreateKeepsThem() {
+        String oldId = docker.createContainerCmd(IMAGE).withName(prefix + "-host").withCmd("sleep", "300")
+                .withHostConfig(com.github.dockerjava.api.model.HostConfig.newHostConfig()
+                        .withCapAdd(com.github.dockerjava.api.model.Capability.SYS_ADMIN)
+                        .withPidMode("host")
+                        .withDevices(com.github.dockerjava.api.model.Device.parse("/dev/null:/dev/shipir-null")))
+                .exec().getId();
+        containerIds.add(oldId);
+
+        assertThat(service.hostLevelSettings(hostId, endpoint, oldId)).contains("CapAdd", "PidMode", "Devices");
+
+        var result = service.recreateContainer(hostId, endpoint, oldId,
+                spec(prefix + "-host", Map.of(), List.of(), List.of(), false));
+        containerIds.add(result.id());
+        var kept = docker.inspectContainerCmd(result.id()).exec().getHostConfig();
+        assertThat(kept.getPidMode()).isEqualTo("host");
+        assertThat(kept.getCapAdd()).isNotEmpty();
+        assertThat(kept.getDevices()).hasSize(1);
+    }
+
+    @Test
+    void aPlainRealContainerHasNoHostLevelSettings() {
+        String id = create(spec(prefix + "-plain", Map.of(), List.of(), List.of(), false));
+
+        assertThat(service.hostLevelSettings(hostId, endpoint, id)).isEmpty();
+    }
+
+    @Test
     void recreateReconnectsEveryNetworkIncludingAliases() {
         String netA = prefix + "-a";
         String netB = prefix + "-b";

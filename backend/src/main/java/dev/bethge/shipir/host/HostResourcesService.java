@@ -652,7 +652,8 @@ public class HostResourcesService {
     }
 
     /**
-     * Replaces a container by one built from the edited spec (same validation and ADMIN gate as create). The name is
+     * Replaces a container by one built from the edited spec (same validation and ADMIN gate as create, plus
+     * {@link #requireNoHostLevelSettings} for what is carried over from the old container). The name is
      * always the old one; the new container is started only if the old one was running; a failure restores the old one
      * (409 CONTAINER_RECREATE_FAILED). Compose-labelled containers: 409 MANAGED_BY_COMPOSE.
      */
@@ -662,11 +663,29 @@ public class HostResourcesService {
         validateResourceId(containerId);
         ContainerCreateSpec spec = authorizedSpec(hostId, request);
         ContainerDetailsDto existing = requireNotComposeManaged(hostId, containerId);
+        // by full id from here on: the container that is checked is the one that is recreated, even if names move
+        requireNoHostLevelSettings(hostId, existing.id());
         ContainerCreateSpec named = withName(spec, existing.name());
-        CreatedResourceDto created = call(hostId, (id, endpoint) -> containers.recreateContainer(id, endpoint, containerId, named));
+        CreatedResourceDto created = call(hostId, (id, endpoint) -> containers.recreateContainer(id, endpoint, existing.id(), named));
         // routes of the managed proxy follow the new container: this is the one recreate path Shipir does itself
         events.publishEvent(new ContainerRecreatedEvent(hostId, containerId, created.id()));
         return created;
+    }
+
+    /**
+     * A recreate keeps the old container's host settings but runs the caller's image and command, so a container that
+     * has host access through them may only be recreated by an ADMIN. Nothing is stripped silently.
+     */
+    private void requireNoHostLevelSettings(UUID hostId, String containerId) {
+        if (access.isAdmin()) {
+            return;
+        }
+        List<String> settings = call(hostId, (id, endpoint) -> containers.hostLevelSettings(id, endpoint, containerId));
+        if (!settings.isEmpty()) {
+            throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
+                    "This container has host-level settings (" + String.join(", ", settings)
+                            + "); only the ADMIN role may recreate it");
+        }
     }
 
     /** Creates a new container from the edited spec of an existing one; the original is not touched. */

@@ -126,7 +126,7 @@ class HostResourceActionsAccessTest extends HostApiTestBase {
         mvc.perform(resources(op, "plain1")).andExpect(status().isNoContent());
 
         verify(containers).removeContainer(any(), any(), eq("plain1"), anyBoolean());
-        verify(containers).recreateContainer(any(), any(), eq("plain1"), any());
+        verify(containers).recreateContainer(any(), any(), eq("id1"), any());
         verify(containers).createContainer(any(), any(), any());
         verify(containers).updateResources(any(), any(), eq("plain1"), any());
     }

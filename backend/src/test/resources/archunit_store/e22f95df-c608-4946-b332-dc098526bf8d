@@ -284,7 +284,7 @@ Cycle detected: Slice host -> \
     - Field <dev.bethge.shipir.host.HostService.access> has type <dev.bethge.shipir.permission.CurrentAccess> in (HostService.java:0)\
     - Field <dev.bethge.shipir.host.ImageBuildService.access> has type <dev.bethge.shipir.permission.CurrentAccess> in (ImageBuildService.java:0)\
     - Field <dev.bethge.shipir.host.SearchService.access> has type <dev.bethge.shipir.permission.CurrentAccess> in (SearchService.java:0)\
-    (62 further dependencies have been omitted...)\
+    (63 further dependencies have been omitted...)\
   2. Dependencies of Slice permission\
     - Constructor <dev.bethge.shipir.permission.PermissionGrantService.<init>(dev.bethge.shipir.permission.PermissionRepository, dev.bethge.shipir.auth.UserRepository, dev.bethge.shipir.host.DockerHostRepository, dev.bethge.shipir.permission.DeploymentDirectory, dev.bethge.shipir.permission.TeamRepository, dev.bethge.shipir.permission.TeamMemberRepository, java.time.Clock, org.springframework.context.ApplicationEventPublisher)> has parameter of type <dev.bethge.shipir.host.DockerHostRepository> in (PermissionGrantService.java:0)\
     - Constructor <dev.bethge.shipir.permission.PermissionService.<init>(dev.bethge.shipir.permission.PermissionRepository, dev.bethge.shipir.permission.DeploymentDirectory, dev.bethge.shipir.host.DockerHostRepository)> has parameter of type <dev.bethge.shipir.host.DockerHostRepository> in (PermissionService.java:0)\

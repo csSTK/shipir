@@ -87,7 +87,7 @@ class HostContainerEditTest extends HostApiTestBase {
 
     @Test
     void operatorRecreatesAndTheOldNameIsKept() throws Exception {
-        when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
         mvc.perform(recreate(login("operator"), "web1", "recreate",
                         "{'name':'other','image':'nginx:1.27','env':{'A':'2'},"
                                 + "'ports':[{'hostPort':8080,'containerPort':80}],"
@@ -96,7 +96,7 @@ class HostContainerEditTest extends HostApiTestBase {
                 .andExpect(jsonPath("$.id").value("new1"))
                 .andExpect(jsonPath("$.name").value("web"));
         ArgumentCaptor<ContainerCreateSpec> spec = ArgumentCaptor.forClass(ContainerCreateSpec.class);
-        verify(containers).recreateContainer(any(), any(), eq("web1"), spec.capture());
+        verify(containers).recreateContainer(any(), any(), eq("id1"), spec.capture());
         assertThat(spec.getValue().name()).isEqualTo("web");
         assertThat(spec.getValue().image()).isEqualTo("nginx:1.27");
         assertThat(spec.getValue().env()).containsEntry("A", "2");
@@ -106,7 +106,7 @@ class HostContainerEditTest extends HostApiTestBase {
 
     @Test
     void aSuccessfulRecreatePublishesTheOldAndNewContainerIdForTheProxyRoutes() throws Exception {
-        when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
         mvc.perform(recreate(login("operator"), "web1", "recreate",
                         "{'name':'other','image':'nginx:1.27','env':{},'ports':[],'mounts':[],'restartPolicy':'no'}"))
                 .andExpect(status().isOk());
@@ -119,12 +119,12 @@ class HostContainerEditTest extends HostApiTestBase {
     }
     @Test
     void recreateKeepsEveryNetworkWithItsAliases() throws Exception {
-        when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
         mvc.perform(recreate(login("operator"), "web1", "recreate",
                         "{'image':'nginx','networks':[{'name':'front','aliases':['www']},{'name':'back'}]}"))
                 .andExpect(status().isOk());
         ArgumentCaptor<ContainerCreateSpec> spec = ArgumentCaptor.forClass(ContainerCreateSpec.class);
-        verify(containers).recreateContainer(any(), any(), eq("web1"), spec.capture());
+        verify(containers).recreateContainer(any(), any(), eq("id1"), spec.capture());
         assertThat(spec.getValue().networks()).containsExactly(
                 new ContainerCreateSpec.Network("front", List.of("www")), new ContainerCreateSpec.Network("back", List.of()));
     }
@@ -144,7 +144,7 @@ class HostContainerEditTest extends HostApiTestBase {
 
     @Test
     void aliasesPerNetworkAreCappedAt100() throws Exception {
-        when(containers.recreateContainer(any(), any(), eq("web1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
         String aliases = java.util.stream.IntStream.range(0, 101).mapToObj(i -> "'a" + i + "'")
                 .collect(java.util.stream.Collectors.joining(","));
         mvc.perform(recreate(login("operator"), "web1", "recreate",
@@ -222,6 +222,24 @@ class HostContainerEditTest extends HostApiTestBase {
 
         mvc.perform(op.write(delete("/api/hosts/{h}/containers/{c}", host, "web1"))).andExpect(status().isNoContent());
         verify(containers).removeContainer(any(), any(), eq("web1"), eq(false));
+    }
+
+    @Test
+    void operatorCannotRecreateAContainerWithHostLevelSettingsButAdminCan() throws Exception {
+        when(containers.hostLevelSettings(any(), any(), eq("id1"))).thenReturn(List.of("CapAdd", "PidMode"));
+        when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
+
+        mvc.perform(recreate(login("operator"), "web1", "recreate", "{'image':'busybox','command':['sh']}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ADMIN_REQUIRED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("CapAdd, PidMode")));
+
+        verify(containers, never()).recreateContainer(any(), any(), any(), any());
+        assertThat(appEvents.stream(ContainerRecreatedEvent.class)).isEmpty();
+        assertThat(audit("CONTAINER_RECREATE")).containsExactly("FAILURE:web1");
+
+        mvc.perform(recreate(login("admin"), "web1", "recreate", "{'image':'busybox'}")).andExpect(status().isOk());
+        verify(containers).recreateContainer(any(), any(), eq("id1"), any());
     }
 
     @Test

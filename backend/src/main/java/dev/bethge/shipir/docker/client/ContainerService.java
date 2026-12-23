@@ -77,6 +77,15 @@ public interface ContainerService {
     CreatedResourceDto recreateContainer(UUID hostId, DockerEndpoint endpoint, String id, ContainerCreateSpec spec);
 
     /**
+     * Docker {@code HostConfig} settings of the container that give it access to the host and that
+     * {@link #recreateContainer} would carry over (names as in {@code docker inspect}, plus {@code VolumeOptions} for an
+     * anonymous volume with driver options); empty for a plain container. Privileged mode, binds, mounts, ports,
+     * network mode and restart policy are not listed: the spec replaces them. Pass the full id to judge the same
+     * container that is recreated afterwards. Throws {@code DockerConnectionException}, NOT_FOUND if unknown.
+     */
+    List<String> hostLevelSettings(UUID hostId, DockerEndpoint endpoint, String id);
+
+    /**
      * Cleans up after a recreate that was cut short (Shipir died between renaming the old container to
      * {@code <name>-shipir-old-<8 hex>} and finishing). The recreate appends {@code -r} to that name when the old
      * container was running, which is how the prior state survives a crash (leftovers without it, e.g. from before this
