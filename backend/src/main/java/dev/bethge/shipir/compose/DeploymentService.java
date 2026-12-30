@@ -309,8 +309,15 @@ public class DeploymentService {
      * by the row already, so on refusal only the row is removed again and the directory stays as it is.
      */
     private void requireFreeDirectory(Deployment created) {
-        if (!files.isDeploymentDirFree(created.getHostId(), created.getName())) {
-            deployments.deleteById(created.getId());
+        boolean free = false;
+        try {
+            free = files.isDeploymentDirFree(created.getHostId(), created.getName());
+        } finally {
+            if (!free) { // a check that failed must not leave the row behind either
+                deployments.deleteById(created.getId());
+            }
+        }
+        if (!free) {
             throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_DIR_NOT_EMPTY",
                     "The Shipir server still has files under this deployment name. Choose another name or ask an admin "
                             + "to remove the folder");
@@ -534,15 +541,19 @@ public class DeploymentService {
     }
 
     private void deleteLocked(UUID hostId, Deployment deployment, DockerEndpoint endpoint) {
-        requireNoHostExecution(deployment);
+        // without a stacks directory there is no file to guard or to run: the record must still be deletable
+        boolean stored = !files.hasNothingStored();
+        if (stored) {
+            requireNoHostExecution(deployment);
+        }
         ComposeProcessResult result;
-        Path composeFile = composeFileOf(deployment);
-        if (composeFile == null) {
+        Path composeFile = stored ? composeFileOf(deployment) : null;
+        if (stored && composeFile == null) {
             composeFile = files.deploymentDir(hostId, deployment.getName()).resolve(ComposeFileRepository.COMPOSE_FILE);
         }
         try {
             // without a compose file compose finds the containers by their project label
-            result = files.isMissing(composeFile)
+            result = !stored || files.isMissing(composeFile)
                     ? execution.executeProject(deployment.getName(), ComposeCommand.DOWN, endpoint, line -> { })
                     : runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
         } catch (ComposeExecutionException e) {
@@ -555,12 +566,12 @@ public class DeploymentService {
                     result.timedOut() ? "docker compose down timed out" : "docker compose down failed", tail);
         }
         removeRecordAndFiles(hostId, deployment);
-        events.publishEvent(new DeploymentRemovedEvent(deployment.getId()));
     }
 
     /**
      * Inside the transaction the directory only loses its name (one rename, taken back if the commit fails), so the name
-     * is free exactly when the record is gone; the content is deleted after the commit.
+     * is free exactly when the record is gone. After the commit the removal is published (live streams are revoked without
+     * waiting for a large directory) and only then the content is deleted.
      */
     private void removeRecordAndFiles(UUID hostId, Deployment deployment) {
         ComposeFileRepository.Detached[] detached = new ComposeFileRepository.Detached[1];
@@ -571,17 +582,34 @@ public class DeploymentService {
                 detached[0] = files.detach(hostId, deployment.getName(), deployment.getId());
                 if (detached[0].blocked()) {
                     throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_FILES_NOT_REMOVED",
-                            "The files of this deployment could not be removed from the Shipir server. Ask an admin to "
-                                    + "check the permissions of its folder, then delete it again");
+                            "The deployment was stopped but kept: its files could not be removed from the Shipir server. "
+                                    + "Ask an admin to check the permissions of its folder, then delete it again");
                 }
             });
         } catch (RuntimeException e) {
             if (detached[0] != null) {
                 files.reattach(detached[0]);
             }
+            markStopped(deployment.getId(), e);
             throw e;
         }
-        files.discard(detached[0]);
+        try {
+            events.publishEvent(new DeploymentRemovedEvent(deployment.getId()));
+        } finally {
+            files.discard(detached[0]);
+        }
+    }
+
+    /** {@code compose down} already ran: a record that is kept after all must say so. */
+    private void markStopped(UUID deploymentId, RuntimeException cause) {
+        try {
+            tx.executeWithoutResult(status -> deployments.findById(deploymentId).ifPresent(kept -> {
+                kept.setStatus(DeploymentStatus.STOPPED);
+                deployments.save(kept);
+            }));
+        } catch (RuntimeException e) {
+            cause.addSuppressed(e); // the caller gets the reason the delete failed
+        }
     }
 
     /**

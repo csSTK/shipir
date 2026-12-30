@@ -1,11 +1,20 @@
 package dev.bethge.shipir.compose;
 
+import dev.bethge.shipir.common.security.DeploymentRemovedEvent;
 import dev.bethge.shipir.compose.execution.ComposeCommand;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.PayloadApplicationEvent;
+import org.springframework.context.event.ApplicationEventMulticaster;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.io.IOException;
 import java.nio.file.LinkOption;
@@ -34,6 +43,36 @@ class DeploymentRemovalApiTest extends DeploymentTestBase {
     private static final String ENV = "[{\"key\":\"A\",\"value\":\"1\"}]";
 
     private final List<Path> locked = new ArrayList<>();
+
+    @Autowired
+    @Qualifier("applicationEventMulticaster")
+    private ApplicationEventMulticaster multicaster;
+
+    /** One entry per published removal event: whether the directory had still not been deleted then. */
+    private final List<Boolean> removalEvents = new ArrayList<>();
+    private final ApplicationListener<ApplicationEvent> removalListener = event -> {
+        if (event instanceof PayloadApplicationEvent<?> payload && payload.getPayload() instanceof DeploymentRemovedEvent) {
+            if (!Files.isDirectory(hostDir())) {
+                removalEvents.add(false);
+                return;
+            }
+            try (Stream<Path> entries = Files.list(hostDir())) {
+                removalEvents.add(entries.anyMatch(p -> p.getFileName().toString().startsWith(".leftover-")));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+    };
+
+    @BeforeEach
+    void listenForRemovals() {
+        multicaster.addApplicationListener(removalListener);
+    }
+
+    @AfterEach
+    void stopListening() {
+        multicaster.removeApplicationListener(removalListener);
+    }
 
     @AfterEach
     void unlock() throws IOException {
@@ -141,6 +180,7 @@ class DeploymentRemovalApiTest extends DeploymentTestBase {
         Files.setPosixFilePermissions(hostDir().resolve("web/.env"), PosixFilePermissions.fromString("r--------"));
         lock(hostDir().resolve("web"));
         lock(hostDir());
+        jdbc.update("UPDATE deployments SET status = 'RUNNING'");
 
         mvc.perform(admin.write(delete(url() + "/" + id))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DEPLOYMENT_FILES_NOT_REMOVED"));
@@ -148,6 +188,9 @@ class DeploymentRemovalApiTest extends DeploymentTestBase {
         assertThat(deploymentRows()).isEqualTo(1);
         assertThat(files.readEnv(hostId, "web")).isPresent();
         assertThat(files.readCompose(hostId, "web")).isPresent();
+        assertThat(removalEvents).isEmpty();
+        // compose down already ran, so the kept record must not claim the containers are still up
+        assertThat(jdbc.queryForObject("SELECT status FROM deployments", String.class)).isEqualTo("STOPPED");
     }
 
     @Test
@@ -168,6 +211,7 @@ class DeploymentRemovalApiTest extends DeploymentTestBase {
             assertThat(deploymentRows()).isEqualTo(1);
             assertThat(files.readCompose(hostId, "web")).isPresent();
             assertThat(files.readEnv(hostId, "web")).isPresent();
+            assertThat(removalEvents).isEmpty();
         } finally {
             jdbc.execute("DROP TRIGGER refuse_delete ON deployments");
             jdbc.execute("DROP FUNCTION refuse_delete()");
@@ -211,5 +255,75 @@ class DeploymentRemovalApiTest extends DeploymentTestBase {
         assertThat(dir.resolve("repo")).isDirectory();
         assertThat(dir.resolve("compose.yaml")).doesNotExist();
         assertThat(files.readEnv(hostId, "web")).hasValueSatisfying(env -> assertThat(env).contains("1"));
+    }
+
+    @Test
+    void revocationIsPublishedOnceAfterTheCommitAndBeforeTheFilesAreDeleted() throws Exception {
+        Login admin = login("admin");
+        String id = createdId(admin, "web");
+
+        mvc.perform(admin.write(delete(url() + "/" + id))).andExpect(status().isNoContent());
+
+        assertThat(removalEvents).containsExactly(true);
+    }
+
+    /** Puts a plain file where the stacks base directory belongs, so it cannot be created. */
+    private void withoutBaseDirectory(ThrowingRunnable test) throws Exception {
+        Path aside = BASE_DIR.resolveSibling(BASE_DIR.getFileName() + ".aside");
+        Files.move(BASE_DIR, aside);
+        try {
+            Files.writeString(BASE_DIR, "not a directory");
+            test.run();
+        } finally {
+            Files.deleteIfExists(BASE_DIR);
+            Files.move(aside, BASE_DIR);
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private void assertFails(MockHttpServletRequestBuilder request) throws Exception {
+        try {
+            assertThat(mvc.perform(request).andReturn().getResponse().getStatus()).isGreaterThanOrEqualTo(400);
+        } catch (jakarta.servlet.ServletException expected) {
+            // an unhandled file system error
+        }
+    }
+
+    @Test
+    void aFailingDirectoryCheckLeavesNoRecordOfAFileDeployment() throws Exception {
+        Login admin = login("admin");
+
+        withoutBaseDirectory(() -> assertFails(admin.write(post(url())).contentType(APPLICATION_JSON)
+                .content(createJson("web", YAML, ENV))));
+
+        assertThat(deploymentRows()).isZero();
+        createdId(admin, "web");
+    }
+
+    @Test
+    void aFailingDirectoryCheckLeavesNoRecordOfAGitDeployment() throws Exception {
+        Login admin = login("admin");
+
+        withoutBaseDirectory(() -> assertFails(admin.write(post(url())).contentType(APPLICATION_JSON)
+                .content("{\"name\":\"web\",\"source\":\"GIT\",\"repoUrl\":\"https://example.invalid/r.git\","
+                        + "\"ref\":\"main\",\"composePath\":\"compose.yaml\"}")));
+
+        assertThat(deploymentRows()).isZero();
+    }
+
+    @Test
+    void deleteWorksWhenThereIsNoStacksDirectoryAtAll() throws Exception {
+        Login operator = login("operator");
+        String id = createdId(login("admin"), "web");
+        when(execution.executeProject(eq("web"), eq(ComposeCommand.DOWN), any(), any()))
+                .thenReturn(new ComposeProcessResult(0, false, List.of()));
+
+        withoutBaseDirectory(() -> mvc.perform(operator.write(delete(url() + "/" + id)))
+                .andExpect(status().isNoContent()));
+
+        assertThat(deploymentRows()).isZero();
     }
 }

@@ -204,6 +204,9 @@ public class ComposeFileRepository {
      * @throws PathValidationException for an invalid name or a linked directory
      */
     public Detached detach(UUID hostId, String deploymentName, UUID deploymentId) {
+        if (hasNothingStored()) {
+            return new Detached(hostId, deploymentName, null, false, List.of(), false, false);
+        }
         deploymentDir(hostId, deploymentName); // up-front validation (traversal, existing symlinks)
         String segment = segment(hostId, deploymentName);
         boolean present = !isAbsent(segment);
@@ -314,6 +317,11 @@ public class ComposeFileRepository {
         } catch (IOException e) {
             throw new UncheckedIOException("Could not restore the deployment files", e);
         }
+    }
+
+    /** True only if there is definitely no deployment file at all: no stacks directory, or a plain file in its place. */
+    public boolean hasNothingStored() {
+        return Files.notExists(baseDir, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(baseDir, LinkOption.NOFOLLOW_LINKS);
     }
 
     /** True only if there is definitely no file at the validated compose file location {@code file}. */

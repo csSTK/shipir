@@ -8,6 +8,8 @@ export function describeProxyError(error: unknown): string {
     switch (error.code) {
       case 'PROXY_VOLUME_FOREIGN':
         return i18n.t('domains:errors.volumeForeign')
+      case 'DEPLOYMENT_DIR_NOT_EMPTY':
+        return i18n.t('domains:errors.proxyFolderNotEmpty')
       case 'PROXY_EXISTS':
         return i18n.t('domains:errors.proxyExists')
       case 'PROXY_SETUP_BLOCKED':

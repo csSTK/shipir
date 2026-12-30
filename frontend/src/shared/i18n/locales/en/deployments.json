@@ -523,7 +523,7 @@
   "deploymentErrors.aDeploymentWithThisName": "A deployment with this name already exists in this environment.",
   "deploymentErrors.reservedName": "The names shipir-proxy and shipir-proxy_... belong to the managed proxy. Choose another name or ask an admin.",
   "deploymentErrors.deploymentDirNotEmpty": "The server still has files under this deployment name. Choose another name or ask an admin to remove the folder.",
-  "deploymentErrors.deploymentFilesNotRemoved": "The files of this deployment could not be removed, so it was kept. Ask an admin to check the permissions of its folder, then delete it again.",
+  "deploymentErrors.deploymentFilesNotRemoved": "The deployment was stopped but kept, because its files could not be removed. Ask an admin to check the permissions of its folder, then delete it again.",
   "VersionDiff.couldNotLoadTheChanges": "Could not load the changes.",
   "model.serviceNamesMustBeUnique": "Service names must be unique.",
   "model.enterAnImageSuchAs": "Enter an image such as nginx:1.27.",

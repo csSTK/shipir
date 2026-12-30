@@ -19,7 +19,7 @@ describe('describeDeploymentError', () => {
 
   it('says that a delete kept the deployment because its files could not be removed', () => {
     const error = new ApiError(409, 'x', 'DEPLOYMENT_FILES_NOT_REMOVED')
-    expect(describeDeploymentError(error, 'fallback')).toMatch(/could not be removed/i)
+    expect(describeDeploymentError(error, 'fallback')).toMatch(/stopped but kept.*could not be removed/i)
   })
 
   it('says that a stored compose or env file is too large, not the generic error', () => {

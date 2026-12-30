@@ -1,6 +1,6 @@
 # Code map: frontend domains
 
-- frontend/src/features/domains/{api.ts,api.test.tsx,index.ts,index.test.ts,domainErrors.ts}: managed proxy query and setup hooks, domain error texts, exports
+- frontend/src/features/domains/{api.ts,api.test.tsx,index.ts,index.test.ts,domainErrors.ts,domainErrors.test.ts}: managed proxy query and setup hooks, domain error texts, exports
 - frontend/src/features/domains/{DomainsPage.tsx,DomainsPage.css,DomainsPage.test.tsx,ProxySetupCard.tsx,ProxySetupCard.css}: `/environments/:id/domains` page with proxy setup card, ready state and pending-redeploy hint
 - frontend/src/features/domains/{ProxySettingsPanel.tsx,ProxySettingsPanel.css,ProxySettingsPanel.test.tsx,advancedMode.ts,advancedMode.test.tsx}: proxy settings panel and per-user Advanced mode switch
 - frontend/src/features/domains/certificates/{api.ts,certificateErrors.ts,CertificatesSection.tsx,CertificatesSection.css,CertificateDialog.tsx,CertificatesSection.test.tsx}: certificates: list, upload, renew, delete
