@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../shared/api/client.ts'
-import { useLoadDeploymentEnv, useUpdateDeployment, type EnvEntry, type ManagedDeploymentDetail } from './api.ts'
+import { useDeploymentVersions, useLoadDeploymentEnv, useUpdateDeployment, type EnvEntry, type ManagedDeploymentDetail } from './api.ts'
 import { EnvEditor, toPayload, validateEnv, YamlEditor } from './editor/index.ts'
 import { describeDeploymentError } from './deploymentErrors.ts'
 import { Button, Card } from '../../shared/ui/index.ts'
@@ -30,7 +30,13 @@ export function DeploymentContentPanel({
   /** null: values not opened, the server keeps the stored ones. */
   const [env, setEnv] = useState<EnvEntry[] | null>(null)
   const [error, setError] = useState<{ message: string; details?: string[] } | null>(null)
-  const [saved, setSaved] = useState(false)
+  const [savedInPanel, setSavedInPanel] = useState(false)
+  const versions = useDeploymentVersions(hostId, deployment.id)
+  // Versions are newest first. An undeployed newest version is the open draft; older undeployed rows are left over from earlier drafts.
+  // While the list is unknown (failed without data), nothing proves the draft was deployed, so a save keeps the message.
+  const newest = versions.data?.[0]
+  const draftOpen = newest !== undefined ? !newest.deployed : versions.isError
+  const saved = savedInPanel && draftOpen
   const gitManaged = deployment.source === 'GIT'
 
   useEffect(() => {
@@ -42,7 +48,7 @@ export function DeploymentContentPanel({
     setYaml(deployment.yaml)
     setEnv(null)
     setError(null)
-    setSaved(false)
+    setSavedInPanel(false)
     loadEnv.reset()
     setEditing(true)
   }
@@ -68,7 +74,7 @@ export function DeploymentContentPanel({
       {
         onSuccess: () => {
           setEditing(false)
-          setSaved(true)
+          setSavedInPanel(true)
         },
         onError: (err) =>
           setError({

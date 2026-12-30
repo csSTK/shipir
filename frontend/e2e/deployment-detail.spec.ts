@@ -146,6 +146,8 @@ test('operator edits the Compose file and variables of a deployment and saves a 
   mockCommon(api, 'OPERATOR')
   api.mock('GET', `${BASE}/s1/env`, { body: { entries: [{ key: 'TOKEN', value: 'secret' }] } })
   api.mock('PUT', `${BASE}/s1`, { body: deployment })
+  // the saved draft is the newest version: the message only shows while the newest version is undeployed
+  api.mock('GET', `${BASE}/s1/versions`, { body: [{ id: 'v3', source: 'MANUAL', commitSha: null, createdBy: 'ann', createdAt: '2026-10-03T10:00:00Z', current: false, deployed: false }, ...versions] })
 
   await page.goto('/environments/a/deployments/s1')
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
