@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { FileText, GitBranch, PackagePlus, Play, Square, Trash2 } from 'lucide-react'
 import { describeResourceError } from '../hosts/format.ts'
@@ -63,6 +63,11 @@ function EnvironmentDeployments({ id }: { id: string }) {
   const [removing, setRemoving] = useState<string | null>(null)
   const [removeVolumes, setRemoveVolumes] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  /** Managed deployment awaiting confirmation of its stop. */
+  const [stopping, setStopping] = useState<ManagedDeployment | null>(null)
+  const [stopError, setStopError] = useState<string | null>(null)
+  // Mirrors `stopping` for request callbacks, which may outlive the dialog they were started from.
+  const stoppingRef = useRef<ManagedDeployment | null>(null)
 
   // A row is only known to be unmanaged once both lists are there.
   const rows = useMemo(
@@ -75,19 +80,43 @@ function EnvironmentDeployments({ id }: { id: string }) {
   // Lists that keep their rows although the last refresh failed; a blocking error takes their place.
   const stale = loadError ? [] : lists.filter((q) => q.error !== null)
 
-  function run(kind: 'deploy' | 'stop', deployment: ManagedDeployment) {
+  function startDeploy(deployment: ManagedDeployment) {
     setNotice(null)
-    if (kind === 'deploy') {
-      deploy.mutate(deployment.id, {
-        onSuccess: (d) => setNotice({ tone: 'ok', text: t('DeploymentsPage.deploymentOfNameStartedId', { name: deployment.name, runId: d.runId }) }),
-        onError: (e) => setNotice({ tone: 'error', text: describeDeploymentError(e, t('DeploymentsPage.couldNotDeployName', { name: deployment.name })) }),
-      })
-    } else {
-      stop.mutate(deployment.id, {
-        onSuccess: () => setNotice({ tone: 'ok', text: t('DeploymentsPage.nameStopped', { name: deployment.name }) }),
-        onError: (e) => setNotice({ tone: 'error', text: describeDeploymentError(e, t('DeploymentsPage.couldNotStopName', { name: deployment.name })) }),
-      })
-    }
+    deploy.mutate(deployment.id, {
+      onSuccess: (d) => setNotice({ tone: 'ok', text: t('DeploymentsPage.deploymentOfNameStartedId', { name: deployment.name, runId: d.runId }) }),
+      onError: (e) => setNotice({ tone: 'error', text: describeDeploymentError(e, t('DeploymentsPage.couldNotDeployName', { name: deployment.name })) }),
+    })
+  }
+
+  function openStop(deployment: ManagedDeployment) {
+    setNotice(null)
+    setStopError(null)
+    stoppingRef.current = deployment
+    setStopping(deployment)
+  }
+
+  function closeStop() {
+    stoppingRef.current = null
+    setStopping(null)
+    setStopError(null)
+  }
+
+  function confirmStop() {
+    if (!stopping) return
+    const { id, name } = stopping
+    setStopError(null)
+    stop.mutate(id, {
+      onSuccess: () => {
+        closeStop()
+        setNotice({ tone: 'ok', text: t('DeploymentsPage.nameStopped', { name }) })
+      },
+      onError: (e) => {
+        const message = describeDeploymentError(e, t('DeploymentsPage.couldNotStopName', { name }))
+        // the error stays in the dialog while it is open; if it was closed meanwhile, it goes to the page notice
+        if (stoppingRef.current?.id === id) setStopError(message)
+        else setNotice({ tone: 'error', text: message })
+      },
+    })
   }
 
   function closeRemove() {
@@ -218,8 +247,8 @@ function EnvironmentDeployments({ id }: { id: string }) {
       if (r.managed.canOperate === false) return { menu: [details] }
       return {
         primary: [
-          { label: t('DeploymentsPage.deploy'), icon: Play, onSelect: () => run('deploy', r.managed!), disabled: busy },
-          { label: t('DeploymentsPage.stop'), icon: Square, onSelect: () => run('stop', r.managed!), disabled: busy },
+          { label: t('DeploymentsPage.deploy'), icon: Play, onSelect: () => startDeploy(r.managed!), disabled: busy },
+          { label: t('DeploymentsPage.stop'), icon: Square, onSelect: () => openStop(r.managed!), disabled: busy },
         ],
         menu: [details],
       }
@@ -287,6 +316,18 @@ function EnvironmentDeployments({ id }: { id: string }) {
       />
       {adding && <AddDeploymentDialog hostId={id} onClose={() => setAdding(false)} />}
       {adopting && <AdoptDeploymentDialog hostId={id} project={adopting} onClose={() => setAdopting(null)} />}
+      {stopping && (
+        <ConfirmDialog
+          title={t('DeploymentDetailPage.stopDeployment')}
+          confirmLabel={t('DeploymentDetailPage.stop')}
+          loading={stop.isPending}
+          error={stopError}
+          onConfirm={confirmStop}
+          open onOpenChange={(open) => !open && closeStop()}
+        >
+          <Trans t={t} i18nKey="DeploymentDetailPage.stopNameItsContainersAre" values={{ name: stopping.name }} components={{ strong: <strong /> }} />
+        </ConfirmDialog>
+      )}
       {removing && (
         <ConfirmDialog
           title={t('DeploymentsPage.removeDeployment')}

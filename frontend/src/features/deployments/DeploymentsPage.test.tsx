@@ -421,6 +421,99 @@ describe('DeploymentsPage', () => {
     })
   })
 
+  describe('stopping managed deployments', () => {
+    const managedShop = { id: 'm1', name: 'shop', status: 'RUNNING', source: 'FILE', lastDeployedAt: null, createdAt: 'x' }
+    /** Serves the list with one managed deployment (shop) and answers its stop with `stop`. */
+    function serveWithStop(stop: () => Promise<unknown>) {
+      apiFetch.mockImplementation((path: string, init?: { method?: string }) => {
+        if (path === '/auth/me') return Promise.resolve(me('OPERATOR'))
+        if (path === '/hosts') return Promise.resolve([{ id: 'h1', name: 'h', connectionType: 'LOCAL', host: null, port: null, tls: false, createdAt: 'x', tags: [], canOperate: true }])
+        if (path === '/hosts/h1/deployments') return Promise.resolve(deployments)
+        if (path === '/hosts/h1/managed-deployments') return Promise.resolve([managedShop])
+        if (path === '/hosts/h1/managed-deployments/m1/stop' && init?.method === 'POST') return stop()
+        return Promise.reject(new ApiError(404, 'x', 'NOT_FOUND'))
+      })
+    }
+
+    /** A stop request the test settles by hand. */
+    function pendingStop() {
+      const settle: { resolve?: (v: unknown) => void; reject?: (e: unknown) => void } = {}
+      const stop = vi.fn(() => new Promise((resolve, reject) => Object.assign(settle, { resolve, reject })))
+      return { stop, settle }
+    }
+
+    async function openStop() {
+      renderPage()
+      await screen.findByText('/srv/shop')
+      fireEvent.click(screen.getByRole('button', { name: 'Stop shop' }))
+      return screen.findByRole('dialog', { name: 'Stop deployment' })
+    }
+
+    const stopCalls = () => apiFetch.mock.calls.filter(([, init]) => (init as { method?: string } | undefined)?.method === 'POST')
+
+    it('asks for confirmation before stopping and sends the request only after it', async () => {
+      const stop = vi.fn(() => Promise.resolve({ ...managedShop, status: 'STOPPED' }))
+      serveWithStop(stop)
+      const dialog = await openStop()
+      expect(dialog).toHaveTextContent('Stop shop?')
+      expect(stop).not.toHaveBeenCalled()
+      expect(stopCalls()).toHaveLength(0)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(stop).toHaveBeenCalled())
+      expect(apiFetch).toHaveBeenCalledWith('/hosts/h1/managed-deployments/m1/stop', { method: 'POST' })
+      expect(await screen.findByRole('status')).toHaveTextContent('shop stopped.')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('cancel closes the dialog without sending anything', async () => {
+      const stop = vi.fn(() => Promise.resolve(managedShop))
+      serveWithStop(stop)
+      const dialog = await openStop()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(stop).not.toHaveBeenCalled()
+      expect(stopCalls()).toHaveLength(0)
+    })
+
+    it('shows a failed stop inside the dialog and keeps the dialog open', async () => {
+      serveWithStop(() => Promise.reject(new ApiError(502, 'x', 'COMPOSE_DOWN_FAILED', undefined, ['boom'])))
+      const dialog = await openStop()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Docker could not stop the deployment')
+      expect(screen.getByRole('dialog', { name: 'Stop deployment' })).toBeInTheDocument()
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('shows a failed stop as a notice naming the deployment when its dialog was closed while the request ran', async () => {
+      const { stop, settle } = pendingStop()
+      serveWithStop(stop)
+      const dialog = await openStop()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(stop).toHaveBeenCalled())
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      settle.reject?.(new ApiError(500, 'x', 'UNKNOWN_FAILURE'))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not stop shop.')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('disables Stop and Deploy of the row while a stop runs after the dialog was closed', async () => {
+      const { stop, settle } = pendingStop()
+      serveWithStop(stop)
+      const dialog = await openStop()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(stop).toHaveBeenCalled())
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Stop shop' })).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('button', { name: 'Deploy shop' })).toHaveAttribute('aria-disabled', 'true')
+      settle.resolve?.({ ...managedShop, status: 'STOPPED' })
+      await screen.findByRole('status')
+      expect(screen.getByRole('button', { name: 'Stop shop' })).not.toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('button', { name: 'Deploy shop' })).not.toHaveAttribute('aria-disabled', 'true')
+    })
+  })
+
   it('shows the source of managed deployments and opens details from the overflow menu', async () => {
     serve(
       [{ name: 'shop', containerCount: 1, runningCount: 1, status: 'RUNNING', workingDir: null, managed: true, managedDeploymentId: 'm1' }],
