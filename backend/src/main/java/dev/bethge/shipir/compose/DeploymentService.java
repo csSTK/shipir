@@ -399,11 +399,14 @@ public class DeploymentService {
 
     /**
      * Runs a compose command for the deployment with its stored profiles (and {@code services}, if any). Without profiles
-     * and services the plain execution overloads are used.
+     * and services the plain execution overloads are used. {@code down} always activates all profiles: the stored ones may
+     * have changed since the containers were started.
      */
     ComposeProcessResult runCompose(Deployment deployment, ComposeCommand command, DockerEndpoint endpoint,
                                     java.util.function.Consumer<String> onLine, Path overrideFile, List<String> services) {
-        ComposeOptions options = ComposeOptions.ofProfiles(deployment.getProfiles())
+        List<String> profiles = command == ComposeCommand.DOWN
+                ? List.of(ComposeOptions.ALL_PROFILES) : deployment.getProfiles();
+        ComposeOptions options = ComposeOptions.ofProfiles(profiles)
                 .withServices(services == null ? List.of() : services);
         // the deployment's own compose file (null = default compose.yaml; Git checkout file otherwise) also with an override on top
         Path composeFile = composeFileOf(deployment);

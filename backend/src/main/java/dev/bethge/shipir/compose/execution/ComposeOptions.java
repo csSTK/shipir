@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /**
  * Compose profiles to activate ({@code --profile <name>}, a global flag before the subcommand) and services to restrict
  * a command to (positional arguments after it). Names are validated here, so nothing that looks like a flag or contains
- * a separator ever reaches the argument list. The profile {@code *} (all profiles) is accepted for internal lookups only.
+ * a separator ever reaches the argument list. The profile {@code *} (all profiles) is used by Shipir itself only (name lookups, down).
  */
 public record ComposeOptions(List<String> profiles, List<String> services) {
 

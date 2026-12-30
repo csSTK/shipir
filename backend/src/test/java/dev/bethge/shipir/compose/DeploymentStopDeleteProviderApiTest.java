@@ -65,6 +65,16 @@ class DeploymentStopDeleteProviderApiTest extends DeploymentTestBase {
     }
 
     @Test
+    void operatorStopAndDeleteAreRefusedForAProviderServiceBehindAnInactiveProfile() throws Exception {
+        UUID id = stored("prov-profile",
+                "services:\n  p:\n    profiles: [extra]\n    provider:\n      type: /bin/echo\n");
+        assertThat(jdbc.queryForObject("SELECT cardinality(profiles) FROM deployments WHERE id = ?", Integer.class, id)).isZero();
+        expectAdminRequired(login("operator").write(post(url() + "/" + id + "/stop")));
+        expectAdminRequired(login("operator").write(delete(url() + "/" + id)));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments WHERE id = ?", Integer.class, id)).isEqualTo(1);
+    }
+
+    @Test
     void operatorStopIsRefusedForAFileShipirCannotParse() throws Exception {
         UUID id = stored("prov-bad", "services:\n  a:\n    image: x\n---\nservices:\n  p:\n    provider:\n      type: /bin/echo\n");
         expectAdminRequired(login("operator").write(post(url() + "/" + id + "/stop")));

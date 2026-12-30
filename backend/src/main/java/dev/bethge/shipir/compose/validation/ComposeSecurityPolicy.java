@@ -226,8 +226,8 @@ public class ComposeSecurityPolicy {
      * the file no longer names them: binds, and every volume that reaches the host's files (bind, overlay, block device,
      * network share, plugin). So a non-ADMIN run is refused while a container of this project has one; stopping the
      * deployment removes the containers. Fails closed if the host cannot be asked or a volume cannot be inspected.
-     * <p>Saving is refused too, not only running: stop runs {@code down} on the stored file without
-     * {@code --remove-orphans}, so the container of a service removed by a save would survive it.
+     * <p>Saving is refused too, because save and run share this check: the user learns at save time that the deployment has
+     * to be stopped first. The protection itself is the check before each run; saving starts no container.
      */
     private void requireNoServerMountAttached(UUID hostId, String deploymentName, DockerEndpoint endpoint) {
         List<String> attached = new ArrayList<>();

@@ -5,7 +5,8 @@ import java.util.List;
 /** The compose subcommands Shipir runs; fixed argument lists, never built from user input. */
 public enum ComposeCommand {
     UP("up", "-d", "--remove-orphans"),
-    DOWN("down"),
+    /** Also removes the project's containers of services that are no longer in the file. */
+    DOWN("down", "--remove-orphans"),
     DOWN_VOLUMES("down", "-v"),
     /** Up for single services: no {@code --remove-orphans}, which would remove every service not named. */
     UP_SERVICE("up", "-d"),

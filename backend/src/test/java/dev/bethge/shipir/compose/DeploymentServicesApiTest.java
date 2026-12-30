@@ -322,7 +322,9 @@ class DeploymentServicesApiTest extends DeploymentTestBase {
         mvc.perform(op.write(post(url() + "/" + id + "/stop"))).andExpect(status().isOk());
 
         assertThat(commands).containsExactly(ComposeCommand.UP, ComposeCommand.RESTART, ComposeCommand.DOWN);
-        assertThat(options).allSatisfy(o -> assertThat(o.profiles()).containsExactly("debug", "tools"));
+        assertThat(options.subList(0, 2)).allSatisfy(o -> assertThat(o.profiles()).containsExactly("debug", "tools"));
+        // down covers every profile, whatever is stored
+        assertThat(options.get(2).profiles()).containsExactly(ComposeOptions.ALL_PROFILES);
     }
 
     @Test

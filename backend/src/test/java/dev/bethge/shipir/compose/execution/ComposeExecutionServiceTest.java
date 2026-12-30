@@ -91,7 +91,7 @@ class ComposeExecutionServiceTest {
 
     @Test
     void buildsArgumentsForOtherCommands() {
-        assertThat(argsOf(ComposeCommand.DOWN)).endsWith(" down");
+        assertThat(argsOf(ComposeCommand.DOWN)).endsWith(" down --remove-orphans");
         assertThat(argsOf(ComposeCommand.PULL)).endsWith(" pull");
         assertThat(argsOf(ComposeCommand.CONFIG)).endsWith(" config --quiet");
     }
@@ -100,6 +100,19 @@ class ComposeExecutionServiceTest {
         List<String> lines = new ArrayList<>();
         service(Duration.ofSeconds(20)).execute(hostId, "web", cmd, local(), lines::add, null, null, options);
         return line(lines, "ARGS:");
+    }
+
+    @Test
+    void downOfAllProfilesPassesTheWildcardAsItsOwnArgumentAndRemovesOrphans() throws IOException {
+        Files.writeString(script, "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG:$a\"; done\n");
+        Path dir = files.deploymentDir(hostId, "web");
+        List<String> lines = new ArrayList<>();
+
+        service(Duration.ofSeconds(20)).execute(hostId, "web", ComposeCommand.DOWN, local(), lines::add, null, null,
+                ComposeOptions.ofProfiles(List.of(ComposeOptions.ALL_PROFILES)));
+
+        assertThat(lines).containsExactly("ARG:-p", "ARG:web", "ARG:--project-directory", "ARG:" + dir, "ARG:-f",
+                "ARG:" + dir.resolve("compose.yaml"), "ARG:--profile", "ARG:*", "ARG:down", "ARG:--remove-orphans");
     }
 
     @Test
@@ -304,7 +317,7 @@ class ComposeExecutionServiceTest {
         ComposeProcessResult result = service(Duration.ofSeconds(10))
                 .executeProject("legacy", ComposeCommand.DOWN, local(), line -> { });
 
-        assertThat(result.output()).contains("ARGS:-p legacy down");
+        assertThat(result.output()).contains("ARGS:-p legacy down --remove-orphans");
         assertThat(service(Duration.ofSeconds(10)).executeProject("legacy", ComposeCommand.DOWN_VOLUMES, local(), line -> { })
                 .output()).contains("ARGS:-p legacy down -v");
     }
