@@ -58,7 +58,7 @@ public class ContainerLogServiceImpl implements ContainerLogService {
         // the log call itself is asynchronous and would hide an unknown id, so check it first
         calls.call(hostId, endpoint, client -> client.inspectContainerCmd(containerId).exec());
         LineCallback callback = new LineCallback(timestamps, onLine, onEnd, maxLineLength);
-        return calls.call(hostId, endpoint, client -> {
+        return calls.stream(hostId, endpoint, client -> {
             var cmd = client.logContainerCmd(containerId).withStdOut(true).withStdErr(true)
                     .withFollowStream(true).withTimestamps(timestamps);
             if (since != null) {
@@ -73,7 +73,7 @@ public class ContainerLogServiceImpl implements ContainerLogService {
                               boolean timestamps, Consumer<LogLine> onLine, Consumer<Throwable> onEnd) {
         calls.call(hostId, endpoint, client -> client.inspectContainerCmd(containerId).exec());
         LineCallback callback = new LineCallback(timestamps, onLine, onEnd, maxLineLength);
-        return calls.call(hostId, endpoint, client -> {
+        return calls.stream(hostId, endpoint, client -> {
             var cmd = client.logContainerCmd(containerId).withStdOut(true).withStdErr(true)
                     .withFollowStream(false).withTimestamps(timestamps);
             if (since != null) {

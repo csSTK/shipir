@@ -67,7 +67,7 @@ class ContainerServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
-        when(manager.client(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         when(client.listContainersCmd().withShowAll(true).exec()).thenReturn(containers);
         return new ContainerServiceImpl(manager);
     }

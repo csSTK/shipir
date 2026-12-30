@@ -40,7 +40,7 @@ public class DockerEventServiceImpl implements DockerEventService {
         calls.call(hostId, endpoint, client -> client.pingCmd().exec());
         EventCallback callback = new EventCallback(onEvent, onEnd, error -> calls.translate(
                 error instanceof Exception e ? e : new RuntimeException(error)));
-        return calls.call(hostId, endpoint, client -> client.eventsCmd()
+        return calls.stream(hostId, endpoint, client -> client.eventsCmd()
                 .withEventTypeFilter(EventType.CONTAINER, EventType.IMAGE, EventType.NETWORK, EventType.VOLUME)
                 .exec(callback));
     }

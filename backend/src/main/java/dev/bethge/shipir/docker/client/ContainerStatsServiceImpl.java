@@ -1,6 +1,5 @@
 package dev.bethge.shipir.docker.client;
 
-import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.BlkioStatEntry;
 import com.github.dockerjava.api.model.CpuStatsConfig;
@@ -8,6 +7,8 @@ import com.github.dockerjava.api.model.MemoryStatsConfig;
 import com.github.dockerjava.api.model.StatisticNetworksConfig;
 import com.github.dockerjava.api.model.Statistics;
 import dev.bethge.shipir.docker.DockerEndpoint;
+import dev.bethge.shipir.docker.DockerErrorCode;
+import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.dto.ContainerStatsDto;
 import org.springframework.stereotype.Service;
@@ -19,7 +20,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -44,17 +45,11 @@ public class ContainerStatsServiceImpl implements ContainerStatsService {
         // the stats call is asynchronous and would hide an unknown id, so check it first
         calls.call(hostId, endpoint, client -> client.inspectContainerCmd(containerId).exec());
         StatsCallback callback = new StatsCallback(onSample, onEnd);
-        return calls.call(hostId, endpoint, client -> client.statsCmd(containerId).exec(callback));
+        return calls.stream(hostId, endpoint, client -> client.statsCmd(containerId).exec(callback));
     }
 
     @Override
     public ContainerStatsDto snapshot(UUID hostId, DockerEndpoint endpoint, String containerId) {
-        DockerClient client;
-        try {
-            client = calls.manager().client(hostId, endpoint);
-        } catch (Exception e) {
-            throw calls.translate(e);
-        }
         CompletableFuture<ContainerStatsDto> first = new CompletableFuture<>();
         ResultCallback.Adapter<Statistics> callback = new ResultCallback.Adapter<>() {
             @Override
@@ -67,15 +62,26 @@ public class ContainerStatsServiceImpl implements ContainerStatsService {
                 first.completeExceptionally(throwable); // reported to the caller, so no super (it logs at ERROR)
                 closeQuietly(this);
             }
+
+            @Override
+            public void onComplete() {
+                // a response without a sample would otherwise leave the waiting thread blocked for good
+                first.completeExceptionally(new DockerConnectionException(DockerErrorCode.INVALID_RESPONSE,
+                        "The Docker daemon returned no stats sample.", null));
+                super.onComplete();
+            }
         };
-        // on expiry only this stats stream is closed: evicting the shared client would kill the host's other streams
         try (callback) {
-            return calls.callWithDeadline(() -> {
+            return calls.call(hostId, endpoint, client -> {
                 client.statsCmd(containerId).withNoStream(true).exec(callback);
-                return first.get();
-            }, () -> closeQuietly(callback));
-        } catch (Exception e) {
-            throw calls.translate(e instanceof ExecutionException ee && ee.getCause() instanceof Exception cause ? cause : e);
+                try {
+                    return first.join();
+                } catch (CompletionException e) {
+                    throw e.getCause() instanceof RuntimeException cause ? cause : e;
+                }
+            });
+        } catch (IOException e) {
+            throw calls.translate(e);
         }
     }
 

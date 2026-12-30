@@ -41,7 +41,7 @@ class ContainerNetworkAttachRollbackTest {
         manager = mock(DockerHostConnectionManager.class);
         client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
 
         CreateContainerResponse created = mock(CreateContainerResponse.class);
         when(created.getId()).thenReturn("new1");

@@ -104,10 +104,8 @@ public class OneShotContainerServiceImpl implements OneShotContainerService {
                 throw new DockerConnectionException(DockerErrorCode.START_FAILED, "The container could not be started.", e);
             }
             // attached after the start: following the logs of a container that has not started ends at once
-            calls.call(hostId, endpoint, client -> {
-                client.logContainerCmd(id).withStdOut(true).withStdErr(true).withFollowStream(true).exec(collector);
-                return null;
-            });
+            calls.stream(hostId, endpoint, client -> client.logContainerCmd(id).withStdOut(true).withStdErr(true)
+                    .withFollowStream(true).exec(collector));
             boolean finished = awaitEnd(collector, spec);
             boolean timedOut = !finished;
             if (timedOut) {

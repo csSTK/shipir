@@ -63,7 +63,7 @@ class ResourceServicesTest {
     private static DockerHostConnectionManager managerWith(DockerClient client) {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         return manager;
     }
 

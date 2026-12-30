@@ -154,7 +154,7 @@ class OneShotContainerServiceTest {
             DockerHostConnectionManager manager = Mockito.mock(DockerHostConnectionManager.class);
             DockerClient client = Mockito.mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
             Mockito.when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
-            Mockito.when(manager.client(Mockito.any(), Mockito.any())).thenReturn(client);
+            DockerClientStubs.stubClient(manager, client);
             Mockito.when(client.inspectVolumeCmd("shipir-trivy-cache").exec().getLabels()).thenReturn(labels);
             OneShotContainerServiceImpl service = new OneShotContainerServiceImpl(manager, Mockito.mock(ImageService.class));
 

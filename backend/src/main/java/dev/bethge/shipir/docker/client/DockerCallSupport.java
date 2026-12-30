@@ -8,10 +8,14 @@ import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
+import dev.bethge.shipir.docker.DockerHostConnectionManager.CallClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.SSLException;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.nio.file.AccessDeniedException;
 import java.time.Duration;
@@ -41,18 +45,92 @@ class DockerCallSupport {
         return manager;
     }
 
-    /** Runs {@code call} on the cached client of {@code hostId}; evicts the client when the deadline expires. */
+    /**
+     * Runs {@code call} on a call client of {@code hostId}, closed (alone) when the deadline expires. Anything that
+     * outlives the call (a stream, an asynchronous exec) belongs in {@link #stream} or {@link #openStream}.
+     */
     <T> T call(UUID hostId, DockerEndpoint endpoint, Function<DockerClient, T> call) {
         return call(hostId, endpoint, Duration.ZERO, call);
     }
 
     /** Like {@link #call(UUID, DockerEndpoint, Function)} but the deadline is the read timeout plus {@code extra} (e.g. a stop grace period). */
     <T> T call(UUID hostId, DockerEndpoint endpoint, Duration extra, Function<DockerClient, T> call) {
-        try {
-            DockerClient client = manager.client(hostId, endpoint);
-            return callWithDeadline(extra, () -> call.apply(client), () -> manager.evict(hostId));
+        try (CallClient lent = manager.callClient(hostId, endpoint)) {
+            return callWithDeadline(extra, () -> call.apply(lent.client()), lent::discard);
         } catch (Exception e) {
             throw translate(e);
+        }
+    }
+
+    /** Starts an asynchronous call (follow, exec start) on the shared client of {@code hostId}, which no timeout closes. */
+    <T> T stream(UUID hostId, DockerEndpoint endpoint, Function<DockerClient, T> start) {
+        try {
+            return start.apply(manager.client(hostId, endpoint));
+        } catch (Exception e) {
+            throw translate(e);
+        }
+    }
+
+    /**
+     * Like {@link #call(UUID, DockerEndpoint, Duration, Function)} for a response body: the deadline covers opening it,
+     * the transport read timeout each later read, and the body's own client is closed with the returned stream.
+     */
+    InputStream openStream(UUID hostId, DockerEndpoint endpoint, Duration extra, Function<DockerClient, InputStream> open) {
+        CallClient lent = null;
+        try {
+            CallClient own = lent = manager.bodyClient(hostId, endpoint);
+            InputStream body = callWithDeadline(extra, () -> open.apply(own.client()), own::discard);
+            return new LentBody(body, own);
+        } catch (Exception e) {
+            if (lent != null) {
+                lent.close();
+            }
+            throw translate(e);
+        }
+    }
+
+    /**
+     * A response body on a client of its own. Closing a docker-java body reads the rest of it first, which waits for as
+     * long as the daemon keeps the response open. So an unfinished body loses its client before it is closed.
+     */
+    private static final class LentBody extends FilterInputStream {
+
+        private final CallClient lent;
+        private boolean ended;
+
+        LentBody(InputStream body, CallClient lent) {
+            super(body);
+            this.lent = lent;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int read = super.read();
+            ended |= read < 0;
+            return read;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            ended |= read < 0;
+            return read;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (ended) {
+                try (lent) {
+                    super.close();
+                }
+                return;
+            }
+            lent.discard();
+            try {
+                super.close();
+            } catch (IOException | RuntimeException e) {
+                log.debug("Closing an unfinished response body failed: {}", e.toString()); // its connection is gone
+            }
         }
     }
 
@@ -75,8 +153,8 @@ class DockerCallSupport {
         });
         try {
             return result.get(manager.readTimeout().plus(extra).toMillis(), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            abort.run();
+        } catch (TimeoutException | InterruptedException e) {
+            abort.run(); // the call may still be running
             throw e;
         } catch (ExecutionException e) {
             throw e.getCause() instanceof Exception cause ? cause : e;

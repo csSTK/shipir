@@ -62,7 +62,7 @@ public class VolumeArchiveServiceImpl implements VolumeArchiveService {
             return createHelper(client, volumeName, helperImage, true);
         });
         try {
-            InputStream raw = calls.call(hostId, endpoint, TRANSFER_EXTRA,
+            InputStream raw = calls.openStream(hostId, endpoint, TRANSFER_EXTRA,
                     client -> client.copyArchiveFromContainerCmd(helperId, MOUNT + "/.").exec());
             return new CleanupInputStream(new ContainerFileServiceImpl.LimitedInputStream(raw, maxBytes),
                     () -> removeHelper(hostId, endpoint, helperId));

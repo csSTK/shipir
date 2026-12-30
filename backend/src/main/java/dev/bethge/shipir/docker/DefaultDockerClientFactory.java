@@ -11,9 +11,16 @@ import org.apache.hc.client5.http.DnsResolver;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 
 /** Builds docker-java clients over the httpclient5 transport with the configured timeouts. */
 final class DefaultDockerClientFactory implements DockerClientFactory {
+
+    /**
+     * Transport idle timeout of call clients: longer than any call deadline, so it never cuts a call short. Response
+     * bodies read after a call returned use {@link #create}, i.e. the read timeout. Only TCP honors it.
+     */
+    private static final Duration CALL_IDLE_TIMEOUT = Duration.ofMinutes(10);
 
     private final DockerProperties properties;
     private final DnsResolver dns;
@@ -26,9 +33,19 @@ final class DefaultDockerClientFactory implements DockerClientFactory {
 
     @Override
     public DockerClient create(DockerEndpoint endpoint) {
+        return create(endpoint, properties.readTimeout());
+    }
+
+    @Override
+    public DockerClient createForCalls(DockerEndpoint endpoint) {
+        return create(endpoint, CALL_IDLE_TIMEOUT);
+    }
+
+    private DockerClient create(DockerEndpoint endpoint, Duration responseTimeout) {
         return switch (endpoint) {
-            case DockerEndpoint.Local local -> build(URI.create(local.socketPath()), null);
-            case DockerEndpoint.Tcp tcp -> buildTcp(tcpUri(tcp), tcp.tls() == null ? null : new PemSslConfig(tcp.tls()));
+            case DockerEndpoint.Local local -> build(URI.create(local.socketPath()), null, responseTimeout);
+            case DockerEndpoint.Tcp tcp -> buildTcp(tcpUri(tcp),
+                    tcp.tls() == null ? null : new PemSslConfig(tcp.tls()), responseTimeout);
         };
     }
 
@@ -45,10 +62,10 @@ final class DefaultDockerClientFactory implements DockerClientFactory {
     }
 
     /** TCP goes through the pinned transport: the name is resolved once, by {@code dns}, and TLS still verifies the name. */
-    private DockerClient buildTcp(URI dockerHost, SSLConfig sslConfig) {
+    private DockerClient buildTcp(URI dockerHost, SSLConfig sslConfig, Duration responseTimeout) {
         DockerClientConfig config = clientConfig(dockerHost);
         return DockerClientImpl.getInstance(config, new PinnedTcpDockerHttpClient(dockerHost, sslConfig,
-                properties.connectTimeout(), properties.readTimeout(), dns));
+                properties.connectTimeout(), responseTimeout, dns));
     }
 
     private static DockerClientConfig clientConfig(URI dockerHost) {
@@ -60,13 +77,13 @@ final class DefaultDockerClientFactory implements DockerClientFactory {
                 .build();
     }
 
-    private DockerClient build(URI dockerHost, SSLConfig sslConfig) {
+    private DockerClient build(URI dockerHost, SSLConfig sslConfig, Duration responseTimeout) {
         DockerClientConfig config = clientConfig(dockerHost);
         ApacheDockerHttpClient httpClient = new ApacheDockerHttpClient.Builder()
                 .dockerHost(config.getDockerHost())
                 .sslConfig(sslConfig)
                 .connectionTimeout(properties.connectTimeout())
-                .responseTimeout(properties.readTimeout())
+                .responseTimeout(responseTimeout)
                 .build();
         return DockerClientImpl.getInstance(config, httpClient);
     }

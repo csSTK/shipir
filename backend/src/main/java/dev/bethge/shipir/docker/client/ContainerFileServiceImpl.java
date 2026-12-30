@@ -113,7 +113,7 @@ public class ContainerFileServiceImpl implements ContainerFileService {
     }
 
     InputStream openArchive(UUID hostId, DockerEndpoint endpoint, String containerId, String path) {
-        return calls.call(hostId, endpoint, TRANSFER_EXTRA,
+        return calls.openStream(hostId, endpoint, TRANSFER_EXTRA,
                 client -> client.copyArchiveFromContainerCmd(containerId, path).exec());
     }
 

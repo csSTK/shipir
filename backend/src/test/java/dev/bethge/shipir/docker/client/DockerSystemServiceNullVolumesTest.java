@@ -25,7 +25,7 @@ class DockerSystemServiceNullVolumesTest {
         UUID id = UUID.randomUUID();
         DockerEndpoint endpoint = new DockerEndpoint.Local("unix:///x.sock");
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
-        when(manager.client(id, endpoint)).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         when(client.infoCmd().exec()).thenReturn(new Info());
         when(client.listContainersCmd().withShowAll(true).exec()).thenReturn(List.of());
         when(client.listVolumesCmd().exec().getVolumes()).thenReturn(null);

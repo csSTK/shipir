@@ -6,4 +6,12 @@ import com.github.dockerjava.api.DockerClient;
 interface DockerClientFactory {
 
     DockerClient create(DockerEndpoint endpoint);
+
+    /**
+     * A client for calls with an overall deadline of their own, which may be longer than the read timeout: same
+     * endpoint security, but a transport response timeout that does not cut such a call short.
+     */
+    default DockerClient createForCalls(DockerEndpoint endpoint) {
+        return create(endpoint);
+    }
 }

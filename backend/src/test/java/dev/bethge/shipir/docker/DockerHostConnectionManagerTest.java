@@ -76,4 +76,71 @@ class DockerHostConnectionManagerTest {
     void localEndpointUsesConfiguredSocket() {
         assertThat(manager.localEndpoint()).isEqualTo(new DockerEndpoint.Local("unix:///custom.sock"));
     }
+
+    @Test
+    void callClientIsNeverTheSharedOneAndIsReusedByTheNextCall() {
+        UUID id = UUID.randomUUID();
+        DockerClient shared = manager.client(id, endpoint);
+
+        DockerClient first;
+        try (var lent = manager.callClient(id, endpoint)) {
+            first = lent.client();
+        }
+
+        try (var lent = manager.callClient(id, endpoint)) {
+            assertThat(lent.client()).isSameAs(first).isNotSameAs(shared);
+        }
+    }
+
+    @Test
+    void concurrentCallsGetDifferentClientsAndDiscardClosesOnlyOne() throws IOException {
+        UUID id = UUID.randomUUID();
+        DockerClient shared = manager.client(id, endpoint);
+        var stuck = manager.callClient(id, endpoint);
+        var other = manager.callClient(id, endpoint);
+
+        stuck.discard();
+        stuck.close();
+
+        assertThat(stuck.client()).isNotSameAs(other.client());
+        verify(stuck.client()).close();
+        verify(other.client(), never()).close();
+        verify(shared, never()).close();
+        assertThat(manager.callClient(id, endpoint).client()).isNotSameAs(stuck.client());
+    }
+
+    @Test
+    void evictClosesSharedIdleAndLentClients() throws IOException {
+        UUID id = UUID.randomUUID();
+        DockerClient shared = manager.client(id, endpoint);
+        var lent = manager.callClient(id, endpoint);
+        var idle = manager.callClient(id, endpoint);
+        idle.close();
+
+        manager.evict(id);
+        lent.close();
+
+        for (DockerClient client : List.of(shared, lent.client(), idle.client())) {
+            verify(client).close();
+        }
+        assertThat(manager.callClient(id, endpoint).client()).isNotSameAs(idle.client());
+    }
+
+    @Test
+    void bodyClientIsNeverPooledOrSharedAndEvictClosesIt() throws IOException {
+        UUID id = UUID.randomUUID();
+        DockerClient shared = manager.client(id, endpoint);
+        var pooled = manager.callClient(id, endpoint);
+        pooled.close();
+
+        var body = manager.bodyClient(id, endpoint);
+        var open = manager.bodyClient(id, endpoint);
+        body.close();
+
+        assertThat(body.client()).isNotSameAs(shared).isNotSameAs(pooled.client()).isNotSameAs(open.client());
+        verify(body.client()).close();
+        assertThat(manager.callClient(id, endpoint).client()).isSameAs(pooled.client());
+        manager.evict(id);
+        verify(open.client()).close();
+    }
 }

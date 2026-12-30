@@ -39,7 +39,7 @@ class RemoveOperationsTest {
         manager = mock(DockerHostConnectionManager.class);
         client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofMillis(500));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
     }
 
     private static void assertCode(Throwable t, DockerErrorCode code) {

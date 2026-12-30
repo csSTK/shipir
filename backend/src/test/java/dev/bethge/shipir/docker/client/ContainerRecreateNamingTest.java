@@ -47,7 +47,7 @@ class ContainerRecreateNamingTest {
 
     private void stubRecreate(boolean running) {
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         InspectContainerResponse old = mock(InspectContainerResponse.class, Answers.RETURNS_DEEP_STUBS);
         when(old.getName()).thenReturn("/web");
         when(old.getState().getRunning()).thenReturn(running);

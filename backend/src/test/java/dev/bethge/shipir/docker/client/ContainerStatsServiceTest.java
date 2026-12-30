@@ -2,6 +2,8 @@ package dev.bethge.shipir.docker.client;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Statistics;
 import dev.bethge.shipir.docker.DockerConnectionException;
@@ -94,7 +96,7 @@ class ContainerStatsServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(1));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         when(client.inspectContainerCmd("gone").exec()).thenThrow(new NotFoundException("x"));
         when(client.statsCmd("gone")).thenThrow(new NotFoundException("x"));
         return new ContainerStatsServiceImpl(manager);
@@ -110,5 +112,26 @@ class ContainerStatsServiceTest {
                 .isInstanceOfSatisfying(DockerConnectionException.class, e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.NOT_FOUND));
         assertThatThrownBy(() -> service.snapshot(host, endpoint, "gone"))
                 .isInstanceOfSatisfying(DockerConnectionException.class, e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.NOT_FOUND));
+    }
+
+    @Test
+    void aStatsResponseThatEndsWithoutASampleFailsInsteadOfWaiting() {
+        DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
+        DockerClient client = mock(DockerClient.class);
+        StatsCmd cmd = mock(StatsCmd.class);
+        when(manager.readTimeout()).thenReturn(Duration.ofSeconds(5));
+        DockerClientStubs.stubClient(manager, client);
+        when(client.statsCmd("c1")).thenReturn(cmd);
+        when(cmd.withNoStream(true)).thenReturn(cmd);
+        when(cmd.exec(any())).thenAnswer(invocation -> {
+            ResultCallback<Statistics> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        });
+        var service = new ContainerStatsServiceImpl(manager);
+
+        assertThatThrownBy(() -> service.snapshot(UUID.randomUUID(), new DockerEndpoint.Local("unix:///x.sock"), "c1"))
+                .isInstanceOfSatisfying(DockerConnectionException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.INVALID_RESPONSE));
     }
 }

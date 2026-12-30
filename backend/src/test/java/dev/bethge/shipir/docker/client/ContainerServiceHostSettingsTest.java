@@ -42,7 +42,7 @@ class ContainerServiceHostSettingsTest {
     void setUp() {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         when(client.inspectContainerCmd("c1").exec()).thenReturn(old);
         service = new ContainerServiceImpl(manager);
     }

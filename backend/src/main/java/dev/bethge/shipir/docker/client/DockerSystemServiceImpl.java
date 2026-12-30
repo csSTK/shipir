@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -48,7 +49,8 @@ public class DockerSystemServiceImpl implements DockerSystemService {
 
     @Override
     public DiskUsageDto diskUsage(UUID hostId, DockerEndpoint endpoint) {
-        return calls.call(hostId, endpoint, DockerDiskUsageReader::read);
+        Duration extra = manager.diskUsageTimeout().minus(manager.readTimeout());
+        return calls.call(hostId, endpoint, extra, DockerDiskUsageReader::read);
     }
 
     private static DockerSystemInfoDto collectInfo(DockerClient client) {

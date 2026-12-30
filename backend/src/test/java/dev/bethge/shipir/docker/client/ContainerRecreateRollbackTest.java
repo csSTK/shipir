@@ -34,7 +34,7 @@ class ContainerRecreateRollbackTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
 
         InspectContainerResponse old = mock(InspectContainerResponse.class, Answers.RETURNS_DEEP_STUBS);
         when(old.getName()).thenReturn("/web");
@@ -112,7 +112,7 @@ class ContainerRecreateRollbackTest {
     private static void assertRecreateFailsWith(DockerClient client, DockerErrorCode expected) {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
 
         CreateContainerResponse created = mock(CreateContainerResponse.class);
         when(created.getId()).thenReturn("new1");
@@ -142,7 +142,7 @@ class ContainerRecreateRollbackTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
 
         InspectContainerResponse old = mock(InspectContainerResponse.class, Answers.RETURNS_DEEP_STUBS);
         when(old.getName()).thenReturn("/web");

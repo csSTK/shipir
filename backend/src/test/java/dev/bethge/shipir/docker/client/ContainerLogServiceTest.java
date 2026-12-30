@@ -85,7 +85,7 @@ class ContainerLogServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(1));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         when(client.inspectContainerCmd("gone").exec()).thenThrow(new NotFoundException("x"));
         var service = new ContainerLogServiceImpl(manager);
 
@@ -98,7 +98,7 @@ class ContainerLogServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(1));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         var cmd = mock(com.github.dockerjava.api.command.LogContainerCmd.class, Answers.RETURNS_SELF);
         when(client.logContainerCmd("web")).thenReturn(cmd);
         var service = new ContainerLogServiceImpl(manager);
@@ -118,7 +118,7 @@ class ContainerLogServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(1));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         var cmd = mock(com.github.dockerjava.api.command.LogContainerCmd.class, Answers.RETURNS_SELF);
         when(client.logContainerCmd("web")).thenReturn(cmd);
         var service = new ContainerLogServiceImpl(manager);
@@ -136,7 +136,7 @@ class ContainerLogServiceTest {
         DockerHostConnectionManager manager = mock(DockerHostConnectionManager.class);
         DockerClient client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
         when(manager.readTimeout()).thenReturn(Duration.ofSeconds(1));
-        when(manager.client(any(), any())).thenReturn(client);
+        DockerClientStubs.stubClient(manager, client);
         var cmd = mock(com.github.dockerjava.api.command.LogContainerCmd.class, Answers.RETURNS_SELF);
         when(client.logContainerCmd("web")).thenReturn(cmd);
         var service = new ContainerLogServiceImpl(manager);

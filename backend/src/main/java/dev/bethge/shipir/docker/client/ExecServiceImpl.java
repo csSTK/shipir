@@ -44,12 +44,11 @@ public class ExecServiceImpl implements ExecService {
         requireRunning(hostId, endpoint, containerId);
         StdinPipe stdin = new StdinPipe();
         SessionCallback callback = new SessionCallback(output, onEnd);
-        String execId = calls.call(hostId, endpoint, client -> {
-            String id = client.execCreateCmd(containerId).withAttachStdin(true).withAttachStdout(true)
-                    .withAttachStderr(true).withTty(true).withCmd(cmd.toArray(String[]::new)).exec().getId();
-            client.execStartCmd(id).withTty(true).withStdIn(stdin).exec(callback);
-            return id;
-        });
+        String execId = calls.call(hostId, endpoint, client -> client.execCreateCmd(containerId).withAttachStdin(true)
+                .withAttachStdout(true).withAttachStderr(true).withTty(true).withCmd(cmd.toArray(String[]::new)).exec()
+                .getId());
+        calls.stream(hostId, endpoint,
+                client -> client.execStartCmd(execId).withTty(true).withStdIn(stdin).exec(callback));
         Handle handle = new Handle(hostId, endpoint, execId, stdin, callback);
         handle.resize(cols, rows);
         return handle;
@@ -59,12 +58,9 @@ public class ExecServiceImpl implements ExecService {
     public ExecResult run(UUID hostId, DockerEndpoint endpoint, String containerId, List<String> cmd, Duration timeout) {
         requireRunning(hostId, endpoint, containerId);
         TailCollector collector = new TailCollector();
-        String execId = calls.call(hostId, endpoint, client -> {
-            String id = client.execCreateCmd(containerId).withAttachStdout(true).withAttachStderr(true).withTty(false)
-                    .withCmd(cmd.toArray(String[]::new)).exec().getId();
-            client.execStartCmd(id).exec(collector);
-            return id;
-        });
+        String execId = calls.call(hostId, endpoint, client -> client.execCreateCmd(containerId).withAttachStdout(true)
+                .withAttachStderr(true).withTty(false).withCmd(cmd.toArray(String[]::new)).exec().getId());
+        calls.stream(hostId, endpoint, client -> client.execStartCmd(execId).exec(collector));
         try {
             if (!collector.awaitCompletion(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 throw new DockerConnectionException(DockerErrorCode.TIMEOUT, "The command did not finish in time.", null);

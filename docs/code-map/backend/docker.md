@@ -1,7 +1,7 @@
 # Code map: backend docker
 
 - backend/src/main/java/dev/bethge/shipir/docker/{DockerEndpoint,DockerErrorCode,DockerConnectionException,DockerProperties}.java, backend/src/test/java/dev/bethge/shipir/docker/{DockerEndpointTest,DockerPropertiesTest}.java: own types: Local or Tcp(TLS material) endpoint, error codes, timeouts
-- backend/src/main/java/dev/bethge/shipir/docker/DockerHostConnectionManager.java, backend/src/test/java/dev/bethge/shipir/docker/DockerHostConnectionManagerTest.java: cached docker-java client per host id; the one-arg constructor (system DNS) is for tests only, ArchUnit forbids main code from using it
+- backend/src/main/java/dev/bethge/shipir/docker/DockerHostConnectionManager.java, backend/src/test/java/dev/bethge/shipir/docker/DockerHostConnectionManagerTest.java: shared client plus pooled call clients per host; one-arg constructor is test-only
 - backend/src/main/java/dev/bethge/shipir/docker/{DockerClientFactory,DefaultDockerClientFactory}.java, backend/src/test/java/dev/bethge/shipir/docker/DefaultDockerClientFactoryTest.java: package-private factory seam: Unix socket transport for Local, PinnedTcpDockerHttpClient with optional PEM TLS for Tcp
 - backend/src/main/java/dev/bethge/shipir/docker/PinnedTcpDockerHttpClient.java, backend/src/test/java/dev/bethge/shipir/docker/PinnedTcpTransportTest.java: docker-java transport for TCP daemons whose DNS lookup is validated and pinned, certificate still checked against the name
 - backend/src/main/java/dev/bethge/shipir/docker/tls/{PemSslConfig,TlsMaterialParser,TlsMaterialValidator}.java, backend/src/test/java/dev/bethge/shipir/docker/tls/{PemSslConfigTest,TestPki}.java: in-memory PEM (CA, client chain, RSA/EC key) to docker-java SSLConfig; invalid PEM gives INVALID_TLS_MATERIAL
@@ -34,4 +34,6 @@
 - backend/src/main/java/dev/bethge/shipir/docker/dto/{OneShotSpec,OneShotResult}.java: one-shot request (digest-pinned image, limits, socket flag, optional named volume) and result
 - backend/src/test/java/dev/bethge/shipir/docker/client/{OneShotContainerServiceTest,OneShotContainerServiceIntegrationTest}.java: spec and volume validation; real busybox runs incl. volume reuse
 - backend/src/test/java/dev/bethge/shipir/docker/client/ContainerCreateComposeLabelsTest.java: create and recreate blank the com.docker.compose.* and image-provided dev.bethge.shipir.* labels
+- backend/src/test/java/dev/bethge/shipir/docker/client/DockerCallDeadlineTest.java: fake daemon: a timed-out call leaves streams and other calls alone
+- backend/src/test/java/dev/bethge/shipir/docker/client/DockerClientStubs.java: stubs a mocked manager's shared and call client
 - backend/src/test/java/dev/bethge/shipir/docker/client/VolumeArchiveInUseTest.java: only the exact Shipir helper label value is skipped by the volume in-use check
