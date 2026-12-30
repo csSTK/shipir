@@ -48,7 +48,7 @@ function formatDate(iso: string | null): string {
   return iso ? formatDateTime(iso) : i18n.t('deployments:DeploymentDetailPage.never')
 }
 
-type Dialog = { kind: 'delete' } | { kind: 'stop' } | { kind: 'deploy'; draftId: string | null } | { kind: 'redeploy' } | { kind: 'update' } | { kind: 'rollback'; version: DeploymentVersion } | null
+type Dialog = { kind: 'delete' } | { kind: 'stop' } | { kind: 'deploy'; draftId: string | null; noHistory: boolean } | { kind: 'redeploy' } | { kind: 'update' } | { kind: 'rollback'; version: DeploymentVersion } | null
 
 /** `/environments/:id/deployments/:deploymentId`: status, actions, content and version history of a managed deployment. */
 export function DeploymentDetailPage() {
@@ -147,7 +147,11 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
   }
 
   const data = deployment.data
-  const hasDeployed = versions.data?.some((v) => v.deployed) ?? false
+  // Undefined while unknown (still loading, or the request failed without earlier data): not the same as never deployed.
+  const knownVersions = blockingError(versions) ? undefined : versions.data
+  const hasDeployed = knownVersions?.some((v) => v.deployed) ?? false
+  // After a failed refresh the cached list may be outdated, so it cannot prove that nothing was deployed.
+  const neverDeployed = !versions.error && knownVersions !== undefined && !hasDeployed
   const busy = deploy.isPending || redeploy.isPending || gitPull.isPending || pullUpdate.isPending || stop.isPending || rollback.isPending
 
   function startDeploy() {
@@ -160,10 +164,12 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
 
   function onDeployClick() {
     // A draft that will be snapshotted and a deployed version to compare with: confirm with the diff first.
-    const draft = versions.data?.find((v) => !v.deployed)
+    const draft = knownVersions?.find((v) => !v.deployed)
     const withDiff = draft !== undefined && hasDeployed
+    // Without a current history there may be changes nobody can see: ask instead of starting at once.
+    const noHistory = knownVersions === undefined || (versions.error !== null && !withDiff)
     // An ADMIN's deploy approves every file in the directory for later automatic runs: show them first.
-    if (withDiff || user?.role === 'ADMIN') setDialog({ kind: 'deploy', draftId: withDiff ? draft.id : null })
+    if (withDiff || noHistory || user?.role === 'ADMIN') setDialog({ kind: 'deploy', draftId: withDiff ? draft.id : null, noHistory })
     else startDeploy()
   }
 
@@ -296,8 +302,13 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
                 <Button
                   variant="secondary"
                   onClick={onPullUpdateClick}
-                  disabled={busy || !hasDeployed || contentEditing}
-                  title={contentEditing ? t('DeploymentDetailPage.saveOrCancelEditsFirst') : hasDeployed ? t('DeploymentDetailPage.pullNewerImagesAndRecreate') : t('DeploymentDetailPage.deployOnceFirst')}
+                  disabled={busy || versions.isPending || neverDeployed || contentEditing}
+                  title={
+                    contentEditing ? t('DeploymentDetailPage.saveOrCancelEditsFirst')
+                      : versions.isPending ? t('DeploymentDetailPage.loadingVersions')
+                        : neverDeployed ? t('DeploymentDetailPage.deployOnceFirst')
+                          : t('DeploymentDetailPage.pullNewerImagesAndRecreate')
+                  }
                 >
                   {pullUpdate.isPending ? t('DeploymentDetailPage.updating') : t('DeploymentDetailPage.pullUpdate')}
                 </Button>
@@ -427,7 +438,9 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
             </>
           }
         >
-          {dialog.draftId ? (
+          {dialog.noHistory ? (
+            <Trans t={t} i18nKey="DeploymentDetailPage.deployNameWithoutHistory" values={{ name: data.name }} components={{ strong: <strong /> }} />
+          ) : dialog.draftId ? (
             <Trans t={t} i18nKey="DeploymentDetailPage.deployNameWithTheseChanges" values={{ name: data.name }} components={{ strong: <strong /> }} />
           ) : (
             <Trans t={t} i18nKey="DeploymentDetailPage.deployNameThisApprovesTheFiles" values={{ name: data.name }} components={{ strong: <strong /> }} />

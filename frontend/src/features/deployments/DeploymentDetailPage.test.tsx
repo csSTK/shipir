@@ -414,6 +414,107 @@ describe('DeploymentDetailPage', () => {
     expect(await screen.findByRole('button', { name: 'Pull & update' })).toBeDisabled()
   })
 
+  const failVersions = () => new ApiError(500, 'boom', 'INTERNAL')
+
+  async function versionsFailed() {
+    await screen.findByText('Could not load the versions.', { exact: false })
+  }
+
+  it('asks for a plain confirmation before deploying when the versions could not be loaded', async () => {
+    const deploy = vi.fn(() => ({ runId: 'd-11', versionId: 'v3' }))
+    serve('OPERATOR', { [`GET ${BASE}/versions`]: failVersions, [`POST ${BASE}/deploy`]: deploy })
+    renderPage()
+    await versionsFailed()
+    fireEvent.click(await deployButton())
+    const dialog = await screen.findByRole('dialog', { name: 'Review before deploying' })
+    expect(dialog).toHaveTextContent('version history could not be loaded, so no diff can be shown')
+    expect(within(dialog).queryByTestId('diff-original')).not.toBeInTheDocument()
+    expect(deploy).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }))
+    expect(await screen.findByText('d-11')).toBeInTheDocument()
+  })
+
+  it('tells an ADMIN that no diff can be shown and still shows the extra files', async () => {
+    serve('ADMIN', { [`GET ${BASE}/versions`]: failVersions, [`GET ${BASE}/files`]: extraFiles })
+    renderPage()
+    await versionsFailed()
+    fireEvent.click(await deployButton())
+    const dialog = await screen.findByRole('dialog', { name: 'Review before deploying' })
+    expect(dialog).toHaveTextContent('no diff can be shown')
+    expect(await within(dialog).findByText('conf/extra.yaml')).toBeInTheDocument()
+  })
+
+  it('keeps Pull & update usable when the versions could not be loaded', async () => {
+    serve('OPERATOR', { [`GET ${BASE}/versions`]: failVersions, [`POST ${BASE}/pull-update`]: () => ({ runId: 'pu-9', versionId: 'v4' }) })
+    renderPage()
+    await versionsFailed()
+    const button = screen.getByRole('button', { name: 'Pull & update' })
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveAttribute('title', 'Deploy once first')
+    fireEvent.click(button)
+    expect(await screen.findByText('pu-9')).toBeInTheDocument()
+  })
+
+  it('does not claim the deployment was never deployed while the versions load', async () => {
+    serve('OPERATOR', { [`GET ${BASE}/versions`]: () => new Promise(() => {}) })
+    renderPage()
+    const button = await screen.findByRole('button', { name: 'Pull & update' })
+    expect(button).toBeDisabled()
+    expect(button).not.toHaveAttribute('title', 'Deploy once first')
+    expect(screen.getByRole('button', { name: 'Deploy' })).toBeDisabled()
+  })
+
+  it('still shows the diff when only a refresh of the versions fails', async () => {
+    let fail = false
+    serve('OPERATOR', { [`GET ${BASE}/versions`]: () => (fail ? failVersions() : versions) })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPage(client)
+    await screen.findByRole('list', { name: 'Versions' })
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] }))
+    await versionsFailed()
+    fireEvent.click(await deployButton())
+    expect(await screen.findByRole('dialog', { name: 'Deploy changes' })).toBeInTheDocument()
+  })
+
+  // Loads the versions once, then lets every refetch fail: the page keeps the cached list next to the error.
+  async function renderWithStaleVersions(cached: typeof versions, overrides: Record<string, Handler> = {}) {
+    let fail = false
+    serve('OPERATOR', { [`GET ${BASE}/versions`]: () => (fail ? failVersions() : cached), ...overrides })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPage(client)
+    await screen.findByRole('list', { name: 'Versions' })
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] }))
+    await versionsFailed()
+  }
+
+  it('asks before deploying when a refresh failed and the cached list has no draft', async () => {
+    const deploy = vi.fn(() => ({ runId: 'd-12', versionId: 'v3' }))
+    await renderWithStaleVersions(versions.slice(1), { [`POST ${BASE}/deploy`]: deploy })
+    fireEvent.click(await deployButton())
+    const dialog = await screen.findByRole('dialog', { name: 'Review before deploying' })
+    expect(dialog).toHaveTextContent('no diff can be shown')
+    expect(deploy).not.toHaveBeenCalled()
+  })
+
+  it('does not claim never deployed when a refresh failed and the cached list has only a draft', async () => {
+    await renderWithStaleVersions([versions[0]])
+    const button = screen.getByRole('button', { name: 'Pull & update' })
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveAttribute('title', 'Deploy once first')
+  })
+
+  it('asks without a diff when a refresh failed and there is no cached deployed version to compare with', async () => {
+    const deploy = vi.fn(() => ({ runId: 'd-13', versionId: 'v3' }))
+    await renderWithStaleVersions([versions[0]], { [`POST ${BASE}/deploy`]: deploy })
+    fireEvent.click(await deployButton())
+    const dialog = await screen.findByRole('dialog', { name: 'Review before deploying' })
+    expect(dialog).toHaveTextContent('no diff can be shown')
+    expect(within(dialog).queryByTestId('diff-original')).not.toBeInTheDocument()
+    expect(deploy).not.toHaveBeenCalled()
+  })
+
   it('hides Pull & update from viewers and for Git deployments', async () => {
     serve('VIEWER')
     renderPage()

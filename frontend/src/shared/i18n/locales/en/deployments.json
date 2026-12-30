@@ -696,6 +696,7 @@
   "PortainerImportFields.failed": "The import from Portainer failed.",
   "DeploymentDetailPage.reviewBeforeDeploying": "Review before deploying",
   "DeploymentDetailPage.deployNameThisApprovesTheFiles": "Deploy <strong>{{name}}</strong>? The running containers are replaced.",
+  "DeploymentDetailPage.deployNameWithoutHistory": "Deploy <strong>{{name}}</strong>? The version history could not be loaded, so no diff can be shown. The running containers are replaced.",
   "DeploymentDetailPage.reviewBeforeUpdating": "Review before updating",
   "DeploymentDetailPage.updateNameApprovesTheFiles": "Pull newer images for <strong>{{name}}</strong> and recreate it? The running containers are replaced.",
   "DeploymentDetailPage.reviewBeforeRedeploying": "Review before redeploying",

@@ -696,6 +696,7 @@
   "PortainerImportFields.failed": "Der Import aus Portainer ist fehlgeschlagen.",
   "DeploymentDetailPage.reviewBeforeDeploying": "Vor dem Deployen prüfen",
   "DeploymentDetailPage.deployNameThisApprovesTheFiles": "<strong>{{name}}</strong> deployen? Die laufenden Container werden ersetzt.",
+  "DeploymentDetailPage.deployNameWithoutHistory": "<strong>{{name}}</strong> deployen? Der Versionsverlauf konnte nicht geladen werden, deshalb kann kein Diff angezeigt werden. Die laufenden Container werden ersetzt.",
   "DeploymentDetailPage.reviewBeforeUpdating": "Vor dem Aktualisieren prüfen",
   "DeploymentDetailPage.updateNameApprovesTheFiles": "Neuere Images für <strong>{{name}}</strong> laden und neu erstellen? Die laufenden Container werden ersetzt.",
   "DeploymentDetailPage.reviewBeforeRedeploying": "Vor dem erneuten Deployen prüfen",
