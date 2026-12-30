@@ -9,7 +9,9 @@ import dev.bethge.shipir.compose.generator.model.VolumeMountSpec;
 import dev.bethge.shipir.compose.generator.model.VolumeSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.yaml.snakeyaml.Yaml;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -108,6 +110,57 @@ class ComposeGeneratorServiceTest {
         ComposeSpec spec = new ComposeSpec(
                 List.of(new ServiceSpec("app", "alpine", null, null, null, null, null, null, null, null)), null, null);
         assertThat(generator.generate(spec)).isEqualTo("services:\n  app:\n    image: alpine\n");
+    }
+
+    /** Strings that YAML 1.1 or Compose's parser would read as another type, or alter, if written carelessly. */
+    static final List<String> AMBIGUOUS_VALUES = List.of(
+            "0x1F", "0X1f", "-0x1F", "0o17", "0O17", "0b11", "-0b11", "017", "012", "08", "1_000", "+1_000", "-1_0",
+            "0x_1", "-_1", "0b-1", "0o-7", "42", "-42", "+42", "1.5", "1.", ".5", "-.5", "+.5e3", "1e3", "1E+3", "1_000.5", "._", "._e+1", "-._", "190:20:30", "1:30",
+            "1:30.5", ".inf", "-.Inf", "+.INF", ".nan", ".NaN", "2024-01-01", "2024-1-1", "2024-01-01T10:20:30Z",
+            "2024-01-01 10:20:30", "2001-12-14t21:59:43.10-05:00", "true", "False", "yes", "NO", "on", "Off", "y",
+            "n", "null", "Null", "~", "", "<<", "=", "- a", "a: b", "a #b", "*a", "&a", "!!str a", "{a}", "[a]",
+            "@a", "`a", "%a", "|", ">", " a ", "a\tb", "a\nb", "a\n");
+
+    static List<String> ambiguousValues() {
+        return AMBIGUOUS_VALUES;
+    }
+
+    static ComposeSpec valueSpec(String name, String value) {
+        return new ComposeSpec(List.of(new ServiceSpec(name, "alpine", List.of("echo", value), null, null,
+                List.of(new EnvVarSpec("VALUE", value, null)), null, null, Map.of("value", value), null)), null, null);
+    }
+
+    @ParameterizedTest
+    @MethodSource("ambiguousValues")
+    void ambiguousValuesStayStringsInEnvironmentLabelsAndCommand(String value) {
+        Map<String, Map<String, Map<String, Object>>> root = new Yaml().load(generator.generate(valueSpec("app", value)));
+        Map<String, Object> app = root.get("services").get("app");
+
+        assertThat(app.get("environment")).isEqualTo(Map.of("VALUE", value));
+        assertThat(app.get("labels")).isEqualTo(Map.of("value", value));
+        assertThat(app.get("command")).isEqualTo(List.of("echo", value));
+    }
+
+    @Test
+    void numberLikeLabelKeyStaysAString() {
+        ServiceSpec s = new ServiceSpec("app", "alpine", null, null, null, null, null, null, Map.of("0x1F", "a"), null);
+        Map<String, Map<String, Map<String, Object>>> root =
+                new Yaml().load(generator.generate(new ComposeSpec(List.of(s), null, null)));
+        assertThat(root.get("services").get("app").get("labels")).isEqualTo(Map.of("0x1F", "a"));
+    }
+
+    @Test
+    void veryLongNumberLikeStringsDoNotOverflowTheStack() {
+        String value = "1" + ":1".repeat(200_000);
+        ServiceSpec s = valueSpec("app", value).services().getFirst();
+        Map<String, Map<String, Map<String, Object>>> root =
+                new Yaml().load(generator.generate(new ComposeSpec(List.of(s), null, null)));
+        assertThat(root.get("services").get("app").get("environment")).isEqualTo(Map.of("VALUE", value));
+
+        // Validation keeps label keys and names too short for this, so the checker is called directly.
+        var checker = new ComposeGeneratorService.TypedScalarQuotingChecker();
+        assertThat(checker.needToQuoteName(value)).isTrue();
+        assertThat(checker.needToQuoteValue(value)).isTrue();
     }
 
     @Test

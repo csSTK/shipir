@@ -13,8 +13,10 @@ import dev.bethge.shipir.compose.generator.model.ServiceSpec;
 import dev.bethge.shipir.compose.generator.model.VolumeMountSpec;
 import dev.bethge.shipir.compose.generator.model.VolumeSpec;
 import org.springframework.stereotype.Service;
+import tools.jackson.dataformat.yaml.YAMLFactory;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 import tools.jackson.dataformat.yaml.YAMLWriteFeature;
+import tools.jackson.dataformat.yaml.util.StringQuotingChecker;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -51,7 +53,9 @@ public class ComposeGeneratorService {
     /** Only used for the syntax checks of PathValidationUtil; the real deployment directory is not known here. */
     private static final Path SYNTAX_BASE = Path.of("").toAbsolutePath();
 
-    private final YAMLMapper yaml = YAMLMapper.builder()
+    private final YAMLMapper yaml = YAMLMapper.builder(YAMLFactory.builder()
+                    .stringQuotingChecker(new TypedScalarQuotingChecker())
+                    .build())
             .disable(YAMLWriteFeature.WRITE_DOC_START_MARKER)
             .enable(YAMLWriteFeature.MINIMIZE_QUOTES)
             .enable(YAMLWriteFeature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS)
@@ -485,6 +489,35 @@ public class ComposeGeneratorService {
     private String mountString(VolumeMountSpec v) {
         String source = isBind(v.source()) && !v.source().startsWith("./") && !v.source().equals(".") ? "./" + v.source() : v.source();
         return source + ":" + v.target() + (v.readOnly() ? ":ro" : "");
+    }
+
+    /**
+     * Jackson's default leaves some strings plain that YAML parsers read as another type (0x1F, 1_000, 1:30,
+     * 2024-01-01, .inf), so Compose would pass a different value to the container. Those are quoted too.
+     */
+    static final class TypedScalarQuotingChecker extends StringQuotingChecker.Default {
+
+        /** Matched without underscores, which parsers drop from numbers (-_1 is -1). */
+        // Possessive: a backtracking repeated group recurses once per repetition and overflows the stack.
+        private static final Pattern NUMBER = Pattern.compile(
+                "[-+]?(0[xXoObB][-+]?[0-9a-fA-F]+|(\\.[0-9]+|[0-9]++(:[0-9]++)*+(\\.[0-9]*)?)([eE][-+]?[0-9]+)?)");
+        private static final Pattern TIMESTAMP = Pattern.compile("[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \\t].*)?");
+        private static final Pattern SPECIAL = Pattern.compile("[-+]?\\.((?i:inf|nan)|_++([eE][-+]?[0-9_]+)?)|<<|=");
+
+        @Override
+        public boolean needToQuoteName(String name) {
+            return super.needToQuoteName(name) || isTyped(name);
+        }
+
+        @Override
+        public boolean needToQuoteValue(String value) {
+            return super.needToQuoteValue(value) || isTyped(value);
+        }
+
+        private static boolean isTyped(String s) {
+            return NUMBER.matcher(s.replace("_", "")).matches() || TIMESTAMP.matcher(s).matches()
+                    || SPECIAL.matcher(s).matches();
+        }
     }
 
     /** A literal dollar sign must be doubled so Compose does not interpolate it. */
