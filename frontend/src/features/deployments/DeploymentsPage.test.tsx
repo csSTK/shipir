@@ -41,8 +41,9 @@ function Where() {
 }
 
 function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/environments/h1/deployments']}>
         <Routes>
           <Route path="/environments/:id/deployments" element={<DeploymentsPage />} />
@@ -52,6 +53,7 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
 
 function names() {
@@ -474,6 +476,90 @@ describe('DeploymentsPage', () => {
     renderPage()
     const badge = await screen.findByRole('link', { name: 'Medium 7, 7 vulnerabilities in shop, open the vulnerability report' })
     expect(badge).toHaveAttribute('href', '/environments/h1/vulnerabilities?deployment=s1')
+  })
+
+  describe('managed list not available', () => {
+    type Answer = () => Promise<unknown>
+    const ok = (body: unknown): Answer => () => Promise.resolve(body)
+    const fail: Answer = () => Promise.reject(new ApiError(500, 'x', 'INTERNAL_ERROR'))
+    const managedShop = { id: 'm1', name: 'shop', status: 'RUNNING', source: 'FILE', lastDeployedAt: null, createdAt: 'x' }
+
+    /** An ADMIN whose two lists answer as `answers` says at the time of the call. */
+    function serveLists(answers: { live: Answer; managed: Answer }) {
+      apiFetch.mockImplementation((path: string) => {
+        if (path === '/auth/me') return Promise.resolve(me('ADMIN'))
+        if (path === '/hosts') return Promise.resolve([{ id: 'h1', name: 'h', canOperate: true }])
+        if (path === '/hosts/h1/deployments') return answers.live()
+        if (path === '/hosts/h1/managed-deployments') return answers.managed()
+        return Promise.reject(new ApiError(404, 'x', 'NOT_FOUND'))
+      })
+    }
+    const calls = (path: string) => apiFetch.mock.calls.filter(([p]) => p === path).length
+    const expectNoRowActions = () => {
+      expect(screen.queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument()
+    }
+
+    it('shows an error without Adopt or Remove when the managed list fails, and retries only that list', async () => {
+      const answers = { live: ok(deployments), managed: fail }
+      serveLists(answers)
+      renderPage()
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+      await screen.findByRole('button', { name: 'Add deployment' })
+      expect(screen.queryByRole('table')).not.toBeInTheDocument()
+      expectNoRowActions()
+      answers.managed = ok([managedShop])
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByRole('button', { name: 'Deploy shop' })).toBeInTheDocument()
+      expect(calls('/hosts/h1/deployments')).toBe(1)
+      expect(calls('/hosts/h1/managed-deployments')).toBe(2)
+    })
+
+    it('keeps loading without Adopt or Remove while the managed list is pending', async () => {
+      serveLists({ live: ok(deployments), managed: () => new Promise(() => {}) })
+      renderPage()
+      await screen.findByRole('button', { name: 'Add deployment' })
+      expect(screen.getByRole('status', { name: 'Loading deployments' })).toBeInTheDocument()
+      expect(screen.queryByRole('table')).not.toBeInTheDocument()
+      expectNoRowActions()
+    })
+
+    it('retries both lists when both failed', async () => {
+      const answers = { live: fail, managed: fail }
+      serveLists(answers)
+      renderPage()
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      await waitFor(() => expect(calls('/hosts/h1/managed-deployments')).toBe(1))
+      answers.live = ok(deployments)
+      answers.managed = ok([managedShop])
+      fireEvent.click(retry)
+      expect(await screen.findByText('/srv/shop')).toBeInTheDocument()
+      expect(calls('/hosts/h1/deployments')).toBe(2)
+      expect(calls('/hosts/h1/managed-deployments')).toBe(2)
+    })
+
+    it('keeps the rows and offers a retry when a later refresh fails', async () => {
+      const answers = { live: ok(deployments), managed: ok([managedShop]) }
+      serveLists(answers)
+      const client = renderPage()
+      await screen.findByText('/srv/shop')
+      answers.managed = fail
+      await client.refetchQueries({ queryKey: ['hosts', 'h1', 'managed-deployments'] })
+      expect(await screen.findByText(/Could not refresh/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Deploy shop' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove shop' })).not.toBeInTheDocument()
+      answers.managed = ok([managedShop])
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(screen.queryByText(/Could not refresh|Trying again/)).not.toBeInTheDocument())
+    })
+
+    it('offers no Adopt or Remove for a project the live list calls managed', async () => {
+      serveLists({ live: ok([{ ...deployments[0], managed: true, managedDeploymentId: 'gone' }, deployments[1]]), managed: ok([]) })
+      renderPage()
+      expect(await screen.findByRole('button', { name: 'Remove blog' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Adopt shop' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove shop' })).not.toBeInTheDocument()
+    })
   })
 
   it('does not request the summary while the environment has scanning off', async () => {

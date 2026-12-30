@@ -5,7 +5,7 @@ import { describeResourceError } from '../hosts/format.ts'
 import { useHosts } from '../hosts/api.ts'
 import { useCurrentUser } from '../auth/index.ts'
 import { SeverityBadge, useVulnerabilitySummary } from '../vulnerabilities/index.ts'
-import { Checkbox, Badge, Button, ConfirmDialog, PageHeader, ResourceTable, type MenuEntry, type ResourceColumn, type RowActions } from '../../shared/ui/index.ts'
+import { Checkbox, Badge, blockingError, Button, ConfirmDialog, PageHeader, ResourceTable, StaleNotice, type MenuEntry, type ResourceColumn, type RowActions } from '../../shared/ui/index.ts'
 import {
   useDeployDeployment,
   useManagedDeployments,
@@ -64,10 +64,16 @@ function EnvironmentDeployments({ id }: { id: string }) {
   const [removeVolumes, setRemoveVolumes] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
 
+  // A row is only known to be unmanaged once both lists are there.
   const rows = useMemo(
-    () => (live.data ? joinRows(live.data, managed.data ?? []) : undefined),
+    () => (live.data && managed.data ? joinRows(live.data, managed.data) : undefined),
     [live.data, managed.data],
   )
+  const lists = [live, managed]
+  const failed = lists.filter((q) => blockingError(q) !== null)
+  const loadError = failed[0]?.error
+  // Lists that keep their rows although the last refresh failed; a blocking error takes their place.
+  const stale = loadError ? [] : lists.filter((q) => q.error !== null)
 
   function run(kind: 'deploy' | 'stop', deployment: ManagedDeployment) {
     setNotice(null)
@@ -220,7 +226,7 @@ function EnvironmentDeployments({ id }: { id: string }) {
     }
     if (!canWriteHost) return { menu: [details] }
     return {
-      primary: r.live
+      primary: r.live && !r.live.managed
         ? [
             { label: t('DeploymentsPage.adopt'), icon: PackagePlus, onSelect: () => setAdopting(r.name) },
             {
@@ -267,9 +273,17 @@ function EnvironmentDeployments({ id }: { id: string }) {
         rowActions={rowActions}
         rowLabel={(r) => r.name}
         emptyMessage={t('DeploymentsPage.noDeploymentsInThisEnvironment')}
-        isPending={live.isPending}
-        error={live.error ? describeResourceError(live.error) : null}
-        onRetry={() => void live.refetch()}
+        isPending={live.isPending || managed.isPending}
+        error={loadError ? describeResourceError(loadError) : null}
+        onRetry={() => failed.forEach((q) => void q.refetch())}
+      />
+      <StaleNotice
+        query={{
+          error: stale[0]?.error ?? null,
+          data: stale,
+          isFetching: stale.some((q) => q.isFetching),
+          refetch: () => Promise.all(stale.map((q) => q.refetch())),
+        }}
       />
       {adding && <AddDeploymentDialog hostId={id} onClose={() => setAdding(false)} />}
       {adopting && <AdoptDeploymentDialog hostId={id} project={adopting} onClose={() => setAdopting(null)} />}
