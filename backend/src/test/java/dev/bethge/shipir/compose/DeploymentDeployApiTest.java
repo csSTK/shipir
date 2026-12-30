@@ -81,7 +81,7 @@ class DeploymentDeployApiTest extends DeploymentTestBase {
         assertThat(jdbc.queryForObject("SELECT last_deployed_at FROM deployments WHERE id = ?::uuid",
                 java.sql.Timestamp.class, id)).isNotNull();
         assertThat(jdbc.queryForObject("SELECT current_version_id FROM deployments WHERE id = ?::uuid", UUID.class, id))
-                .isEqualTo(jdbc.queryForObject("SELECT id FROM deployment_versions ORDER BY created_at DESC LIMIT 1",
+                .isEqualTo(jdbc.queryForObject("SELECT id FROM deployment_versions ORDER BY seq DESC LIMIT 1",
                         UUID.class));
         assertThat(commands).contains(ComposeCommand.UP);
         assertThat(streamed).containsExactly("Container web  Starting", "Container web  Started");

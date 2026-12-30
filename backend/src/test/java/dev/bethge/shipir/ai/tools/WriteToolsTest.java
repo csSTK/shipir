@@ -494,7 +494,7 @@ class WriteToolsTest {
         assertThat(stop.error()).as(stop.content()).isFalse();
         assertAuditedViaAi("DEPLOYMENT_STOP", Role.OPERATOR);
 
-        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? ORDER BY created_at LIMIT 1",
+        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? ORDER BY seq LIMIT 1",
                 UUID.class, deploymentId);
         ToolResult rollback = confirmed("rollback_deployment", "{\"hostId\":\"" + hostId + "\",\"deploymentId\":\"" + deploymentId
                 + "\",\"versionId\":\"" + version + "\"}", Role.OPERATOR);

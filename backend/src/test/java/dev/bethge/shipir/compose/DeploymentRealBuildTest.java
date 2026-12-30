@@ -163,7 +163,7 @@ class DeploymentRealBuildTest {
         assertThat(content()).isEqualTo(SECOND);
 
         UUID firstVersion = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? "
-                + "AND commit_sha = ? AND deploy_succeeded_at IS NOT NULL ORDER BY created_at LIMIT 1", UUID.class, id, FIRST);
+                + "AND commit_sha = ? AND deploy_succeeded_at IS NOT NULL ORDER BY seq LIMIT 1", UUID.class, id, FIRST);
         SystemScope.call(() -> runs.rollback(hostId, id, firstVersion, "admin"));
         awaitResult("DEPLOYMENT_ROLLBACK_RESULT", "SUCCESS");
         assertThat(content()).isEqualTo(FIRST);

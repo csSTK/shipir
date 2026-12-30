@@ -59,7 +59,7 @@ class DeploymentCurrentVersionApiTest extends DeploymentTestBase {
 
     private UUID latestVersion(String id, String where) {
         return jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ?::uuid AND " + where
-                + " ORDER BY created_at DESC LIMIT 1", UUID.class, id);
+                + " ORDER BY seq DESC LIMIT 1", UUID.class, id);
     }
 
     @Test
@@ -95,6 +95,25 @@ class DeploymentCurrentVersionApiTest extends DeploymentTestBase {
         UUID second = latestVersion(id, "deployed_at IS NOT NULL");
         assertThat(second).isNotEqualTo(first);
         assertThat(currentIds(admin, id)).containsExactly(second.toString());
+    }
+
+    @Test
+    void currentVersionAndHistoryOrderIgnoreAClockThatSteppedBack() throws Exception {
+        Login admin = login("admin");
+        String id = create(admin);
+        run(admin, "/deploy", id);
+        UUID first = latestVersion(id, "deployed_at IS NOT NULL");
+        edit(admin, id, YAML_B);
+        run(admin, "/deploy", id);
+        UUID second = latestVersion(id, "deployed_at IS NOT NULL");
+
+        jdbc.update("UPDATE deployment_versions SET created_at = created_at - interval '1 day' WHERE id <> ?", first);
+
+        assertThat(currentIds(admin, id)).containsExactly(second.toString());
+        String body = mvc.perform(get(url() + "/" + id + "/versions").session(admin.session()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        List<String> ids = JsonPath.read(body, "$[*].id");
+        assertThat(ids.indexOf(second.toString())).isLessThan(ids.indexOf(first.toString()));
     }
 
     @Test

@@ -645,7 +645,7 @@ class ProxyApiTest {
     }
 
     private String latestVersionYaml() {
-        return jdbc.queryForObject("SELECT yaml_content FROM deployment_versions ORDER BY created_at DESC LIMIT 1",
+        return jdbc.queryForObject("SELECT yaml_content FROM deployment_versions ORDER BY seq DESC LIMIT 1",
                 String.class);
     }
 
@@ -667,7 +667,7 @@ class ProxyApiTest {
         runProxy("/deploy");
         storeUnpinnedCompose();
         upFiles.clear();
-        UUID first = jdbc.queryForObject("SELECT id FROM deployment_versions ORDER BY created_at LIMIT 1", UUID.class);
+        UUID first = jdbc.queryForObject("SELECT id FROM deployment_versions ORDER BY seq LIMIT 1", UUID.class);
 
         runProxy("/versions/" + first + "/rollback");
 

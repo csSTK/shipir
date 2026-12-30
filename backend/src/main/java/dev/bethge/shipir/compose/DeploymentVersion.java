@@ -53,6 +53,10 @@ public class DeploymentVersion {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** Assigned by the database on insert; orders the history, unlike {@link #createdAt}. Only used in queries. */
+    @Column(name = "seq", insertable = false, updatable = false)
+    private Long seq;
+
     protected DeploymentVersion() {
     }
 

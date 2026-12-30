@@ -360,7 +360,7 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
 
         Login admin = login("admin");
         UUID id = adminDeployed("ok", yaml);
-        UUID versionId = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? ORDER BY created_at LIMIT 1", UUID.class, id);
+        UUID versionId = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? ORDER BY seq LIMIT 1", UUID.class, id);
         for (String path : List.of("/deploy", "/start", "/services/x/up", "/services/x/restart", "/services/x/pull",
                 "/pull-update", "/versions/" + versionId + "/rollback")) {
             mvc.perform(op.write(post(url() + "/" + id + path).contentType(APPLICATION_JSON)))

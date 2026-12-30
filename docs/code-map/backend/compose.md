@@ -1,6 +1,6 @@
 # Code map: backend compose
 
-- backend/src/main/java/dev/bethge/shipir/compose/{Deployment,DeploymentVersion,DeploymentStatus,DeploymentSource,VersionSource,DeploymentRepository,DeploymentVersionRepository}.java: deployments and deployment_versions entities (version = YAML plus encrypted .env, immutable once deployed), enums, repositories
+- backend/src/main/java/dev/bethge/shipir/compose/{Deployment,DeploymentVersion,DeploymentStatus,DeploymentSource,VersionSource,DeploymentRepository,DeploymentVersionRepository}.java, backend/src/test/java/dev/bethge/shipir/compose/DeploymentVersionRepositoryTest.java: deployments and versions (YAML plus encrypted .env, fixed once deployed, ordered by seq), enums, repositories
 - backend/src/main/java/dev/bethge/shipir/compose/{DeploymentService,DeploymentException,EnvFile,DeploymentProperties}.java, backend/src/test/java/dev/bethge/shipir/compose/{EnvFileTest,DeploymentTestBase,DeploymentApiTest,DeploymentNoEncryptionKeyTest}.java: managed-deployment CRUD (files written and validated, rolled back on failure), env parse/render (COMPOSE_*/DOCKER_* keys refused), stacks base dir
 - backend/src/test/java/dev/bethge/shipir/compose/DeploymentReservedEnvKeysApiTest.java: COMPOSE_*/DOCKER_* .env keys refused on save, adopt and Git; run refuses stored ones
 - backend/src/main/java/dev/bethge/shipir/compose/{ManagedDeploymentIndex,DeploymentDirectoryAdapter}.java: adapters implementing host's ManagedDeploymentLookup and permission's DeploymentDirectory ports
@@ -50,6 +50,6 @@
 - backend/src/test/java/dev/bethge/shipir/compose/template/{TemplateCatalogTest,TemplateApiTest,TemplateDataPathsTest}.java: bundled file validity, pinned images, every spec accepted by the generator, data paths mounted writable
 - backend/src/main/java/dev/bethge/shipir/compose/portainer/{PortainerImportService,PortainerClient,PortainerException}.java, backend/src/main/java/dev/bethge/shipir/compose/portainer/dto/*, backend/src/main/java/dev/bethge/shipir/compose/portainer/web/PortainerImportController.java: Portainer stack import (nothing stored, egress-guarded, token never logged)
 - backend/src/test/java/dev/bethge/shipir/compose/portainer/{PortainerImportApiTest,PortainerClientTest,PortainerEgressTest}.java: stub Portainer on JDK HttpServer, TLS failure mapping, egress denials
-- backend/src/main/resources/db/migration/V{3,4,13,14,15,16,24,29,34,35,37,38,39,43}__*.sql: Flyway migrations for deployments, deployment_versions, Git/auto-update state, profiles, uptime checks, graph hash and system_managed
+- backend/src/main/resources/db/migration/V{3,4,13,14,15,16,24,29,34,35,37,38,39,43,49}__*.sql: Flyway migrations for deployments, deployment_versions, Git/auto-update state, profiles, uptime checks, graph hash and system_managed
 - backend/src/test/java/dev/bethge/shipir/compose/ApiTokenApiTest.java: personal API token auth end to end (no CSRF/session, role cap, revocation, throttle, setup gate)
 - backend/src/test/java/dev/bethge/shipir/compose/DeploymentRemovalApiTest.java: delete with undeletable files, create refused over a non-empty directory

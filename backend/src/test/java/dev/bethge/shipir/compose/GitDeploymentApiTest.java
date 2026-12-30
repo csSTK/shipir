@@ -188,7 +188,7 @@ class GitDeploymentApiTest extends DeploymentTestBase {
 
     private List<String> versionShas(String id) {
         return jdbc.queryForList("SELECT coalesce(commit_sha, 'none') FROM deployment_versions WHERE deployment_id = ?::uuid "
-                + "ORDER BY created_at, id", String.class, id);
+                + "ORDER BY seq", String.class, id);
     }
 
     @Test
@@ -924,7 +924,7 @@ class GitDeploymentApiTest extends DeploymentTestBase {
         String id = createGit(admin, "gitdeployment", credential(TOKEN));
         mvc.perform(admin.write(post(url() + "/" + id + "/deploy"))).andExpect(status().isAccepted());
         awaitResults(1);
-        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE commit_sha = ? ORDER BY created_at LIMIT 1",
+        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE commit_sha = ? ORDER BY seq LIMIT 1",
                 UUID.class, head());
         Path store = files.deploymentDir(hostId, "gitdeployment").getParent().getParent()
                 .resolve(".git-store").resolve(hostId.toString()).resolve("gitdeployment");

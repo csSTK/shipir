@@ -57,7 +57,7 @@ class DeploymentVersionContentApiTest extends DeploymentTestBase {
         mvc.perform(admin.write(put(url() + "/" + id)).contentType(APPLICATION_JSON)
                 .content(updateJson(YAML + "# edit\n", ENV_V2))).andExpect(status().isOk());
         UUID draft = jdbc.queryForObject(
-                "SELECT id FROM deployment_versions WHERE deployment_id = ?::uuid AND deployed_at IS NULL ORDER BY created_at DESC LIMIT 1", UUID.class, id);
+                "SELECT id FROM deployment_versions WHERE deployment_id = ?::uuid AND deployed_at IS NULL ORDER BY seq DESC LIMIT 1", UUID.class, id);
 
         String draftBody = body(admin, url() + "/" + id + "/versions/" + draft);
         assertThat(JsonPath.<String>read(draftBody, "$.yaml")).contains("# edit");
