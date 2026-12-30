@@ -210,3 +210,41 @@ test('the YAML editor validates against the Compose schema in its worker', async
   await typeYaml(page, 'services:\n  web:\n    image: nginx\n    ports: 42')
   await expect(page.locator('.squiggly-error').first()).toBeVisible()
 })
+
+test('jumping to another deployment with Ctrl+K leaves the open editor behind', async ({ page, api }) => {
+  mockCommon(api, 'OPERATOR')
+  const other = { ...deployment, id: 's2', name: 'blog', yaml: 'services:\n  web:\n    image: httpd' }
+  api.mock('GET', `${BASE}/s2`, { body: other })
+  mockDeploymentCards(api, `${BASE}/s2`, versions)
+  api.mock('GET', `${BASE}/s1/env`, { body: { entries: [{ key: 'TOKEN', value: 'secret' }] } })
+  api.mock('GET', '/api/search', {
+    body: {
+      truncated: false,
+      results: [deployment, other].map((d) => ({
+        type: 'DEPLOYMENT', id: d.id, name: d.name, hostId: 'a', hostName: 'Local', managed: true, detail: d.status,
+      })),
+    },
+  })
+  async function jumpTo(name: string) {
+    await page.keyboard.press('ControlOrMeta+k')
+    await page.getByRole('combobox').fill(name)
+    await page.getByRole('option', { name: new RegExp(`^${name}`) }).click()
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  }
+
+  await page.goto('/environments/a/deployments/s1')
+  await expect(page.getByRole('heading', { name: 'shop', exact: true })).toBeVisible()
+  // Visit both once: the second visit then comes from the cache, without a loading state.
+  await jumpTo('blog')
+  await jumpTo('shop')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await page.getByRole('button', { name: 'Edit variables' }).click()
+  await page.getByRole('button', { name: 'Show values' }).click()
+  await expect(page.getByLabel('Variable 1 value')).toHaveValue('secret')
+
+  await jumpTo('blog')
+  await expect(page.getByText('httpd')).toBeVisible()
+  await expect(page.getByLabel('Variable 1 value')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+})

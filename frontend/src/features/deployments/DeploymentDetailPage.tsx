@@ -52,8 +52,14 @@ type Dialog = { kind: 'delete' } | { kind: 'stop' } | { kind: 'deploy'; draftId:
 
 /** `/environments/:id/deployments/:deploymentId`: status, actions, content and version history of a managed deployment. */
 export function DeploymentDetailPage() {
-  const { t } = useTranslation('deployments')
   const { id: hostId = '', deploymentId = '' } = useParams()
+  // The route keeps this element when only the ids change. The key drops all local state (open editor with its
+  // YAML and variables, run output, dialogs), so nothing of one deployment can be saved to or shown for another.
+  return <DeploymentDetail key={`${hostId}/${deploymentId}`} hostId={hostId} deploymentId={deploymentId} />
+}
+
+function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deploymentId: string }) {
+  const { t } = useTranslation('deployments')
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: user } = useCurrentUser()
@@ -327,12 +333,11 @@ export function DeploymentDetailPage() {
         />
       )}
 
-      {/* Keyed by deployment only (the panels resync with refetched values themselves): a key on the saved values would remount the panel when the save refetches the detail and drop its 'Saved' message. */}
-      {data.git && <GitSourcePanel key={deploymentId} deploymentId={deploymentId} hostId={hostId} git={data.git} canWrite={canWrite} />}
+      {/* Not keyed on the saved values (the panels resync with refetched ones themselves): that would remount a panel when the save refetches the detail and drop its 'Saved' message. */}
+      {data.git && <GitSourcePanel deploymentId={deploymentId} hostId={hostId} git={data.git} canWrite={canWrite} />}
 
       {data.imageAutoUpdate && (
         <ImageAutoUpdatePanel
-          key={deploymentId}
           deploymentId={deploymentId}
           hostId={hostId}
           info={data.imageAutoUpdate}

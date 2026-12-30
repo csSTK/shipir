@@ -3,6 +3,7 @@
 - frontend/src/features/deployments/{api.ts,index.ts,deploymentErrors.ts,deploymentErrors.test.ts,joinRows.ts}: deployment hooks (list, versions, create, deploy, stop, rollback, adopt, remove), error texts, live and managed row join
 - frontend/src/features/deployments/{DeploymentsPage.tsx,DeploymentsPage.css,DeploymentsPage.test.tsx}: `/environments/:id/deployments` table with row actions by role, CVE badge, add or adopt
 - frontend/src/features/deployments/{DeploymentDetailPage.tsx,DeploymentDetailPage.css,DeploymentDetailPage.test.tsx}: deployment detail: status, Deploy/Stop/Delete, versions timeline with rollback, CVE badge, cards
+- frontend/src/features/deployments/DeploymentSwitch.test.tsx: switching deployments drops the open editor, variables and run output
 - frontend/src/features/deployments/{AddDeploymentDialog.tsx,NewFileCreate.test.tsx}: add dialog: YAML, wizard, template, Git, import file and Portainer sources; new file creation test
 - frontend/src/features/deployments/DeploymentContentPanel.tsx: deployment YAML and env keys with draft edit; Git deployments save env only (no YAML sent)
 - frontend/src/features/deployments/DeploymentContentPanel.test.tsx: save sends no YAML for Git deployments, still sends it for FILE deployments
