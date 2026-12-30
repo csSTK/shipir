@@ -13,6 +13,7 @@ const finding = {
 const report = {
   hostId: 'a',
   scanEnabled: true,
+  scanRunning: false,
   containers: [
     {
       containerId: 'c1',
@@ -47,8 +48,40 @@ test('expands a container, shows the fix advice and starts a scan', async ({ pag
   await expect(page.getByRole('link', { name: 'CVE-2024-0001' })).toBeVisible()
   await expect(page.getByText('Fixed in openssl 3.0.9: rebuild or upgrade the base image.')).toBeVisible()
 
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: { ...report, scanRunning: true } })
   await page.getByRole('button', { name: 'Scan now' }).click()
-  await expect(page.getByRole('status')).toContainText('Scan started')
+  await expect(page.getByRole('status')).toContainText('A scan is running')
+})
+
+test('keeps refreshing while the scan runs and says when it has finished', async ({ page, api }) => {
+  const [web] = report.containers
+  const scanned = (first: string, second: string, scanRunning: boolean) => ({
+    ...report,
+    scanRunning,
+    containers: [
+      { ...web, scannedAt: first },
+      { ...web, containerId: 'c2', name: 'api', imageId: 'sha256:bbb', scannedAt: second, findings: [], counts: { ...web.counts, high: 0 } },
+    ],
+  })
+  const before = '2026-12-01T10:00:00Z'
+  const after = '2026-12-02T10:00:00Z'
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: scanned(before, before, true) })
+  await page.clock.install()
+  await page.goto('/environments/a/vulnerabilities')
+  await expect(page.getByRole('status')).toContainText('A scan is running')
+  await expect(page.getByRole('button', { name: 'Scan now' })).toBeDisabled()
+
+  // the first of two images is done: the page goes on refreshing
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: scanned(after, before, true) })
+  const first = page.waitForResponse('**/api/hosts/a/vulnerabilities')
+  await page.clock.runFor(5_000)
+  await first
+  await expect(page.getByRole('status')).toContainText('A scan is running')
+
+  api.mock('GET', '/api/hosts/a/vulnerabilities', { body: scanned(after, after, false) })
+  await page.clock.runFor(5_000)
+  await expect(page.getByRole('status')).toContainText('The scan has finished.')
+  await expect(page.getByRole('button', { name: 'Scan now' })).toBeEnabled()
 })
 
 test('shows that scanning is off and offers no Scan now', async ({ page, api }) => {

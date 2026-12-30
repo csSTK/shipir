@@ -10,16 +10,13 @@ import { useCurrentUser } from '../auth/index.ts'
 import { VulnerabilityScanDialog, useHosts } from '../hosts/index.ts'
 import { describeResourceError } from '../hosts/format.ts'
 import {
-  SCAN_WAIT_CAP_MS,
   describeScanError,
-  scanSignature,
   useScanNow,
   useVulnerabilityReport,
   type ContainerVulnerabilities,
   type Finding,
   type Severity,
   type SeverityCounts,
-  type VulnerabilityReport,
 } from './api.ts'
 import './VulnerabilitiesPage.css'
 
@@ -273,23 +270,29 @@ export function VulnerabilitiesPage() {
   // Scanning needs OPERATE on the host itself (as host-level writes elsewhere): fail closed until the host list says so.
   const canScan =
     (user?.role === 'ADMIN' || user?.role === 'OPERATOR') && hosts.data?.find((h) => h.id === id)?.canOperate === true
-  /** The report signature when a scan was requested: while it is unchanged the result is pending (polled, up to the cap). */
-  const [request, setRequest] = useState<{ signature: string; timedOut: boolean } | null>(null)
-  const unchanged = (data: VulnerabilityReport | undefined) => request !== null && scanSignature(data) === request.signature
-  const report = useVulnerabilityReport(id, (data) => request !== null && !request.timedOut && unchanged(data))
-  const scan = useScanNow(id)
-  const waiting = request !== null && !request.timedOut && unchanged(report.data)
-  const timedOut = request !== null && request.timedOut && unchanged(report.data)
-
+  const report = useVulnerabilityReport(id)
+  const scan = useScanNow()
+  const running = report.data?.scanRunning === true
+  /** Whether a scan was seen ending on this environment, which is then announced until the next one starts. */
+  const [seen, setSeen] = useState({ id, running, finished: false })
+  if (seen.id !== id || seen.running !== running) {
+    setSeen({ id, running, finished: seen.id === id && seen.running && !running })
+  }
+  const resetScan = scan.reset
+  useEffect(() => resetScan(), [id, resetScan])
+  // Why an earlier click failed no longer matters once a scan runs, and must not hide that it does. "Already running"
+  // stays: it is the answer to the click that found that scan.
+  const failure = scan.error
   useEffect(() => {
-    if (!request || request.timedOut) return
-    const timer = setTimeout(() => setRequest((r) => (r === request ? { ...r, timedOut: true } : r)), SCAN_WAIT_CAP_MS)
-    return () => clearTimeout(timer)
-  }, [request])
+    if (running && failure && !(failure instanceof ApiError && failure.code === 'SCAN_RUNNING')) resetScan()
+  }, [running, failure, resetScan])
+  // "Already running" is no longer true once that scan has been seen to end.
+  const startError =
+    scan.isError && !(seen.finished && scan.error instanceof ApiError && scan.error.code === 'SCAN_RUNNING') ? scan.error : null
 
   function start() {
-    const signature = scanSignature(report.data)
-    scan.mutate(undefined, { onSuccess: () => setRequest({ signature, timedOut: false }) })
+    setSeen((s) => ({ ...s, finished: false }))
+    scan.mutate(id)
   }
 
   const data = report.data
@@ -303,27 +306,28 @@ export function VulnerabilitiesPage() {
         actions={
           canScan &&
           data?.scanEnabled && (
-            <Button variant="primary" loading={scan.isPending} onClick={start}>
+            <Button variant="primary" loading={scan.isPending} disabled={running} onClick={start}>
               {t('VulnerabilitiesPage.scanNow')}
             </Button>
           )
         }
       />
-      {scan.isError && (
+      {startError && (
         <p role="alert" className="vuln__error">
-          {scanError(scan.error, t)}
+          {scanError(startError, t)}
         </p>
       )}
-      {timedOut && (
-        <p role="status" className="vuln__pending">
-          {t('VulnerabilitiesPage.scanTakingLong')}
-        </p>
-      )}
-      {waiting && !scan.isError && (
-        <p role="status" className="vuln__pending">
-          {t('VulnerabilitiesPage.scanStarted')}
-        </p>
-      )}
+      {/* Always present, so screen readers hear what appears in it. */}
+      <div role="status" className="vuln__live">
+        {running && !startError && <p className="vuln__pending">{t('VulnerabilitiesPage.scanRunning')}</p>}
+        {seen.finished && (
+          <p className="vuln__pending">
+            {report.data?.containers.some((c) => c.status === 'FAILED')
+              ? t('VulnerabilitiesPage.scanFinishedWithFailures')
+              : t('VulnerabilitiesPage.scanFinished')}
+          </p>
+        )}
+      </div>
       {report.isPending && (
         <div className="vuln__skeleton">
           <Skeleton height="4rem" />
@@ -355,7 +359,7 @@ export function VulnerabilitiesPage() {
       {data?.scanEnabled && data.containers.length === 0 && (
         <EmptyState icon={ShieldCheck} title={t('VulnerabilitiesPage.noContainers')} />
       )}
-      {nothingScanned && !waiting && (
+      {nothingScanned && !running && (
         <p className="vuln__pending">{canScan ? t('VulnerabilitiesPage.noScanYetCanScan') : t('VulnerabilitiesPage.noScanYet')}</p>
       )}
       {data?.scanEnabled && data.containers.length > 0 && (

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiFetch } from '../../shared/api/client.ts'
+import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { useHosts } from '../hosts/api.ts'
 
 export type ScanState = 'OK' | 'FAILED' | 'NOT_SCANNED'
@@ -48,6 +48,8 @@ export interface ContainerVulnerabilities {
 export interface VulnerabilityReport {
   hostId: string
   scanEnabled: boolean
+  /** A Scan now or the daily run holds the host: more results may still arrive. */
+  scanRunning: boolean
   containers: ContainerVulnerabilities[]
 }
 
@@ -55,35 +57,47 @@ const REPORT_REFRESH_MS = 5_000
 
 export const vulnerabilitiesKey = (hostId: string) => ['hosts', hostId, 'vulnerabilities'] as const
 
-/** The report; polls every 5 s while `poll(data)` says a requested scan has not shown up yet. */
-export function useVulnerabilityReport(hostId: string, poll?: (data: VulnerabilityReport | undefined) => boolean) {
+/**
+ * The report; polls every 5 s while it says a scan is running. A failed poll keeps the last report, so polling goes on;
+ * it stops for good only when the report is gone or no longer allowed.
+ */
+export function useVulnerabilityReport(hostId: string) {
   return useQuery({
     queryKey: vulnerabilitiesKey(hostId),
     queryFn: () => apiFetch<VulnerabilityReport>(`/hosts/${hostId}/vulnerabilities`),
-    refetchInterval: (query) => (poll?.(query.state.data) ? REPORT_REFRESH_MS : false),
+    refetchInterval: ({ state }) => {
+      const gone = state.error instanceof ApiError && (state.error.status === 403 || state.error.status === 404)
+      return state.data?.scanRunning && !gone ? REPORT_REFRESH_MS : false
+    },
   })
 }
 
-/** `POST .../scan` answers 202: the scan runs in the background. 409 `SCAN_DISABLED` / `SCAN_RUNNING`, 403 without OPERATE. */
-export function useScanNow(hostId: string) {
+/**
+ * `POST .../scan` answers 202: the scan runs in the background. 409 `SCAN_DISABLED` / `SCAN_RUNNING`, 403 without OPERATE.
+ * The host is the mutation variable, so an answer that arrives after a switch of environment still applies to its own.
+ */
+export function useScanNow() {
   const queryClient = useQueryClient()
+  const refresh = (hostId: string) => void queryClient.invalidateQueries({ queryKey: vulnerabilitiesKey(hostId) })
   return useMutation({
-    mutationFn: () => apiFetch<void>(`/hosts/${hostId}/vulnerabilities/scan`, { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: vulnerabilitiesKey(hostId) }),
+    mutationFn: (hostId: string) => apiFetch<void>(`/hosts/${hostId}/vulnerabilities/scan`, { method: 'POST' }),
+    onSuccess: async (_, hostId) => {
+      const queryKey = vulnerabilitiesKey(hostId)
+      // The server holds the host before it answers 202. Saying so here keeps the polling alive even if the next
+      // request fails; an answer still in flight from before the scan must not overwrite it.
+      await queryClient.cancelQueries({ queryKey, exact: true })
+      queryClient.setQueryData<VulnerabilityReport>(queryKey, (old) => old && { ...old, scanRunning: true })
+      refresh(hostId)
+    },
+    onError: (error, hostId) => {
+      if (error instanceof ApiError && error.code === 'SCAN_RUNNING') refresh(hostId)
+    },
   })
-}
-
-/** A snapshot of when each container was scanned; it changes when a new scan result arrives. */
-export function scanSignature(report: VulnerabilityReport | undefined): string {
-  return (report?.containers ?? []).map((c) => `${c.containerId}:${c.status}:${c.scannedAt ?? ''}`).join('|')
 }
 
 export function totalFindings(counts: SeverityCounts): number {
   return counts.critical + counts.high + counts.medium + counts.low + counts.unknown
 }
-
-/** A requested scan that has not shown up in the report after this long stops being polled for. */
-export const SCAN_WAIT_CAP_MS = 10 * 60_000
 
 /** Scan error codes with an explanation of their own: ours and the Docker codes a scan can end with. */
 const KNOWN_ERROR_CODES = [

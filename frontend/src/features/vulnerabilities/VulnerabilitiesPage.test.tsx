@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
-import { SCAN_WAIT_CAP_MS, describeScanError } from './api.ts'
+import { describeScanError } from './api.ts'
 import { VulnerabilitiesPage } from './VulnerabilitiesPage.tsx'
 
 const apiFetch = vi.fn()
@@ -14,6 +14,7 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
 
 afterEach(() => {
   vi.useRealTimers()
+  focusManager.setFocused(undefined)
   cleanup()
   apiFetch.mockReset()
 })
@@ -47,7 +48,7 @@ const container = (over: Record<string, unknown> = {}) => ({
   findings: [finding()],
   ...over,
 })
-const report = (containers: unknown[], scanEnabled = true) => ({ hostId: 'h1', scanEnabled, containers })
+const report = (containers: unknown[], scanEnabled = true, scanRunning = false) => ({ hostId: 'h1', scanEnabled, scanRunning, containers })
 
 interface Setup {
   role?: string
@@ -65,10 +66,11 @@ function mockApi({ role = 'ADMIN', canOperate = true, report: body, scan }: Setu
   })
 }
 
-function renderPage(url = '/environments/h1/vulnerabilities') {
+function renderPage(url = '/environments/h1/vulnerabilities', switchTo?: string) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[url]}>
+        {switchTo && <Link to={switchTo}>switch</Link>}
         <Routes>
           <Route path="/environments/:id/vulnerabilities" element={<VulnerabilitiesPage />} />
         </Routes>
@@ -174,9 +176,16 @@ describe('VulnerabilitiesPage', () => {
 
   it('shows Scan now for an operator with OPERATE on the host and reports the scan as started', async () => {
     mockApi({ role: 'OPERATOR', report: report([container()]) })
+    const base = apiFetch.getMockImplementation()!
+    let running = false
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+      if (options?.method === 'POST') running = true
+      if (path === '/hosts/h1/vulnerabilities') return Promise.resolve(report([container()], true, running))
+      return base(path, options)
+    })
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
-    expect(await screen.findByText(/Scan started/)).toBeInTheDocument()
+    expect(await screen.findByText(/A scan is running\./)).toBeInTheDocument()
     expect(apiFetch).toHaveBeenCalledWith('/hosts/h1/vulnerabilities/scan', { method: 'POST' })
   })
 
@@ -336,48 +345,217 @@ describe('describeScanError', () => {
   })
 })
 
-describe('VulnerabilitiesPage polling after Scan now', () => {
-  function reportCalls() {
-    return apiFetch.mock.calls.filter(([p]) => p === '/hosts/h1/vulnerabilities').length
-  }
+describe('VulnerabilitiesPage while a scan runs', () => {
+  const RUNNING = 'A scan is running. The results appear here as they come in.'
+  const FINISHED = 'The scan has finished.'
   const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const reportCalls = (host = 'h1') => apiFetch.mock.calls.filter(([p]) => p === `/hosts/${host}/vulnerabilities`).length
+  const two = (first: string, second: string, running: boolean) =>
+    report(
+      [container({ scannedAt: first }), container({ containerId: 'c2', name: 'api', imageId: 'sha256:bbb', scannedAt: second })],
+      true,
+      running,
+    )
+  const OLD = '2026-12-01T10:00:00Z'
+  const NEW = '2026-12-02T10:00:00Z'
 
-  it('polls until the result changes, then stops', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let current = report([container()])
-    mockApi({ report: current })
+  /** The report answer can be changed or made to fail while the page is open. */
+  function mockServer(initial: unknown) {
+    const server = {
+      report: initial,
+      fail: undefined as Error | undefined,
+      scan: () => Promise.resolve(undefined) as Promise<unknown>,
+    }
     apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
       if (path === '/auth/me') return Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false })
-      if (path === '/hosts') return Promise.resolve([{ id: 'h1', name: 'Local', connectionType: 'LOCAL', tags: [], canOperate: true }])
-      if (options?.method === 'POST') return Promise.resolve(undefined)
-      return Promise.resolve(current)
+      if (path === '/hosts')
+        return Promise.resolve(['h1', 'h2'].map((id) => ({ id, name: id, connectionType: 'LOCAL', tags: [], canOperate: true })))
+      if (options?.method === 'POST') return server.scan()
+      if (path === '/hosts/h2/vulnerabilities') return Promise.resolve(report([container({ name: 'other' })]))
+      return server.fail ? Promise.reject(server.fail) : Promise.resolve(server.report)
     })
+    return server
+  }
+
+  it('keeps polling after the first result and stops when the report says the scan ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(two(OLD, OLD, false))
+    server.scan = () => {
+      server.report = two(OLD, OLD, true)
+      return Promise.resolve(undefined)
+    }
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
-    expect(await screen.findByText(/Scan started/)).toBeInTheDocument()
-    const before = reportCalls()
-    await tick(5_000)
-    expect(reportCalls()).toBeGreaterThan(before)
+    expect(await screen.findByText(RUNNING)).toBeInTheDocument()
 
-    current = report([container({ scannedAt: '2026-12-02T10:00:00Z' })])
+    server.report = two(NEW, OLD, true)
     await tick(5_000)
-    await waitFor(() => expect(screen.queryByText(/Scan started/)).not.toBeInTheDocument())
+    const afterFirst = reportCalls()
+    await tick(5_000)
+    expect(reportCalls()).toBeGreaterThan(afterFirst)
+    expect(screen.getByText(RUNNING)).toBeInTheDocument()
+
+    server.report = two(NEW, NEW, false)
+    await tick(5_000)
+    expect(await screen.findByText(FINISHED)).toBeInTheDocument()
+    expect(screen.queryByText(RUNNING)).not.toBeInTheDocument()
     const settled = reportCalls()
     await tick(60_000)
     expect(reportCalls()).toBe(settled)
   })
 
-  it('stops polling after the cap and says the scan takes longer', async () => {
+  it('announces the start and the end in one status region', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    mockApi({ report: report([container()]) })
+    const server = mockServer(report([container()], true, true))
+    renderPage()
+    const status = await screen.findByRole('status')
+    await waitFor(() => expect(status).toHaveTextContent(RUNNING))
+    server.report = report([container()])
+    await tick(5_000)
+    await waitFor(() => expect(status).toHaveTextContent(FINISHED))
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+  })
+
+  it('does not offer Scan now while a scan runs, and offers it again afterwards', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()], true, true))
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Scan now' })).toBeDisabled()
+    server.report = report([container()])
+    await tick(5_000)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Scan now' })).toBeEnabled())
+  })
+
+  it('says nothing about a finished scan when none was seen running', async () => {
+    mockServer(report([container()]))
+    renderPage()
+    await screen.findByText('web')
+    expect(screen.queryByText(FINISHED)).not.toBeInTheDocument()
+  })
+
+  it('goes on polling after a failed poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()], true, true))
+    renderPage()
+    await screen.findByText(RUNNING)
+    server.fail = new ApiError(502, 'bad gateway', 'UNREACHABLE')
+    await tick(5_000)
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    server.fail = undefined
+    server.report = report([container()])
+    await tick(5_000)
+    expect(await screen.findByText(FINISHED)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('polls after an accepted scan even when the first report request afterwards fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()]))
+    server.scan = () => {
+      server.fail = new ApiError(500, 'boom')
+      return Promise.resolve(undefined)
+    }
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
-    expect(await screen.findByText(/Scan started/)).toBeInTheDocument()
-    await tick(SCAN_WAIT_CAP_MS + 1_000)
-    expect(await screen.findByText('The scan is taking longer than expected. Check back later.')).toBeInTheDocument()
+    await screen.findByRole('alert')
+    server.fail = undefined
+    server.report = report([container()], true, true)
+    const before = reportCalls()
+    await tick(5_000)
+    expect(reportCalls()).toBeGreaterThan(before)
+    expect(screen.getByText(RUNNING)).toBeInTheDocument()
+  })
+
+  it.each([403, 404])('stops polling when the report answers %i', async (status) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()], true, true))
+    renderPage()
+    await screen.findByText(RUNNING)
+    server.fail = new ApiError(status, 'gone')
+    await tick(5_000)
     const settled = reportCalls()
     await tick(60_000)
     expect(reportCalls()).toBe(settled)
+  })
+
+  it('stops polling when the page is left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mockServer(report([container()], true, true))
+    renderPage()
+    await screen.findByText(RUNNING)
+    cleanup()
+    const settled = reportCalls()
+    await tick(60_000)
+    expect(reportCalls()).toBe(settled)
+  })
+
+  it('stops polling the previous environment and announces nothing after a switch', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    mockServer(report([container()], true, true))
+    renderPage('/environments/h1/vulnerabilities', '/environments/h2/vulnerabilities')
+    await screen.findByText(RUNNING)
+    fireEvent.click(screen.getByRole('link', { name: 'switch' }))
+    expect(await screen.findByText('other')).toBeInTheDocument()
+    expect(screen.queryByText(RUNNING)).not.toBeInTheDocument()
+    expect(screen.queryByText(FINISHED)).not.toBeInTheDocument()
+    const settled = reportCalls()
+    await tick(60_000)
+    expect(reportCalls()).toBe(settled)
+  })
+
+  it('does not call a finished scan a success when an image failed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()], true, true))
+    renderPage()
+    await screen.findByText(RUNNING)
+    server.report = report([container(), container({ containerId: 'c2', name: 'api', status: 'FAILED', errorCode: 'SCAN_TIMEOUT' })])
+    await tick(5_000)
+    const status = screen.getByRole('status')
+    await waitFor(() => expect(status).toHaveTextContent('The scan has finished, but some images could not be checked.'))
+    expect(screen.queryByText(FINISHED)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a cooldown', new ApiError(429, 'too many', 'SCAN_COOLDOWN'), 'A scan ran recently. Try again in a few minutes.'],
+    ['a failure to start', new ApiError(500, 'boom'), 'Could not start the scan.'],
+  ])('drops the error of %s once another scan is running', async (_name, error, message) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()]))
+    server.scan = () => Promise.reject(error)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+
+    // someone else or the daily run started one; the page learns of it when it gets the focus again
+    server.report = report([container()], true, true)
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    expect(await screen.findByText(RUNNING)).toBeInTheDocument()
+    expect(screen.queryByText(message)).not.toBeInTheDocument()
+
+    server.report = report([container()])
+    await tick(5_000)
+    expect(await screen.findByText(FINISHED)).toBeInTheDocument()
+    expect(screen.queryByText(message)).not.toBeInTheDocument()
+  })
+
+  it('takes back "already running" once that scan has finished', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const server = mockServer(report([container()]))
+    server.scan = () => {
+      server.report = report([container()], true, true)
+      return Promise.reject(new ApiError(409, 'conflict', 'SCAN_RUNNING'))
+    }
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }))
+    expect(await screen.findByText('A scan is already running for this environment.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Scan now' })).toBeDisabled())
+    server.report = report([container()])
+    await tick(5_000)
+    expect(await screen.findByText(FINISHED)).toBeInTheDocument()
+    expect(screen.queryByText('A scan is already running for this environment.')).not.toBeInTheDocument()
   })
 
   it('shows no volumes link to a non-admin and keeps the raw code folded away', async () => {

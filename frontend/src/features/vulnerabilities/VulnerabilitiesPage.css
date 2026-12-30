@@ -137,6 +137,10 @@
   color: var(--color-info);
   font-size: var(--text-small-size);
 }
+/* Out of the flow while silent, so the empty live region adds no gap. */
+.vuln__live:empty {
+  position: absolute;
+}
 .vuln__error {
   margin: 0;
   color: var(--color-bad);
