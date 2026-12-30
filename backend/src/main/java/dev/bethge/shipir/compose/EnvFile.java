@@ -134,7 +134,8 @@ public final class EnvFile {
         if (PLAIN.matcher(value).matches()) {
             return value;
         }
-        if (value.indexOf('\'') < 0) {
+        // compose reads a backslash before the closing single quote as an escape, so a trailing one needs double quotes
+        if (value.indexOf('\'') < 0 && !value.endsWith("\\")) {
             return "'" + value + "'";
         }
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$") + "\"";

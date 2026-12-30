@@ -1,9 +1,18 @@
 package dev.bethge.shipir.compose;
 
+import dev.bethge.shipir.DockerSupport;
 import dev.bethge.shipir.compose.dto.EnvEntry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,6 +55,47 @@ class EnvFileTest {
         List<EnvEntry> in = List.of(new EnvEntry("A", "plain"), new EnvEntry("B", "with space # hash"),
                 new EnvEntry("C", "it's $x"), new EnvEntry("D", ""));
         assertThat(EnvFile.parse(EnvFile.render(in))).containsExactlyElementsOf(in);
+    }
+
+    /** Values ending in one or two backslashes, alone and combined with characters that matter to dotenv quoting. */
+    private static List<EnvEntry> trailingBackslashValues() {
+        List<String> prefixes = List.of("", "C:\\path\\", "with space", "a # b", "a$b", "${X}", "$$", "say \"x\"",
+                "two\\nchars", "it's", "it's $x ${X} \"q\" # \\n");
+        List<EnvEntry> entries = new ArrayList<>();
+        for (String prefix : prefixes) {
+            for (String backslashes : List.of("\\", "\\\\")) {
+                entries.add(new EnvEntry("V" + entries.size(), prefix + backslashes));
+            }
+        }
+        return entries;
+    }
+
+    @Test
+    void roundTripsValuesEndingInBackslashes() {
+        List<EnvEntry> in = trailingBackslashValues();
+        assertThat(EnvFile.parse(EnvFile.render(in))).containsExactlyElementsOf(in);
+    }
+
+    /** Needs the compose CLI, not a daemon. */
+    @Test
+    void composeReadsValuesEndingInBackslashesAsRendered(@TempDir Path dir) throws IOException, InterruptedException {
+        DockerSupport.assumeComposeCli();
+        List<EnvEntry> in = trailingBackslashValues();
+        Path envFile = Files.writeString(dir.resolve(".env"), "X=expanded\n" + EnvFile.render(in));
+        StringBuilder yaml = new StringBuilder("services:\n  web:\n    image: busybox\n    environment:\n");
+        in.forEach(e -> yaml.append("      ").append(e.key()).append(": ${").append(e.key()).append("}\n"));
+        Path composeFile = Files.writeString(dir.resolve("compose.yaml"), yaml);
+
+        Process process = new ProcessBuilder("docker", "compose", "-f", composeFile.toString(), "--env-file",
+                envFile.toString(), "config", "--format", "json").redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(process.exitValue()).as(output).isZero();
+
+        JsonNode environment = new ObjectMapper().readTree(output).path("services").path("web").path("environment");
+        // config output writes a literal $ as $$
+        assertThat(in).allSatisfy(e -> assertThat(environment.path(e.key()).asString().replace("$$", "$"))
+                .isEqualTo(e.value()));
     }
 
     @Test
