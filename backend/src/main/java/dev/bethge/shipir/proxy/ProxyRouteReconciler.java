@@ -37,8 +37,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 /**
  * Keeps published containers attached to the proxy network. Compose recreates a container on redeploy or image update
@@ -63,6 +66,11 @@ import java.util.concurrent.Executor;
  * thread, under {@link ProxySyncService#exclusive}, so storms collapse into few passes and never overlap with a sync,
  * setup or route change. It runs as the system, not as any user. A failure (daemon down, container gone, proxy network
  * missing because the proxy was removed) is logged by class name only and never ends the stream or the drain.
+ *
+ * <p>Failed work is not lost: what a pass could not do (Docker or database not reachable, config not synced, container
+ * not attached) is kept per host and retried with a doubling delay up to {@link #RETRY_MAX}. It is taken up earlier by
+ * work that comes from Shipir itself or a reconnect, never by a mere start event (a crash-looping proxy would spin).
+ * Retries end on shutdown and when the host or its proxy is gone. They live in memory only, like the events.
  */
 @Component
 @ConditionalOnProperty(name = "shipir.proxy.reconcile.enabled", matchIfMissing = true)
@@ -71,6 +79,11 @@ class ProxyRouteReconciler {
     private static final Logger log = LoggerFactory.getLogger(ProxyRouteReconciler.class);
     private static final Duration RECONNECT_INITIAL = Duration.ofSeconds(2);
     private static final Duration RECONNECT_MAX = Duration.ofSeconds(60);
+    private static final Duration RETRY_INITIAL = Duration.ofSeconds(2);
+    private static final Duration RETRY_MAX = Duration.ofMinutes(5);
+    /** Attach failures that can pass by themselves; the others are not retried. */
+    private static final Set<DockerErrorCode> TRANSIENT = Set.of(
+            DockerErrorCode.UNREACHABLE, DockerErrorCode.TIMEOUT, DockerErrorCode.INVALID_RESPONSE);
 
     /** A container whose start was seen. */
     private record Seen(String name, String project) {
@@ -83,7 +96,34 @@ class ProxyRouteReconciler {
         final Map<UUID, String> ranDeployments = new LinkedHashMap<>();
         /** Containers recreated by Shipir: old id to new id. */
         final Map<String, String> recreated = new LinkedHashMap<>();
+        /** Containers whose attach failed. */
+        final Set<String> attach = new LinkedHashSet<>();
+        /** The config sync failed. */
+        boolean resync;
         boolean full;
+        /** Failed attempts behind this work; 0 for new work. */
+        int failures;
+
+        /** New work, or a reconnect, that is worth trying the waiting work again for. */
+        boolean hurriesRetry() {
+            return full || !recreated.isEmpty() || !ranDeployments.isEmpty();
+        }
+
+        boolean isEmpty() {
+            return !hurriesRetry() && !resync && startedById.isEmpty() && attach.isEmpty();
+        }
+
+        /** Adds {@code newer}; where both say something about the same thing, {@code newer} wins. */
+        Pending merge(Pending newer) {
+            startedById.putAll(newer.startedById);
+            ranDeployments.putAll(newer.ranDeployments);
+            recreated.putAll(newer.recreated);
+            attach.addAll(newer.attach);
+            resync |= newer.resync;
+            full |= newer.full;
+            failures = Math.max(failures, newer.failures);
+            return this;
+        }
     }
 
     /** What one pass decided; applied at the end. */
@@ -105,12 +145,16 @@ class ProxyRouteReconciler {
     private final ContainerService containers;
     private final ManagedDeploymentLookup managed;
     private final Executor executor;
+    private final BiConsumer<Duration, Runnable> retryDelay;
     private final Clock clock;
     private final Duration resyncMinInterval;
     private final Map<UUID, Instant> lastProxySync = new ConcurrentHashMap<>();
     private final Map<UUID, ReconnectingEventStream> workers = new ConcurrentHashMap<>();
     private final Map<UUID, Pending> pending = new HashMap<>();
     private final Set<UUID> draining = new HashSet<>();
+    /** Failed work waiting for its timer; guarded by {@code pending}. */
+    private final Map<UUID, Pending> retries = new HashMap<>();
+    private volatile boolean stopped;
 
     @Autowired
     ProxyRouteReconciler(DockerHostRepository hosts, HostEndpointResolver endpoints, DockerEventService events,
@@ -118,7 +162,9 @@ class ProxyRouteReconciler {
                          NetworkService networks, ContainerService containers, ManagedDeploymentLookup managed,
                          @Value("${shipir.proxy.reconcile.proxy-resync-min-interval:30s}") Duration resyncMinInterval) {
         this(hosts, endpoints, events, instances, routes, sync, networks, containers, managed,
-                task -> Thread.ofVirtual().name("proxy-reconcile").start(task), Clock.systemUTC(), resyncMinInterval);
+                task -> Thread.ofVirtual().name("proxy-reconcile").start(task), Clock.systemUTC(), resyncMinInterval,
+                (delay, task) -> CompletableFuture.delayedExecutor(delay.toMillis(), TimeUnit.MILLISECONDS,
+                        later -> Thread.ofVirtual().name("proxy-reconcile-retry").start(later)).execute(task));
     }
 
     /** Test seam: a direct executor makes the drain run inline. */
@@ -126,7 +172,8 @@ class ProxyRouteReconciler {
                          ProxyInstanceRepository instances, ProxyRouteRepository routes, ProxySyncService sync,
                          NetworkService networks, ContainerService containers, ManagedDeploymentLookup managed,
                          Executor executor, Clock clock,
-                         Duration resyncMinInterval) {
+                         Duration resyncMinInterval, BiConsumer<Duration, Runnable> retryDelay) {
+        this.retryDelay = retryDelay;
         this.hosts = hosts;
         this.endpoints = endpoints;
         this.events = events;
@@ -162,6 +209,9 @@ class ProxyRouteReconciler {
             // rate-limit stamp included (it is in lastProxySync even when no worker ever started for the host)
             Set<UUID> gone = new HashSet<>(workers.keySet());
             gone.addAll(lastProxySync.keySet());
+            synchronized (pending) {
+                gone.addAll(retries.keySet());
+            }
             gone.removeAll(wanted);
             for (UUID hostId : gone) {
                 ReconnectingEventStream worker = workers.remove(hostId);
@@ -170,6 +220,7 @@ class ProxyRouteReconciler {
                 }
                 synchronized (pending) {
                     pending.remove(hostId);
+                    retries.remove(hostId);
                 }
                 lastProxySync.remove(hostId);
                 sync.forget(hostId);
@@ -181,6 +232,11 @@ class ProxyRouteReconciler {
 
     @PreDestroy
     void shutdown() {
+        stopped = true;
+        synchronized (pending) {
+            pending.clear();
+            retries.clear();
+        }
         workers.values().forEach(ReconnectingEventStream::stop);
         workers.clear();
     }
@@ -235,7 +291,43 @@ class ProxyRouteReconciler {
     private void enqueue(UUID hostId, java.util.function.Consumer<Pending> change) {
         boolean startDrain;
         synchronized (pending) {
+            if (stopped) {
+                return;
+            }
             change.accept(pending.computeIfAbsent(hostId, k -> new Pending()));
+            startDrain = draining.add(hostId);
+        }
+        if (startDrain) {
+            executor.execute(() -> drain(hostId));
+        }
+    }
+
+    /** Keeps failed work and arms one timer per host; work already waiting is older and only gets added to. */
+    private void retryLater(UUID hostId, Pending failed) {
+        synchronized (pending) {
+            if (stopped) {
+                return;
+            }
+            Pending older = retries.get(hostId);
+            if (older != null) {
+                older.merge(failed);
+                return;
+            }
+            retries.put(hostId, failed);
+        }
+        Duration delay = RETRY_INITIAL.multipliedBy(1L << Math.min(failed.failures - 1, 20));
+        retryDelay.accept(delay.compareTo(RETRY_MAX) > 0 ? RETRY_MAX : delay, () -> retryNow(hostId, failed));
+    }
+
+    /** The timer: queues the waiting work ahead of anything newer, unless it was taken up earlier or forgotten. */
+    private void retryNow(UUID hostId, Pending waiting) {
+        boolean startDrain;
+        synchronized (pending) {
+            if (!retries.remove(hostId, waiting)) {
+                return;
+            }
+            Pending newer = pending.get(hostId);
+            pending.put(hostId, newer == null ? waiting : waiting.merge(newer));
             startDrain = draining.add(hostId);
         }
         if (startDrain) {
@@ -253,14 +345,29 @@ class ProxyRouteReconciler {
                         draining.remove(hostId);
                         return;
                     }
+                    if (work.hurriesRetry() && retries.containsKey(hostId)) {
+                        work = retries.remove(hostId).merge(work);
+                    }
                 }
+                Pending current = work;
+                Pending failed = new Pending();
                 try {
                     SystemScope.run(() -> sync.exclusive(hostId, () -> {
-                        reconcile(hostId, work);
+                        reconcile(hostId, current, failed);
                         return null;
                     }));
                 } catch (RuntimeException e) {
                     log.warn("Proxy reconcile of host {} failed: {}", hostId, e.getClass().getSimpleName());
+                    failed.merge(current);
+                }
+                if (!failed.isEmpty()) {
+                    // a full pass covers the starts, and a replayed one could name a container that is gone by then
+                    if (!failed.startedById.isEmpty()) {
+                        failed.startedById.clear();
+                        failed.full = true;
+                    }
+                    failed.failures = current.failures + 1;
+                    retryLater(hostId, failed);
                 }
             }
         } catch (RuntimeException | Error e) {
@@ -271,7 +378,8 @@ class ProxyRouteReconciler {
         }
     }
 
-    private void reconcile(UUID hostId, Pending work) {
+    /** Does the work; whatever could not be done is added to {@code failed} (a thrown exception fails all of it). */
+    private void reconcile(UUID hostId, Pending work, Pending failed) {
         Optional<ProxyInstance> found = instances.findByHostId(hostId);
         if (found.isEmpty()) {
             return; // proxy not set up (or removed): nothing to attach to
@@ -288,19 +396,21 @@ class ProxyRouteReconciler {
         if (syncProxy && !resyncDue(hostId)) {
             log.debug("Proxy config re-sync of host {} skipped, one ran recently", hostId);
         } else if (syncProxy) {
-            try {
-                sync.sync(hostId);
-            } catch (RuntimeException e) {
-                log.warn("Proxy config re-sync of host {} failed: {}", hostId, e.getClass().getSimpleName());
-            }
+            syncConfig(hostId, failed);
             // stamped after the sync: start events caused by its own restart are drained later and fall in the window
             lastProxySync.put(hostId, clock.instant());
         }
         List<ProxyRoute> hostRoutes = routes.findByHostId(hostId);
         if (hostRoutes.isEmpty()) {
+            if (work.resync) {
+                syncConfig(hostId, failed);
+            }
             return;
         }
         Outcome out = new Outcome();
+        out.resync = work.resync;
+        // a failed attach is repeated only while a route is still bound to that container
+        hostRoutes.stream().map(ProxyRoute::getContainerId).filter(work.attach::contains).forEach(out.attach::add);
         // routes follow what Shipir itself recreated
         work.recreated.forEach((oldId, newId) -> {
             for (ProxyRoute r : hostRoutes) {
@@ -313,18 +423,27 @@ class ProxyRouteReconciler {
         List<ContainerDto> listed = List.of();
         boolean needsList = work.full || !work.ranDeployments.isEmpty();
         if (needsList || !out.attach.isEmpty() || hasRoutedStart(work, hostRoutes)) {
+            var host = hosts.findById(hostId);
+            if (host.isEmpty()) {
+                return; // deleted meanwhile
+            }
             try {
-                endpoint = endpoints.endpointOf(hosts.findById(hostId).orElseThrow());
+                endpoint = endpoints.endpointOf(host.get());
                 if (needsList) {
                     listed = containers.listContainers(hostId, endpoint);
                 }
             } catch (RuntimeException e) {
                 log.warn("Proxy reconcile of host {} could not reach Docker: {}", hostId, e.getClass().getSimpleName());
+                failed.merge(work);
                 return;
             }
         }
         List<ContainerDto> all = listed;
         work.ranDeployments.forEach((deploymentId, project) -> {
+            // a retried run is old news: the project name may belong to another deployment by now
+            if (work.failures > 0 && !deploymentId.equals(managed.managedDeploymentIds(hostId).get(project))) {
+                return;
+            }
             for (ProxyRoute r : hostRoutes) {
                 if (deploymentId.equals(r.getDeploymentId())) {
                     followProject(out, instance, r, project, all);
@@ -347,7 +466,7 @@ class ProxyRouteReconciler {
                 }
             }
         }
-        apply(hostId, endpoint, out);
+        apply(hostId, endpoint, out, work, failed);
     }
 
     private boolean hasRoutedStart(Pending work, List<ProxyRoute> hostRoutes) {
@@ -402,23 +521,30 @@ class ProxyRouteReconciler {
         out.resync = true;
     }
 
-    private void apply(UUID hostId, DockerEndpoint endpoint, Outcome out) {
+    private void apply(UUID hostId, DockerEndpoint endpoint, Outcome out, Pending work, Pending failed) {
         if (!out.changed.isEmpty()) {
             try {
                 routes.saveAll(out.changed);
             } catch (RuntimeException e) {
                 log.warn("Could not store the route bindings of host {}: {}", hostId, e.getClass().getSimpleName());
+                failed.merge(work);
+                return; // nothing is synced or attached for a binding that is not stored
             }
         }
         if (out.resync) {
-            try {
-                sync.sync(hostId);
-            } catch (RuntimeException e) {
-                log.warn("Proxy config re-sync of host {} failed: {}", hostId, e.getClass().getSimpleName());
-            }
+            syncConfig(hostId, failed);
         }
         if (endpoint != null) {
-            out.attach.forEach(id -> attach(hostId, endpoint, id));
+            out.attach.forEach(id -> attach(hostId, endpoint, id, failed));
+        }
+    }
+
+    private void syncConfig(UUID hostId, Pending failed) {
+        try {
+            sync.sync(hostId);
+        } catch (RuntimeException e) {
+            log.warn("Proxy config re-sync of host {} failed: {}", hostId, e.getClass().getSimpleName());
+            failed.resync = true;
         }
     }
 
@@ -434,10 +560,13 @@ class ProxyRouteReconciler {
     }
 
     /** One failing container (gone again, network missing) must not stop the others. */
-    private void attach(UUID hostId, DockerEndpoint endpoint, String containerId) {
+    private void attach(UUID hostId, DockerEndpoint endpoint, String containerId, Pending failed) {
         try {
             networks.connectContainer(hostId, endpoint, ProxySyncService.PROXY_NETWORK, containerId);
         } catch (DockerConnectionException e) {
+            if (TRANSIENT.contains(e.getCode())) {
+                failed.attach.add(containerId);
+            }
             if (e.getCode() != DockerErrorCode.NOT_FOUND) {
                 log.warn("Could not attach a container of host {} to the proxy network: {}", hostId, e.getCode());
             } else {
@@ -446,6 +575,7 @@ class ProxyRouteReconciler {
         } catch (RuntimeException e) {
             log.warn("Could not attach a container of host {} to the proxy network: {}", hostId,
                     e.getClass().getSimpleName());
+            failed.attach.add(containerId);
         }
     }
 }
