@@ -62,8 +62,9 @@ export function DeploymentContentPanel({
       return
     }
     setError(null)
+    // A Git deployment's YAML comes from its repository: send none, so a newer commit cannot make the save fail.
     update.mutate(
-      { deploymentId: deployment.id, yaml, env: env ? toPayload(env) : null },
+      { deploymentId: deployment.id, yaml: gitManaged ? null : yaml, env: env ? toPayload(env) : null },
       {
         onSuccess: () => {
           setEditing(false)

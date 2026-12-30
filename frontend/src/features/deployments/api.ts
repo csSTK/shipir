@@ -183,7 +183,8 @@ export function useCreateDeployment(hostId: string) {
 
 export interface UpdateDeploymentInput {
   deploymentId: string
-  yaml: string
+  /** `null` for Git deployments: their YAML comes from the repository and is not sent. */
+  yaml: string | null
   /** `null` keeps the stored variables, `[]` clears them. */
   env: EnvEntry[] | null
 }

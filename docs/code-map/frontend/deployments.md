@@ -4,7 +4,9 @@
 - frontend/src/features/deployments/{DeploymentsPage.tsx,DeploymentsPage.css,DeploymentsPage.test.tsx}: `/environments/:id/deployments` table with row actions by role, CVE badge, add or adopt
 - frontend/src/features/deployments/{DeploymentDetailPage.tsx,DeploymentDetailPage.css,DeploymentDetailPage.test.tsx}: deployment detail: status, Deploy/Stop/Delete, versions timeline with rollback, CVE badge, cards
 - frontend/src/features/deployments/{AddDeploymentDialog.tsx,NewFileCreate.test.tsx}: add dialog: YAML, wizard, template, Git, import file and Portainer sources; new file creation test
-- frontend/src/features/deployments/{DeploymentContentPanel.tsx,DeploymentRunPanel.tsx}: deployment YAML and env keys with draft edit; deploy run wrapper around the live output
+- frontend/src/features/deployments/DeploymentContentPanel.tsx: deployment YAML and env keys with draft edit; Git deployments save env only (no YAML sent)
+- frontend/src/features/deployments/DeploymentContentPanel.test.tsx: save sends no YAML for Git deployments, still sends it for FILE deployments
+- frontend/src/features/deployments/DeploymentRunPanel.tsx: deploy run wrapper around the live output
 - frontend/src/features/deployments/{DeployFilesReview.tsx,DeployFilesReview.css}: extra files in the ADMIN deploy confirm dialog; after a Git pull the staged files, not the live dir
 - frontend/src/features/deployments/{AdoptDeploymentDialog.tsx,AdoptDeployment.test.tsx}: Adopt dialog for unmanaged deployments, asks for pasted YAML when needed
 - frontend/src/features/deployments/{GitSourceFields.tsx,GitSourcePanel.tsx,GitSourcePanel.test.tsx,GitDeployments.test.tsx}: Git source fields in the add dialog and the detail panel with auto-update
