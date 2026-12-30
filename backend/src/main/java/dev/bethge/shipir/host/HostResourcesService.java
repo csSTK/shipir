@@ -668,7 +668,8 @@ public class HostResourcesService {
      * Replaces a container by one built from the edited spec (same validation and ADMIN gate as create, plus
      * {@link #requireNoHostLevelSettings} for what is carried over from the old container). The name is
      * always the old one; the new container is started only if the old one was running; a failure restores the old one
-     * (409 CONTAINER_RECREATE_FAILED). Compose-labelled containers: 409 MANAGED_BY_COMPOSE.
+     * (409 CONTAINER_RECREATE_FAILED, or CONTAINER_RECREATE_RESTORE_FAILED if that fails too). An auto-removed (--rm)
+     * container is refused untouched (409 CONTAINER_AUTO_REMOVE). Compose-labelled containers: 409 MANAGED_BY_COMPOSE.
      */
     @Auditable(action = "CONTAINER_RECREATE", targetType = "CONTAINER", targetId = "#containerId")
     CreatedResourceDto recreateContainer(UUID hostId, String containerId, CreateContainerRequest request) {
@@ -1020,6 +1021,14 @@ public class HostResourcesService {
             if (e.getCode() == DockerErrorCode.RECREATE_FAILED) {
                 throw new HostException(HttpStatus.CONFLICT, "CONTAINER_RECREATE_FAILED",
                         "The container could not be recreated (e.g. a port is in use); the previous container was kept");
+            }
+            if (e.getCode() == DockerErrorCode.RECREATE_RESTORE_FAILED) {
+                throw new HostException(HttpStatus.CONFLICT, "CONTAINER_RECREATE_RESTORE_FAILED",
+                        "The container could not be recreated and restoring the previous one failed; check the container list");
+            }
+            if (e.getCode() == DockerErrorCode.RECREATE_AUTO_REMOVE) {
+                throw new HostException(HttpStatus.CONFLICT, "CONTAINER_AUTO_REMOVE",
+                        "This container is removed as soon as it stops (--rm), so it cannot be recreated; nothing was changed");
             }
             if (e.getCode() == DockerErrorCode.IMAGE_CHANGED) {
                 throw new HostException(HttpStatus.CONFLICT, "CONTAINER_IMAGE_CHANGED",

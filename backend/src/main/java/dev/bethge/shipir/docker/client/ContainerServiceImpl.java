@@ -631,6 +631,11 @@ public class ContainerServiceImpl implements ContainerService {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String oldName = name + OLD_NAME_MARKER + suffix + (running ? WAS_RUNNING_SUFFIX : "");
             HostConfig baseHost = old.getHostConfig() == null ? HostConfig.newHostConfig() : old.getHostConfig();
+            if (Boolean.TRUE.equals(baseHost.getAutoRemove())) {
+                // the daemon deletes it on stop, so there would be nothing to roll back to: change nothing at all
+                throw new DockerConnectionException(DockerErrorCode.RECREATE_AUTO_REMOVE,
+                        "The container is removed when it stops and cannot be recreated.", null);
+            }
             String newName = name + NEW_NAME_MARKER + suffix;
             recreatesInFlight.add(newName);
             String newId = null;
@@ -669,7 +674,8 @@ public class ContainerServiceImpl implements ContainerService {
                 }
             } catch (RuntimeException e) {
                 boolean restored = rollback(client, id, newId, name, running, stopped, oldRenamed, addedVolumes);
-                throw new DockerConnectionException(DockerErrorCode.RECREATE_FAILED, restored
+                throw new DockerConnectionException(
+                        restored ? DockerErrorCode.RECREATE_FAILED : DockerErrorCode.RECREATE_RESTORE_FAILED, restored
                         ? "The container could not be recreated; the previous container was restored."
                         : "The container could not be recreated and restoring the previous one failed.", e);
             } finally {
@@ -841,14 +847,16 @@ public class ContainerServiceImpl implements ContainerService {
         }
     }
 
-    /** Best effort, every step on its own: the new container goes, the old one gets its name and state back. */
+    /**
+     * Best effort, every step on its own: the new container goes, the old one gets its name and state back.
+     * False only if the old container does not have them again.
+     */
     private static boolean rollback(DockerClient client, String oldId, String newId, String name, boolean wasRunning,
                                     boolean stopped, boolean oldRenamed, List<String> addedVolumes) {
         boolean ok = true;
         try {
             client.removeContainerCmd(newId).withForce(true).withRemoveVolumes(false).exec();
         } catch (RuntimeException e) {
-            ok = false;
             log.error("Rollback: could not remove the new container {}: {}", newId, e.toString());
         }
         for (String volume : addedVolumes) {
@@ -876,7 +884,19 @@ public class ContainerServiceImpl implements ContainerService {
                 log.error("Rollback: could not restart the old container {}: {}", oldId, e.toString());
             }
         }
-        return ok;
+        // a failed step alone proves nothing (the call may have taken effect), so look at the old container itself
+        return ok || isRestored(client, oldId, name, wasRunning);
+    }
+
+    private static boolean isRestored(DockerClient client, String oldId, String name, boolean wasRunning) {
+        try {
+            InspectContainerResponse now = client.inspectContainerCmd(oldId).exec();
+            return name.equals(stripSlash(now.getName()))
+                    && (!wasRunning || now.getState() != null && Boolean.TRUE.equals(now.getState().getRunning()));
+        } catch (RuntimeException e) {
+            log.error("Rollback: could not check the old container {}: {}", oldId, e.toString());
+            return false;
+        }
     }
 
     @Override

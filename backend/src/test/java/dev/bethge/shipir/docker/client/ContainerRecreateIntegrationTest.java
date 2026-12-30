@@ -160,6 +160,27 @@ class ContainerRecreateIntegrationTest {
     }
 
     @Test
+    void refusesToRecreateARunningAutoRemoveContainerBeforeStoppingIt() {
+        String name = prefix + "-rm";
+        String oldId = docker.createContainerCmd(IMAGE).withName(name).withCmd("sleep", "300")
+                .withHostConfig(com.github.dockerjava.api.model.HostConfig.newHostConfig().withAutoRemove(true))
+                .exec().getId();
+        containerIds.add(oldId);
+        docker.startContainerCmd(oldId).exec();
+
+        assertThatThrownBy(() -> service.recreateContainer(hostId, endpoint, oldId,
+                spec(name, Map.of("A", "2"), List.of(), List.of(), false)))
+                .isInstanceOfSatisfying(DockerConnectionException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.RECREATE_AUTO_REMOVE));
+
+        var old = docker.inspectContainerCmd(oldId).exec();
+        assertThat(old.getName()).isEqualTo("/" + name);
+        assertThat(old.getState().getRunning()).isTrue();
+        assertThat(docker.listContainersCmd().withShowAll(true).withNameFilter(List.of(name)).exec())
+                .extracting(Container::getId).containsExactly(oldId);
+    }
+
+    @Test
     void aPlainRealContainerHasNoHostLevelSettings() {
         String id = create(spec(prefix + "-plain", Map.of(), List.of(), List.of(), false));
 

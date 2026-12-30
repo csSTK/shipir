@@ -138,6 +138,10 @@ export function describeEditError(error: unknown, operation: 'recreate' | 'dupli
     switch (error.code) {
       case 'CONTAINER_RECREATE_FAILED':
         return i18n.t('containers:api.theContainerCouldNotBe')
+      case 'CONTAINER_RECREATE_RESTORE_FAILED':
+        return i18n.t('containers:api.restoringTheContainerFailed')
+      case 'CONTAINER_AUTO_REMOVE':
+        return i18n.t('containers:api.autoRemovedContainerCannotBe')
       case 'MANAGED_BY_COMPOSE':
         return i18n.t('containers:api.thisContainerIsManagedBy')
       case 'RESOURCE_NOT_FOUND':

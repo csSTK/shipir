@@ -107,6 +107,8 @@
   "api.youAreNotAllowedTo": "Du darfst nicht auf Container-Dateien zugreifen.",
   "api.theActionFailedTryAgain": "Die Aktion ist fehlgeschlagen. Versuche es erneut.",
   "api.theContainerCouldNotBe": "Der Container konnte nicht neu erstellt werden; der ursprüngliche Container wurde wiederhergestellt. Prüfe das Image und die Einstellungen.",
+  "api.restoringTheContainerFailed": "Der Container konnte nicht neu erstellt werden und auch das Wiederherstellen des ursprünglichen Containers ist fehlgeschlagen. Er ist möglicherweise gestoppt, umbenannt oder gelöscht; prüfe die Containerliste.",
+  "api.autoRemovedContainerCannotBe": "Dieser Container wird beim Stoppen automatisch entfernt (--rm) und kann deshalb nicht neu erstellt werden. Es wurde nichts geändert. Nutze stattdessen „Duplizieren“.",
   "api.thisContainerIsManagedBy": "Dieser Container wird von einem Compose-Deployment verwaltet. Ändere ihn stattdessen im Deployment.",
   "api.theContainerImageOrNetwork": "Der Container, das Image oder das Netzwerk wurde in dieser Umgebung nicht gefunden.",
   "api.theLimitsAreInvalid": "Die Limits sind ungültig.",

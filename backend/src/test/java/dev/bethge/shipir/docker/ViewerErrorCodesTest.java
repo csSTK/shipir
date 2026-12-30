@@ -24,7 +24,9 @@ class ViewerErrorCodesTest {
     private static final Set<DockerErrorCode> COLLAPSED = EnumSet.of(
             DockerErrorCode.UNREACHABLE, DockerErrorCode.TIMEOUT, DockerErrorCode.TLS_ERROR,
             DockerErrorCode.PERMISSION_DENIED, DockerErrorCode.INVALID_TLS_MATERIAL, DockerErrorCode.INVALID_RESPONSE,
-            DockerErrorCode.NOT_FOUND, DockerErrorCode.VOLUME_NOT_OWNED);
+            DockerErrorCode.NOT_FOUND, DockerErrorCode.VOLUME_NOT_OWNED,
+            // answered by the recreate endpoint with their own codes, never through this filter
+            DockerErrorCode.RECREATE_RESTORE_FAILED, DockerErrorCode.RECREATE_AUTO_REMOVE);
 
     @Test
     void everyCodeIsClassifiedSoNewCodesAreDecidedOnPurpose() {

@@ -58,6 +58,20 @@ describe('CreateContainerDialog in edit mode', () => {
   })
 })
 
+describe('CreateContainerDialog recreate failures', () => {
+  it.each([
+    ['CONTAINER_AUTO_REMOVE', /removed automatically when it stops.*Nothing was changed/],
+    ['CONTAINER_RECREATE_RESTORE_FAILED', /restoring the original container failed/],
+  ])('explains %s without claiming the original was restored', async (code, text) => {
+    apiFetch.mockRejectedValue(new ApiError(409, 'x', code))
+    wrap(<CreateContainerDialog hostId="h1" isAdmin={false} mode="edit" source={sample} onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recreate container' }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.queryByText(/original container was restored/)).toBeNull()
+  })
+})
+
 describe('CreateContainerDialog unchanged edit', () => {
   it('posts exactly the original cmd, even with quotes, backslashes and empty arguments', async () => {
     apiFetch.mockResolvedValue({ id: 'c2', name: 'web' })

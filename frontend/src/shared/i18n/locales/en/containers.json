@@ -107,6 +107,8 @@
   "api.youAreNotAllowedTo": "You are not allowed to access container files.",
   "api.theActionFailedTryAgain": "The action failed. Try again.",
   "api.theContainerCouldNotBe": "The container could not be recreated; the original container was restored. Check the image and settings.",
+  "api.restoringTheContainerFailed": "The container could not be recreated and restoring the original container failed. It may be stopped, renamed or gone; check the container list.",
+  "api.autoRemovedContainerCannotBe": "This container is removed automatically when it stops (--rm), so it cannot be recreated. Nothing was changed. Use Duplicate instead.",
   "api.thisContainerIsManagedBy": "This container is managed by a Compose deployment. Change it in the deployment instead.",
   "api.theContainerImageOrNetwork": "The container, image or network was not found on this environment.",
   "api.theLimitsAreInvalid": "The limits are invalid.",

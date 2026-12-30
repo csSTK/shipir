@@ -74,7 +74,9 @@ public interface ContainerService {
      * renamed back and restarted. {@code spec.name()} and {@code spec.start()} are ignored. A port whose
      * {@code hostIp} is null takes the host address of the old binding it matches by port and protocol (every
      * address if none matches), and on-failure keeps its retry count. Throws
-     * {@code DockerConnectionException}: NOT_FOUND (container or image missing), RECREATE_FAILED (rolled back).
+     * {@code DockerConnectionException}: NOT_FOUND (container or image missing), RECREATE_FAILED (rolled back),
+     * RECREATE_RESTORE_FAILED (the old container could not be restored), RECREATE_AUTO_REMOVE (refused up front,
+     * nothing changed: the container is removed when it stops).
      */
     CreatedResourceDto recreateContainer(UUID hostId, DockerEndpoint endpoint, String id, ContainerCreateSpec spec);
 

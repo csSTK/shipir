@@ -30,8 +30,12 @@ public enum DockerErrorCode {
     DIRECTORY_TOO_LARGE,
     /** Listing a large directory needs exec, which is not possible now: container not running, exec refused, no {@code find} in the image. Only a running container with find helps. */
     DIRECTORY_EXEC_UNAVAILABLE,
-    /** Recreate failed after the new container was created; it has been removed and the old one restored (or restoring failed, see log). */
+    /** Recreate failed after the new container was created; it has been removed and the old one restored. */
     RECREATE_FAILED,
+    /** Recreate failed and restoring the previous container failed too (see log); it may be stopped, renamed or gone. */
+    RECREATE_RESTORE_FAILED,
+    /** Recreate refused before changing anything: the daemon removes the container as soon as it stops (--rm). */
+    RECREATE_AUTO_REMOVE,
     /** Create: the image tag moved between inspecting the image and creating the container; the new container was removed. */
     IMAGE_CHANGED,
     /** The daemon refused new resource limits (e.g. memory below current usage or below the minimum). */

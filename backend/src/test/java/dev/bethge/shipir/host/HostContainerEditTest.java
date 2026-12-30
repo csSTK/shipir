@@ -11,6 +11,7 @@ import dev.bethge.shipir.docker.dto.ContainerCreateSpec;
 import dev.bethge.shipir.docker.dto.ContainerDetailsDto;
 import dev.bethge.shipir.docker.dto.ContainerResourcesSpec;
 import dev.bethge.shipir.docker.dto.CreatedResourceDto;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -117,6 +118,23 @@ class HostContainerEditTest extends HostApiTestBase {
             assertThat(e.hostId().toString()).isEqualTo(host);
         });
     }
+    @ParameterizedTest
+    @CsvSource({
+            "RECREATE_FAILED, CONTAINER_RECREATE_FAILED, the previous container was kept",
+            "RECREATE_RESTORE_FAILED, CONTAINER_RECREATE_RESTORE_FAILED, restoring the previous one failed",
+            "RECREATE_AUTO_REMOVE, CONTAINER_AUTO_REMOVE, nothing was changed"})
+    void eachRecreateFailureHasItsOwnCodeAndMessage(DockerErrorCode docker, String code, String text) throws Exception {
+        when(containers.recreateContainer(any(), any(), eq("id1"), any()))
+                .thenThrow(new DockerConnectionException(docker, "x", null));
+
+        mvc.perform(recreate(login("operator"), "web1", "recreate", "{'image':'nginx'}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(text)));
+
+        assertThat(audit("CONTAINER_RECREATE")).containsExactly("FAILURE:web1");
+    }
+
     @Test
     void recreateKeepsEveryNetworkWithItsAliases() throws Exception {
         when(containers.recreateContainer(any(), any(), eq("id1"), any())).thenReturn(new CreatedResourceDto("new1", "web"));
