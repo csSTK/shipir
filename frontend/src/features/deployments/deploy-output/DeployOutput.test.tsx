@@ -57,6 +57,39 @@ describe('DeployOutput', () => {
     expect(unsubscribe).toHaveBeenCalled()
   })
 
+  it('ends with a notice when the server no longer knows the run, even after lines were shown', () => {
+    const onFinished = vi.fn()
+    render(<DeployOutput title="Deployment" runId="dep-1" onFinished={onFinished} />)
+    send({ seq: 7, type: 'LINE', line: 'Pulling web' })
+    act(() => handlers.onState('reconnecting'))
+    act(() => handlers.onState('connected'))
+    send({ seq: 0, type: 'UNAVAILABLE' })
+    expect(screen.getByRole('status')).toHaveTextContent('Output unavailable')
+    expect(screen.getByText(/output is no longer available/i)).toBeInTheDocument()
+    expect(screen.getByText('Pulling web')).toBeInTheDocument()
+    expect(onFinished).toHaveBeenCalledExactlyOnceWith('UNAVAILABLE')
+    expect(unsubscribe).toHaveBeenCalled()
+  })
+
+  it('ends with a notice and stops reconnecting after a STOMP error', () => {
+    const onFinished = vi.fn()
+    render(<DeployOutput title="Deployment" runId="dep-1" onFinished={onFinished} />)
+    act(() => handlers.onError?.('Subscription destination not allowed'))
+    act(() => handlers.onState('reconnecting'))
+    expect(screen.getByRole('status')).toHaveTextContent('Output unavailable')
+    expect(screen.getByText(/output is no longer available/i)).toBeInTheDocument()
+    expect(screen.queryByText(/waiting for output/i)).not.toBeInTheDocument()
+    expect(onFinished).toHaveBeenCalledExactlyOnceWith('UNAVAILABLE')
+    expect(unsubscribe).toHaveBeenCalled()
+  })
+
+  it('keeps reconnecting after a plain connection loss', () => {
+    render(<DeployOutput title="Deployment" runId="dep-1" />)
+    act(() => handlers.onState('reconnecting'))
+    expect(screen.getByRole('status')).toHaveTextContent('reconnecting')
+    expect(unsubscribe).not.toHaveBeenCalled()
+  })
+
   it('unsubscribes on unmount', () => {
     const { unmount } = render(<DeployOutput title="Deployment" runId="dep-1" />)
     unmount()

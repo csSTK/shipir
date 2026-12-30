@@ -116,6 +116,31 @@ class StreamPermissionTest {
     }
 
     @Test
+    void refusedAndUnknownRunsLookTheSameWithoutAccess() throws Exception {
+        assertThat(errorOf("/topic/deployments/" + registerRun()))
+                .isEqualTo(errorOf("/topic/deployments/" + UUID.randomUUID()));
+    }
+
+    /** The message header of the ERROR frame the server answers a SUBSCRIBE with. */
+    private String errorOf(String destination) throws Exception {
+        var error = new java.util.concurrent.CompletableFuture<String>();
+        WebSocketHttpHeaders h = new WebSocketHttpHeaders();
+        h.add("Cookie", "JSESSIONID=" + jar.get("JSESSIONID") + "; XSRF-TOKEN=" + jar.get("XSRF-TOKEN"));
+        StompHeaders connect = new StompHeaders();
+        connect.add("X-XSRF-TOKEN", jar.get("XSRF-TOKEN"));
+        WebSocketStompClient c = new WebSocketStompClient(new StandardWebSocketClient());
+        c.setMessageConverter(new org.springframework.messaging.converter.ByteArrayMessageConverter());
+        StompSession s = c.connectAsync("ws://127.0.0.1:" + port + "/ws", h, connect, new StompSessionHandlerAdapter() {
+            @Override
+            public void handleFrame(StompHeaders headers, Object payload) {
+                error.complete(headers.getFirst("message"));
+            }
+        }).get(5, TimeUnit.SECONDS);
+        subscribe(s, destination);
+        return error.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void deployOutputIsAllowedWithDeploymentGrantOnly() throws Exception {
         jdbc.update("INSERT INTO permissions (user_id, deployment_id, level) VALUES (?, ?, 'VIEW')", userId, deploymentId);
         String runId = registerRun();

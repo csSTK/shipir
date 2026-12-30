@@ -260,6 +260,8 @@
   "DeployOutput.live": "Live",
   "DeployOutput.connecting": "Verbindung wird hergestellt…",
   "DeployOutput.connectionLostReconnecting": "Verbindung verloren, Verbindung wird neu aufgebaut…",
+  "DeployOutput.unavailable": "Ausgabe nicht verfügbar",
+  "DeployOutput.unavailableNotice": "Diese Ausgabe ist nicht mehr verfügbar, zum Beispiel weil der Server neu gestartet wurde. Prüfe den aktuellen Status.",
   "deploymentErrors.theServerHasNoEncryption": "Auf dem Server ist kein Verschlüsselungsschlüssel konfiguriert, daher können Umgebungsvariablen nicht gespeichert werden.",
   "deploymentErrors.useLowercaseLettersDigitsHyphens": "Verwende Kleinbuchstaben, Ziffern, Bindestriche und Unterstriche und beginne mit einem Buchstaben oder einer Ziffer.",
   "deploymentErrors.theComposeFileIsNot": "Die Compose-Datei ist ungültig.",

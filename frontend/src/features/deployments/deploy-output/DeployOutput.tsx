@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Badge } from '../../../shared/ui/index.ts'
-import { useRunStream, type RunResult } from './useRunStream.ts'
+import { useRunStream, type RunOutcome } from './useRunStream.ts'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '../../../shared/i18n/Trans.tsx'
 import './DeployOutput.css'
@@ -10,7 +10,7 @@ const BOTTOM_TOLERANCE_PX = 24
 interface Props {
   title: string
   runId: string
-  onFinished?: (result: RunResult) => void
+  onFinished?: (outcome: RunOutcome) => void
 }
 
 /** Monospace live log of a deployment: follows new lines until the user scrolls up. */
@@ -59,6 +59,7 @@ export function DeployOutput({ title, runId, onFinished }: Props) {
         <div role="status" className="do__state">
           {result === 'DONE' && <Badge tone="ok">{t('DeployOutput.succeeded')}</Badge>}
           {result === 'FAILED' && <Badge tone="bad">{t('DeployOutput.failed')}</Badge>}
+          {result === 'UNAVAILABLE' && <Badge tone="warn">{t('DeployOutput.unavailable')}</Badge>}
           {result === null && (
             <Badge tone={connection === 'reconnecting' ? 'warn' : 'muted'}>{connectionLabel}</Badge>
           )}
@@ -67,7 +68,7 @@ export function DeployOutput({ title, runId, onFinished }: Props) {
       <div className="do__body">
         <div ref={logRef} className="do__log" role="log" aria-label={t('DeployOutput.outputLines')} tabIndex={0}>
           {lines.length === 0 ? (
-            <span className="do__empty">{t('DeployOutput.waitingForOutput')}</span>
+            result !== 'UNAVAILABLE' && <span className="do__empty">{t('DeployOutput.waitingForOutput')}</span>
           ) : (
             lines.map((l) => (
               <div key={l.seq} className="do__line">
@@ -82,6 +83,7 @@ export function DeployOutput({ title, runId, onFinished }: Props) {
           </button>
         )}
       </div>
+      {result === 'UNAVAILABLE' && <p className="do__notice">{t('DeployOutput.unavailableNotice')}</p>}
     </section>
   )
 }

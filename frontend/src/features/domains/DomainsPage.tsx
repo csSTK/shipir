@@ -6,6 +6,7 @@ import { Badge, blockingError, Button, Card, PageHeader, Skeleton, StaleNotice, 
 import { ApiError } from '../../shared/api/client.ts'
 import { useCurrentUser } from '../auth/index.ts'
 import { DeployOutput } from '../deployments/deploy-output/DeployOutput.tsx'
+import type { RunOutcome } from '../deployments/deploy-output/useRunStream.ts'
 import { useManagedProxy, useRefreshProxy, useSetupProxy, type ProxyInstance, type SetupBlockedReason } from './api.ts'
 import { describeProxyError } from './domainErrors.ts'
 import { useAdvancedMode } from './advancedMode.ts'
@@ -124,16 +125,16 @@ function EnvironmentDomains({ id }: { id: string }) {
   const setup = useSetupProxy(id)
   const refresh = useRefreshProxy(id)
   const [runId, setRunId] = useState<string | null>(null)
-  const [runFinished, setRunFinished] = useState(false)
-  const [runFailed, setRunFailed] = useState(false)
+  const [outcome, setOutcome] = useState<RunOutcome | null>(null)
+  // the run whose end has been followed by a re-read of the state (settled, successfully or not)
+  const [rereadRunId, setRereadRunId] = useState<string | null>(null)
   const [advanced, setAdvanced, advancedReady] = useAdvancedMode()
   const isAdmin = user?.role === 'ADMIN'
   const canPublish = isAdmin || user?.role === 'OPERATOR'
   // after a removal nothing of an earlier setup run or attempt is left on the page
   const forgetSetup = () => {
     setRunId(null)
-    setRunFinished(false)
-    setRunFailed(false)
+    setOutcome(null)
     setup.reset()
   }
 
@@ -155,26 +156,6 @@ function EnvironmentDomains({ id }: { id: string }) {
         </div>
       </div>
     )
-  } else if (runId) {
-    body = (
-      <>
-        <DeployOutput
-          title={t('DomainsPage.setupRunTitle')}
-          runId={runId}
-          onFinished={(result) => {
-            setRunFinished(true)
-            setRunFailed(result === 'FAILED')
-            void refresh()
-          }}
-        />
-        {runFinished && runFailed && (
-          <p role="alert" className="domains__error">
-            {t('DomainsPage.setupFailed')}
-          </p>
-        )}
-        {runFinished && data.instance && <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} onRemoved={forgetSetup} />}
-      </>
-    )
   } else if (data.instance) {
     body = <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} onRemoved={forgetSetup} />
   } else if (data.setupBlockedReason && data.setupBlockedReason !== 'UNKNOWN') {
@@ -188,7 +169,11 @@ function EnvironmentDomains({ id }: { id: string }) {
         error={setup.isError ? describeProxyError(setup.error) : null}
         onSubmit={(request) =>
           setup.mutate(request, {
-            onSuccess: (result) => (result.runId ? setRunId(result.runId) : void refresh()),
+            onSuccess: (result) => {
+              setOutcome(null)
+              if (result.runId) setRunId(result.runId)
+              else void refresh()
+            },
             // The server knows better (a proxy appeared or ports got busy): show the state it reports.
             onError: (error) => {
               if (error instanceof ApiError && (error.code === 'PROXY_EXISTS' || error.code === 'PROXY_SETUP_BLOCKED')) void refresh()
@@ -196,6 +181,30 @@ function EnvironmentDomains({ id }: { id: string }) {
           })
         }
       />
+    )
+  }
+
+  if (runId && data) {
+    // The output never hides the proxy state. Without a proxy, the setup form (or the load error) only follows once the
+    // state has been re-read after the run: until then the cached "no proxy" may be outdated.
+    const showState = !!data.instance || rereadRunId === runId
+    body = (
+      <>
+        <DeployOutput
+          title={t('DomainsPage.setupRunTitle')}
+          runId={runId}
+          onFinished={(result) => {
+            setOutcome(result)
+            void refresh().finally(() => setRereadRunId(runId))
+          }}
+        />
+        {outcome === 'FAILED' && (
+          <p role="alert" className="domains__error">
+            {t('DomainsPage.setupFailed')}
+          </p>
+        )}
+        {showState && body}
+      </>
     )
   }
 

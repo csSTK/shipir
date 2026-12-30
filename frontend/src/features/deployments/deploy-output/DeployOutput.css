@@ -47,6 +47,10 @@
 .do__empty {
   opacity: var(--opacity-dimmed);
 }
+.do__notice {
+  margin: 0;
+  font-size: var(--text-small-size);
+}
 .do__jump {
   position: absolute;
   right: var(--space-3);

@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,11 +12,12 @@ vi.mock('../../shared/api/client.ts', async (importActual) => ({
   apiFetch: (...args: unknown[]) => apiFetch(...args),
 }))
 vi.mock('../deployments/deploy-output/DeployOutput.tsx', () => ({
-  DeployOutput: ({ runId, onFinished }: { runId: string; onFinished?: (r: 'DONE' | 'FAILED') => void }) => (
+  DeployOutput: ({ runId, onFinished }: { runId: string; onFinished?: (r: 'DONE' | 'FAILED' | 'UNAVAILABLE') => void }) => (
     <div>
       <p>output of run {runId}</p>
       <button onClick={() => onFinished?.('DONE')}>finish run</button>
       <button onClick={() => onFinished?.('FAILED')}>fail run</button>
+      <button onClick={() => onFinished?.('UNAVAILABLE')}>lose run</button>
     </div>
   ),
 }))
@@ -261,6 +262,116 @@ describe('DomainsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
     fireEvent.click(await screen.findByRole('button', { name: 'finish run' }))
     await waitFor(() => expect(screen.getByText(/No domains published yet/)).toBeInTheDocument())
+  })
+
+  it.each([
+    ['the proxy state', instance],
+    ['the setup form', null],
+  ])('shows %s again when the setup run output is lost', async (_name, after) => {
+    let posted = false
+    let lost = false
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === '/auth/me') return Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false })
+      if (options?.method === 'POST') {
+        posted = true
+        return Promise.resolve({ instance, runId: 'run-9' })
+      }
+      if (path === '/hosts/h1/proxy/certificates') return Promise.resolve([])
+      if (path === '/hosts/h1/proxy/routes' || path === '/hosts/h1/proxy/routes/status') return Promise.resolve([])
+      return Promise.resolve({ instance: posted && lost ? after : null, setupBlockedReason: null })
+    })
+    renderPage()
+    fireEvent.change(await screen.findByLabelText('E-mail for Let’s Encrypt'), { target: { value: 'ops@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
+    const lose = await screen.findByRole('button', { name: 'lose run' })
+    expect(screen.queryByRole('button', { name: 'Set up proxy' })).not.toBeInTheDocument()
+    const reads = () => apiFetch.mock.calls.filter(([p, o]) => p === '/hosts/h1/proxy/managed' && !o?.method).length
+    const before = reads()
+    lost = true
+    fireEvent.click(lose)
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    if (after) expect(await screen.findByRole('link', { name: 'Open proxy deployment' })).toBeInTheDocument()
+    else expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+    expect(screen.queryByText(/setup did not finish/i)).not.toBeInTheDocument()
+  })
+
+  describe('while the state is re-read after the setup run ended', () => {
+    /** Loses the run output and holds back the re-read that follows until the test settles it. */
+    async function loseRunWithPendingReread() {
+      let resolve!: (value: unknown) => void
+      let reject!: (error: Error) => void
+      const reread = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      let ended = false
+      apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+        if (path === '/auth/me') return Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false })
+        if (options?.method === 'POST') return Promise.resolve({ instance, runId: 'run-9' })
+        if (path === '/hosts/h1/proxy/certificates') return Promise.resolve([])
+        if (path === '/hosts/h1/proxy/routes' || path === '/hosts/h1/proxy/routes/status') return Promise.resolve([])
+        return ended ? reread : Promise.resolve({ instance: null, setupBlockedReason: null })
+      })
+      renderPage()
+      fireEvent.change(await screen.findByLabelText('E-mail for Let’s Encrypt'), { target: { value: 'ops@example.com' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
+      const lose = await screen.findByRole('button', { name: 'lose run' })
+      ended = true
+      await act(async () => {
+        fireEvent.click(lose)
+      })
+      return { resolve, reject }
+    }
+
+    const setupForm = () => screen.queryByRole('button', { name: 'Set up proxy' })
+
+    it('never shows the setup form when the proxy turns out to exist', async () => {
+      const { resolve } = await loseRunWithPendingReread()
+      expect(setupForm()).not.toBeInTheDocument()
+      await act(async () => resolve({ instance, setupBlockedReason: null }))
+      expect(await screen.findByRole('link', { name: 'Open proxy deployment' })).toBeInTheDocument()
+      expect(setupForm()).not.toBeInTheDocument()
+    })
+
+    it('shows the setup form once the re-read confirms there is no proxy', async () => {
+      const { resolve } = await loseRunWithPendingReread()
+      expect(setupForm()).not.toBeInTheDocument()
+      await act(async () => resolve({ instance: null, setupBlockedReason: null }))
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+    })
+
+    it('offers a retry instead of the setup form when the re-read fails', async () => {
+      const { reject } = await loseRunWithPendingReread()
+      await act(async () => reject(new ApiError(500, 'boom')))
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent(/Could not load/)
+      expect(setupForm()).not.toBeInTheDocument()
+    })
+  })
+
+  it('does not hide the proxy state behind the output while the setup run is still going', async () => {
+    let posted = false
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === '/auth/me') return Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false })
+      if (options?.method === 'POST') {
+        posted = true
+        return Promise.resolve({ instance, runId: 'run-9' })
+      }
+      if (path === '/hosts/h1/proxy/certificates') return Promise.resolve([])
+      if (path === '/hosts/h1/proxy/routes' || path === '/hosts/h1/proxy/routes/status') return Promise.resolve([])
+      return Promise.resolve({ instance: posted ? instance : null, setupBlockedReason: null })
+    })
+    renderPage()
+    fireEvent.change(await screen.findByLabelText('E-mail for Let’s Encrypt'), { target: { value: 'ops@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
+    await screen.findByText('output of run run-9')
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    expect(await screen.findByRole('link', { name: 'Open proxy deployment' })).toBeInTheDocument()
+    expect(screen.getByText('output of run run-9')).toBeInTheDocument()
+    focusManager.setFocused(undefined)
   })
 
   it('shows a retryable error when the proxy state cannot be loaded', async () => {

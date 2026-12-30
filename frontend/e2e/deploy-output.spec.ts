@@ -143,3 +143,20 @@ test('shows reconnecting and does not duplicate replayed lines', async ({ page, 
   await expect(page.getByRole('log').getByText('first', { exact: true })).toHaveCount(1)
   await expect(page.getByRole('log')).toContainText('second')
 })
+
+test('a run the server no longer knows ends with a notice instead of waiting forever', async ({ page, api }) => {
+  await mockBroker(page, (send, ws, attempt) => {
+    if (attempt === 1) {
+      send({ seq: 1, type: 'LINE', line: 'first' })
+      void ws.close() // the backend restarts mid-run
+    } else {
+      send({ seq: 0, type: 'UNAVAILABLE' })
+    }
+  })
+  await openAndDeploy(page, api)
+
+  const out = page.getByLabel('Deployment output')
+  await expect(out.getByRole('status')).toHaveText('Output unavailable', { timeout: 20_000 })
+  await expect(out).toContainText('This output is no longer available')
+  await expect(page.getByRole('log')).toContainText('first')
+})

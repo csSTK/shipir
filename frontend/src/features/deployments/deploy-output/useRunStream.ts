@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { subscribeToTopic, type ConnectionState } from '../../../shared/realtime/stomp.ts'
 
 export type RunResult = 'DONE' | 'FAILED'
+/** How following a run ended: its result, or the server cannot show its output (any more). */
+export type RunOutcome = RunResult | 'UNAVAILABLE'
 
 export interface OutputLine {
   seq: number
@@ -10,7 +12,7 @@ export interface OutputLine {
 
 interface Frame {
   seq: number
-  type: 'LINE' | 'STATUS'
+  type: 'LINE' | 'STATUS' | 'UNAVAILABLE'
   line?: string
   status?: RunResult
 }
@@ -19,7 +21,7 @@ function parseFrame(body: string): Frame | null {
   try {
     const f: unknown = JSON.parse(body)
     if (!f || typeof f !== 'object' || !('seq' in f) || typeof f.seq !== 'number') return null
-    if (!('type' in f) || (f.type !== 'LINE' && f.type !== 'STATUS')) return null
+    if (!('type' in f) || (f.type !== 'LINE' && f.type !== 'STATUS' && f.type !== 'UNAVAILABLE')) return null
     return f as Frame
   } catch {
     return null
@@ -27,9 +29,9 @@ function parseFrame(body: string): Frame | null {
 }
 
 /** Live output of one deployment. Frames are de-duplicated by `seq` (the server replays on reconnect). */
-export function useRunStream(runId: string, onFinished?: (result: RunResult) => void) {
+export function useRunStream(runId: string, onFinished?: (outcome: RunOutcome) => void) {
   const [lines, setLines] = useState<OutputLine[]>([])
-  const [result, setResult] = useState<RunResult | null>(null)
+  const [result, setResult] = useState<RunOutcome | null>(null)
   const [connection, setConnection] = useState<ConnectionState>('connecting')
   const [seenRunId, setSeenRunId] = useState(runId)
   if (seenRunId !== runId) {
@@ -47,24 +49,33 @@ export function useRunStream(runId: string, onFinished?: (result: RunResult) => 
   useEffect(() => {
     let lastSeq = -1
     let done = false
+    const finish = (outcome: RunOutcome) => {
+      if (done) return
+      done = true
+      setResult(outcome)
+      finished.current?.(outcome)
+      unsubscribe() // nothing more will come: stop reconnecting
+    }
     const unsubscribe = subscribeToTopic(`/topic/deployments/${runId}`, {
       onState: (state) => {
         if (!done) setConnection(state)
       },
       onMessage: (body) => {
         const frame = parseFrame(body)
-        if (!frame || frame.seq <= lastSeq) return
+        if (!frame) return
+        // carries no position in the stream, so it is handled before the replay check
+        if (frame.type === 'UNAVAILABLE') return finish('UNAVAILABLE')
+        if (frame.seq <= lastSeq) return
         lastSeq = frame.seq
         if (frame.type === 'LINE') {
           const text = frame.line ?? ''
           setLines((prev) => [...prev, { seq: frame.seq, text }])
-        } else if (frame.status && !done) {
-          done = true
-          setResult(frame.status)
-          finished.current?.(frame.status)
-          unsubscribe() // the stream is complete: stop reconnecting
+        } else if (frame.status) {
+          finish(frame.status)
         }
       },
+      // the subscription was refused (e.g. the run is gone and only an ADMIN may ask for unknown ones): do not retry
+      onError: () => finish('UNAVAILABLE'),
     })
     return () => {
       done = true

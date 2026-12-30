@@ -1,5 +1,5 @@
 import { DeployOutput } from './deploy-output/DeployOutput.tsx'
-import type { RunResult } from './deploy-output/useRunStream.ts'
+import type { RunOutcome } from './deploy-output/useRunStream.ts'
 import { useTranslation } from 'react-i18next'
 
 export interface StartedRun {
@@ -14,7 +14,7 @@ export function DeploymentRunPanel({
   onFinished,
 }: {
   run: StartedRun
-  onFinished?: (result: RunResult) => void
+  onFinished?: (outcome: RunOutcome) => void
 }) {
   const { t } = useTranslation('deployments')
   const title = run.kind === 'rollback' ? t('DeploymentRunPanel.rollback') : t('DeploymentRunPanel.deployment')

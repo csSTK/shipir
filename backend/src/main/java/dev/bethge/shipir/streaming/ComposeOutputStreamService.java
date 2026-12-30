@@ -99,10 +99,16 @@ public class ComposeOutputStreamService implements RunOutput {
     public Consumer<String> start(String runId) {
         synchronized (streams) {
             evictExpired();
-            Stream old = streams.put(runId, new Stream(properties.bufferLines()));
-            runTargets.keySet().retainAll(streams.keySet());
-            if (old != null) {
-                streams.get(runId).subscribers.addAll(old.subscribers);
+            Stream old = streams.get(runId);
+            // a stream opened by an early subscriber is taken over as is, so a subscriber joining right now is not lost
+            if (old == null || old.nextSeq > 1 || old.status != null) {
+                Stream fresh = new Stream(properties.bufferLines());
+                if (old != null) {
+                    synchronized (old) {
+                        fresh.subscribers.addAll(old.subscribers);
+                    }
+                }
+                streams.put(runId, fresh);
             }
         }
         return line -> publish(runId, StreamMessage.Type.LINE, line, null);
@@ -138,14 +144,23 @@ public class ComposeOutputStreamService implements RunOutput {
         }
     }
 
-    /** Registers a subscription and replays the buffer to it (called on STOMP SUBSCRIBE, before the broker sees it). */
+    /**
+     * Registers a subscription and replays the buffer to it (called on STOMP SUBSCRIBE, before the broker sees it).
+     * An unknown run (never registered, or evicted) gets one {@code UNAVAILABLE} frame and nothing is kept.
+     */
     void subscribe(String runId, String username, String sessionId, String subscriptionId) {
         Stream stream;
         synchronized (streams) {
-            stream = streams.computeIfAbsent(runId, id -> new Stream(properties.bufferLines()));
+            stream = runTargets.containsKey(runId)
+                    ? streams.computeIfAbsent(runId, id -> new Stream(properties.bufferLines()))
+                    : streams.get(runId);
+        }
+        Subscription sub = new Subscription(username, sessionId, subscriptionId);
+        if (stream == null) {
+            send(runId, sub, new StreamMessage(0, StreamMessage.Type.UNAVAILABLE, null, null));
+            return;
         }
         synchronized (stream) {
-            Subscription sub = new Subscription(username, sessionId, subscriptionId);
             stream.subscribers.add(sub);
             for (StreamMessage m : stream.buffer) {
                 send(runId, sub, m);
@@ -256,10 +271,16 @@ public class ComposeOutputStreamService implements RunOutput {
         clientOutbound.send(MessageBuilder.createMessage(payload, accessor.getMessageHeaders()));
     }
 
-    /** Drops finished streams past retention and, when full, the oldest finished ones. */
+    /** Drops finished streams past retention and, when full, the oldest finished ones, each with its run target. */
     private void evictExpired() {
         Instant cutoff = clock.instant().minus(properties.retention());
-        streams.values().removeIf(s -> s.finishedAt != null && s.finishedAt.isBefore(cutoff));
+        streams.entrySet().removeIf(e -> {
+            boolean expired = e.getValue().finishedAt != null && e.getValue().finishedAt.isBefore(cutoff);
+            if (expired) {
+                runTargets.remove(e.getKey());
+            }
+            return expired;
+        });
         while (streams.size() >= properties.maxStreams()) {
             String oldest = streams.entrySet().stream()
                     .filter(e -> e.getValue().finishedAt != null)
@@ -269,6 +290,7 @@ public class ComposeOutputStreamService implements RunOutput {
                 return;
             }
             streams.remove(oldest);
+            runTargets.remove(oldest);
         }
     }
 }

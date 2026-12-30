@@ -208,6 +208,17 @@ class ComposeOutputStreamTest {
     }
 
     @Test
+    void adminSubscribingToAnUnknownRunGetsATerminalFrame() throws Exception {
+        login();
+        StompSession s = connect(handshakeHeaders(), csrf);
+        String id = UUID.randomUUID().toString();
+        BlockingQueue<String> q = subscribe(s, id);
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("\"type\":\"UNAVAILABLE\"");
+        assertThat(streams.subscriberCount(id)).isZero();
+        s.disconnect();
+    }
+
+    @Test
     void refusesSubscriptionOutsideDeploymentTopics() throws Exception {
         login();
         StompSession s = connect(handshakeHeaders(), csrf);
