@@ -101,6 +101,24 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
         return i18n.t('deployments:deploymentErrors.theDeploymentFileIsTooLarge')
       case 'HOST_NOT_FOUND':
         return i18n.t('deployments:deploymentErrors.thisEnvironmentNoLongerExists')
+      case 'GIT_CLONE_TIMEOUT':
+        return i18n.t('deployments:deploymentErrors.readingTheRepositoryTookTooLong')
+      case 'GIT_REPO_TOO_LARGE':
+        return i18n.t('deployments:deploymentErrors.theRepositoryIsTooLarge')
+      case 'INVALID_GIT_REF':
+        return i18n.t('deployments:deploymentErrors.theBranchTagOrCommitIsInvalid')
+      case 'CREDENTIAL_HOST_MISMATCH':
+        return i18n.t('deployments:deploymentErrors.credentialForAnotherHost')
+      case 'COMPOSE_FILE_TOO_LARGE':
+        return i18n.t('deployments:deploymentErrors.theComposeFileIsTooLarge')
+      case 'COMPOSE_UNAVAILABLE':
+        return i18n.t('deployments:deploymentErrors.composeCheckCouldNotRun')
+      case 'DEPLOYMENT_DIR_TOO_LARGE':
+        return i18n.t('deployments:deploymentErrors.theDeploymentDirectoryIsTooLarge')
+      case 'DECRYPTION_FAILED':
+        return i18n.t('deployments:deploymentErrors.aStoredSecretCouldNotBe')
+      case 'GIT_PREVIOUS_FILES_UNKNOWN':
+        return i18n.t('deployments:deploymentErrors.theLastVersionFilesAreUnknown')
       default:
         if (error.status === 403) return i18n.t('deployments:deploymentErrors.youAreNotAllowedTo')
     }
@@ -108,12 +126,32 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
   return fallback
 }
 
+/**
+ * Codes the Git poller can store in `lastPollError`: the remote check and the pull of an automatic redeploy
+ * (GitPollingScheduler, DeploymentAutoUpdates). Other codes show the general text.
+ */
 const POLL_ERRORS: Record<string, string> = {
   get GIT_AUTH_FAILED() { return i18n.t('deployments:deploymentErrors.authenticationFailed') },
   get GIT_REF_NOT_FOUND() { return i18n.t('deployments:deploymentErrors.branchOrTagNotFound') },
   get GIT_REPO_NOT_FOUND() { return i18n.t('deployments:deploymentErrors.repositoryNotFound') },
   get GIT_UNREACHABLE() { return i18n.t('deployments:deploymentErrors.gitServerUnreachable') },
   get COMPOSE_FILE_NOT_FOUND() { return i18n.t('deployments:deploymentErrors.composeFileNotFound') },
+  get GIT_CLONE_TIMEOUT() { return i18n.t('deployments:deploymentErrors.readingTheRepositoryTookTooLong') },
+  get GIT_REPO_TOO_LARGE() { return i18n.t('deployments:deploymentErrors.theRepositoryIsTooLarge') },
+  get GIT_PREVIOUS_FILES_UNKNOWN() { return i18n.t('deployments:deploymentErrors.theLastVersionFilesAreUnknown') },
+  get INVALID_GIT_REF() { return i18n.t('deployments:deploymentErrors.theBranchTagOrCommitIsInvalid') },
+  get INVALID_REPO_URL() { return i18n.t('deployments:deploymentErrors.enterAValidHttpsRepository') },
+  get INVALID_COMPOSE_PATH() { return i18n.t('deployments:deploymentErrors.theComposeFilePathMust') },
+  get COMPOSE_FILE_TOO_LARGE() { return i18n.t('deployments:deploymentErrors.theComposeFileIsTooLarge') },
+  get CREDENTIAL_NOT_FOUND() { return i18n.t('deployments:deploymentErrors.thisCredentialNoLongerExists') },
+  get CREDENTIAL_HOST_MISMATCH() { return i18n.t('deployments:deploymentErrors.credentialForAnotherHostOfDeployment') },
+  get ENCRYPTION_KEY_MISSING() { return i18n.t('deployments:deploymentErrors.theServerHasNoEncryptionKeyForSecrets') },
+  get DECRYPTION_FAILED() { return i18n.t('deployments:deploymentErrors.aStoredSecretCouldNotBe') },
+  get COMPOSE_UNAVAILABLE() { return i18n.t('deployments:deploymentErrors.composeCheckCouldNotRun') },
+  get INVALID_COMPOSE() { return i18n.t('deployments:deploymentErrors.theComposeFileInRepoIsNotValid') },
+  get INVALID_ENV() { return i18n.t('deployments:deploymentErrors.anEnvironmentVariableIsInvalid') },
+  get ADMIN_REQUIRED() { return i18n.t('deployments:deploymentErrors.theComposeNeedsAdminRights') },
+  get REMOTE_BIND_MOUNT_DENIED() { return i18n.t('deployments:deploymentErrors.theComposeMountsServerFolders') },
 }
 
 /** Short text for the `lastPollError` code of a Git deployment's auto-update check. */
