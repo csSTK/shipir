@@ -61,8 +61,13 @@ function decodeBase64(data: string): Uint8Array {
 
 /** `/environments/:id/containers/:cid/console` (ADMIN, OPERATOR when enabled): interactive shell in a running container. */
 export function ContainerConsolePage() {
-  const { t } = useTranslation('containers')
   const { id: hostId = '', cid = '' } = useParams()
+  // A session belongs to one container: another target gets a fresh page, and unmounting closes the old channel.
+  return <Console key={`${hostId}/${cid}`} hostId={hostId} cid={cid} />
+}
+
+function Console({ hostId, cid }: { hostId: string; cid: string }) {
+  const { t } = useTranslation('containers')
   const containers = useContainers(hostId)
   const name = containers.data?.find((c) => c.id === cid)?.name ?? cid.slice(0, 12)
   const start = useStartExec(hostId, cid)
@@ -77,7 +82,7 @@ export function ContainerConsolePage() {
   const channelRef = useRef<TopicChannel | null>(null)
   const sessionRef = useRef<ExecSession | null>(null)
 
-  // The terminal lives as long as the page; sessions come and go.
+  // The terminal lives as long as the target; sessions come and go.
   useEffect(() => {
     const host = hostRef.current
     if (!host) return

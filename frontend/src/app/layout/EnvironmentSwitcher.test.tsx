@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostOverview } from '../../features/hosts/index.ts'
 import { apiFetch } from '../../shared/api/client.ts'
+import appSource from '../App.tsx?raw'
 import { EnvironmentSwitcher } from './EnvironmentSwitcher.tsx'
 
 vi.mock('../../shared/api/client.ts', async (importActual) => ({
@@ -39,11 +40,24 @@ function renderSwitcher(envs: HostOverview[], path = '/environments/berlin/image
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path="/environments/:id/*" element={<EnvironmentSwitcher />} />
+          <Route
+            path="/environments/:id/*"
+            element={
+              <>
+                <EnvironmentSwitcher />
+                <Location />
+              </>
+            }
+          />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+function Location() {
+  const { pathname, search, hash } = useLocation()
+  return <output>{pathname + search + hash}</output>
 }
 
 /** Menu children in order: 'sep' for a separator, otherwise the item label. */
@@ -79,5 +93,62 @@ describe('EnvironmentSwitcher grouping', () => {
     fireEvent.keyDown(await screen.findByRole('button', { name: /Environment: / }), { key: 'Enter' })
     expect(await screen.findByRole('group', { name: 'eu' })).toBeInTheDocument()
     expect(screen.getAllByRole('group')).toHaveLength(1)
+  })
+})
+
+/** Every environment route of App.tsx (below `/environments/:id`) and where switching from it leads. */
+const SWITCH_TARGETS: Record<string, string> = {
+  '': '',
+  '/deployments': '/deployments',
+  '/deployments/:deploymentId': '/deployments',
+  '/stacks': '/stacks',
+  '/stacks/:deploymentId': '/stacks',
+  '/containers': '/containers',
+  '/containers/:cid': '/containers',
+  '/containers/:cid/logs': '/containers',
+  '/containers/:cid/console': '/containers',
+  '/images': '/images',
+  '/networks': '/networks',
+  '/volumes': '/volumes',
+  '/domains': '/domains',
+  '/vulnerabilities': '/vulnerabilities',
+}
+
+async function switchTo(name: string) {
+  fireEvent.keyDown(await screen.findByRole('button', { name: /Environment: / }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name }))
+}
+
+describe('EnvironmentSwitcher switching', () => {
+  const envs = [env('berlin', 'Berlin', []), env('tokyo', 'Tokyo', [])]
+
+  it('covers every environment route of the app', () => {
+    const routes = [...appSource.matchAll(/path="\/environments\/:id([^"]*)"/g)].map((m) => m[1])
+    // `/*` is the host events subscription match, not a page.
+    expect(routes.filter((r) => r !== '/*').sort()).toEqual(Object.keys(SWITCH_TARGETS).sort())
+  })
+
+  it.each(Object.entries(SWITCH_TARGETS))('switching from "%s" lands on "%s" of the new environment', async (route, target) => {
+    renderSwitcher(envs, `/environments/berlin${route.replace(/:\w+/g, 'abc123')}`)
+
+    await switchTo('Tokyo')
+
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(new RegExp(`^/environments/tokyo${target}$`))
+  })
+
+  it('drops the query string and fragment of the old page', async () => {
+    renderSwitcher(envs, '/environments/berlin/vulnerabilities?image=abc123#top')
+
+    await switchTo('Tokyo')
+
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/^\/environments\/tokyo\/vulnerabilities$/)
+  })
+
+  it('stays on the open page when the current environment is chosen again', async () => {
+    renderSwitcher(envs, '/environments/berlin/containers/abc123/console?shell=sh')
+
+    await switchTo('Berlin')
+
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/^\/environments\/berlin\/containers\/abc123\/console\?shell=sh$/)
   })
 })

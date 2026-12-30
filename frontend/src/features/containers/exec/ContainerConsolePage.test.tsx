@@ -1,6 +1,7 @@
+import { useEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TopicHandlers } from '../../../shared/realtime/stomp.ts'
 import { ApiError } from '../../../shared/api/client.ts'
@@ -48,10 +49,20 @@ const session = { sessionId: 's1', output: '/topic/exec/s1', input: '/app/exec/s
 let handlers: TopicHandlers
 const frame = (f: object) => act(() => handlers.onMessage(JSON.stringify(f)))
 
+let navigate: NavigateFunction
+function CaptureNavigate() {
+  const current = useNavigate()
+  useEffect(() => {
+    navigate = current
+  }, [current])
+  return null
+}
+
 function renderPage() {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
       <MemoryRouter initialEntries={['/environments/h1/containers/c1/console']}>
+        <CaptureNavigate />
         <Routes>
           <Route path="/environments/:id/containers/:cid/console" element={<ContainerConsolePage />} />
         </Routes>
@@ -177,5 +188,32 @@ describe('ContainerConsolePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to open a console for this container.")
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['environment', 'h2', 'c1'],
+    ['container', 'h1', 'c2'],
+  ])('ends the session when the %s in the URL changes and connects to the new target', async (_what, hostId, cid) => {
+    renderPage()
+    await connect()
+    const oldInput = term.dataCb
+    act(() => {
+      navigate(`/environments/${hostId}/containers/${cid}/console`)
+    })
+
+    expect(close).toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('Not connected')
+    oldInput?.('rm old\r')
+    term.dataCb?.('rm new\r')
+    expect(publish).not.toHaveBeenCalled()
+
+    const next = { sessionId: 's2', output: '/topic/exec/s2', input: '/app/exec/s2/input', resize: '/app/exec/s2/resize' }
+    apiFetch.mockResolvedValue(next)
+    open.mockClear()
+    await connect()
+    expect(apiFetch).toHaveBeenLastCalledWith(`/hosts/${hostId}/containers/${cid}/exec`, expect.anything())
+    expect(open).toHaveBeenCalledWith('/topic/exec/s2', expect.anything())
+    term.dataCb?.('ls\r')
+    expect(publish).toHaveBeenCalledExactlyOnceWith('/app/exec/s2/input', new TextEncoder().encode('ls\r'))
   })
 })

@@ -6,7 +6,7 @@ import { Menu, StatusDot, type MenuEntry } from '../../shared/ui/index.ts'
 import { useTranslation } from 'react-i18next'
 import './EnvironmentSwitcher.css'
 
-/** Top bar environment picker (environment routes only) with a status dot; keeps the current resource page when switching. */
+/** Top bar environment picker (environment routes only) with a status dot; switching keeps the current section's list page. */
 export function EnvironmentSwitcher() {
   const match = useMatch('/environments/:id/*')
   // Mounted only on environment routes so other pages do not fetch the overview just for the bar.
@@ -17,6 +17,8 @@ function Switcher({ currentId, rest }: { currentId?: string; rest: string }) {
   const { t } = useTranslation('app')
   const { data: envs } = useHostsOverview()
   const navigate = useNavigate()
+  // Ids below the section belong to one environment, so only the section carries over.
+  const section = rest.split('/')[0]
   if (!envs || envs.length === 0) return null
   const current = envs.find((e) => e.id === currentId)
   return (
@@ -35,7 +37,9 @@ function Switcher({ currentId, rest }: { currentId?: string; rest: string }) {
         ...group.envs.map((env) => ({
           label: env.name,
           icon: <StatusDot tone={env.status === 'UP' ? 'ok' : env.status === 'DOWN' ? 'bad' : 'muted'} />,
-          onSelect: () => navigate(`/environments/${env.id}${rest ? `/${rest}` : ''}`),
+          onSelect: () => {
+            if (env.id !== currentId) navigate(`/environments/${env.id}${section ? `/${section}` : ''}`)
+          },
         })),
       ])}
     />
