@@ -240,7 +240,7 @@ dev.bethge.shipir
 **Principles:**
 
 - **Never pass docker-java types outward.** Expose our own interfaces and DTOs.
-- **Don't rebuild Compose.** Store the YAML, run `docker compose up/down/pull/config` as a subprocess, and stream the output live over WebSocket.
+- **Don't rebuild Compose.** Store the YAML, run `docker compose build/up/down/pull/config` as a subprocess, and stream the output live over WebSocket.
 - **Two UI modes for Compose:** a form wizard (generates YAML from DTOs) and an advanced mode (raw YAML editor with Compose JSON schema validation in the frontend).
 - **Every deploy creates a `StackVersion`** (history, rollback).
 - **`spring.jpa.open-in-view: false`.** Build DTOs in the service layer.
