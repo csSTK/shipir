@@ -25,6 +25,13 @@
 			"matchDatasources": ["docker"],
 			"matchPackageNames": ["postgres"],
 			"allowedVersions": "/^16(\\.\\d+)*-alpine$/"
+		},
+		{
+			"description": "Docker Compose is a change of its own: the Compose file checks must be verified against the new version first, checked by scripts/ci/check-compose-version.sh",
+			"matchDatasources": ["docker"],
+			"matchPackageNames": ["docker/compose-bin"],
+			"groupName": "docker compose",
+			"automerge": false
 		}
 	],
 	"vulnerabilityAlerts": {

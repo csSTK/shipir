@@ -14,15 +14,21 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q dependency:go-offline
 COPY src src
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 
+# The Compose CLI plugin, from Docker's official image and pinned by digest: the Compose file checks depend on how
+# compose reads a file and are verified against exactly this version (DockerSupport.VERIFIED_COMPOSE_VERSION,
+# enforced by scripts/ci/check-compose-version.sh). CI takes its compose binary from this stage too.
+FROM docker/compose-bin:v5.8.1@sha256:37ba7d58d1177e10aa5a1bd0053aab6b8c4e09f20f24f5f27b5684bd430164cb AS compose
+
 # Runtime stage: JRE plus the Docker and Compose CLIs, non-root user, no build tools or sources.
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine AS runtime
 
 # Pick up Alpine security fixes the base image tag does not contain yet. release.yml passes a new value
 # for every run, so the layer cache never serves old packages to a later release.
 ARG APK_CACHE_BUST=local
-# docker-cli talks to the mounted socket; docker-cli-compose provides `docker compose`, which the
-# app runs as a subprocess for Compose stacks. Installed as root, before the USER switch.
-RUN apk upgrade --no-cache && apk add --no-cache docker-cli docker-cli-compose
+# docker-cli talks to the mounted socket. Installed as root, before the USER switch.
+RUN apk upgrade --no-cache && apk add --no-cache docker-cli
+# `docker compose`, which the app runs as a subprocess for Compose stacks.
+COPY --from=compose /docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 
 RUN addgroup -S -g 10001 shipir \
  && adduser -S -u 10001 -G shipir -h /app shipir

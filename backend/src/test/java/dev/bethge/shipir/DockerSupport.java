@@ -1,5 +1,11 @@
 package dev.bethge.shipir;
 
+import java.io.IOException;
+import java.lang.module.ModuleDescriptor.Version;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
 import org.testcontainers.DockerClientFactory;
 
@@ -10,6 +16,14 @@ import org.testcontainers.DockerClientFactory;
 public final class DockerSupport {
 
     private static final String DEFAULT_SOCKET = "unix:///var/run/docker.sock";
+
+    /**
+     * The Compose version the Compose file checks are verified against. The backend image and CI use exactly this one
+     * ({@code scripts/ci/check-compose-version.sh}); change it only after verifying the checks against the new version.
+     */
+    public static final String VERIFIED_COMPOSE_VERSION = "5.8.1";
+
+    private static final Pattern VERSION = Pattern.compile("v?(\\d+\\.\\d+\\.\\d+).*");
 
     private DockerSupport() {
     }
@@ -30,7 +44,7 @@ public final class DockerSupport {
             Process p = new ProcessBuilder("docker", "compose", "version").redirectErrorStream(true).start();
             p.getInputStream().readAllBytes();
             ok = p.waitFor() == 0;
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             ok = false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -44,21 +58,30 @@ public final class DockerSupport {
      * Decided by the reported version only, never by whether the command under test works.
      */
     public static void assumeComposeAtLeast(String version, String why) {
-        String found = "unknown";
+        String found = stdoutOf(List.of("docker", "compose", "version", "--short"));
+        Assumptions.assumeTrue(atLeast(found, version),
+                "docker compose " + version + " or newer needed, found " + found + ": " + why);
+    }
+
+    /** The command's stripped standard output, without stderr (warnings); "unknown" if it cannot be run. */
+    static String stdoutOf(List<String> command) {
         try {
-            Process p = new ProcessBuilder("docker", "compose", "version", "--short").redirectErrorStream(true).start();
-            found = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            Process p = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
             p.waitFor();
-        } catch (java.io.IOException e) {
-            found = "unknown";
+            return out;
+        } catch (IOException e) {
+            return "unknown";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return "unknown";
         }
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("v?(\\d+\\.\\d+\\.\\d+).*").matcher(found);
-        boolean ok = m.matches()
-                && java.lang.module.ModuleDescriptor.Version.parse(m.group(1))
-                        .compareTo(java.lang.module.ModuleDescriptor.Version.parse(version)) >= 0;
-        Assumptions.assumeTrue(ok, "docker compose " + version + " or newer needed, found " + found + ": " + why);
+    }
+
+    /** True if {@code found} starts with a major.minor.patch (optionally "v") that is at least {@code required}. */
+    static boolean atLeast(String found, String required) {
+        Matcher m = VERSION.matcher(found);
+        return m.matches() && Version.parse(m.group(1)).compareTo(Version.parse(required)) >= 0;
     }
 
     /** Skips the current test or class setup unless a Docker daemon is reachable. */

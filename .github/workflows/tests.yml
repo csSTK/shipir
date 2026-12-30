@@ -63,6 +63,12 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
+      # The image, CI and the version the Compose checks were verified against must be the same one. Reads files only.
+      - name: Compose version check and its test
+        run: |
+          scripts/ci/check-compose-version.test.sh
+          scripts/ci/check-compose-version.sh
+
       # FULL, NONE or a -Dtest pattern list; the reasons are printed to the log. Without `affected` it is FULL.
       - name: Select backend tests
         id: select
@@ -78,6 +84,16 @@ jobs:
           fi
           echo "Selected backend tests: $selection"
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
+
+      # The runner's compose version moves with the runner image. Tests use the plugin of the backend image instead,
+      # taken from its digest-pinned stage; /usr/local/lib takes precedence over the runner's own installation.
+      # No `if:`: also with no tests selected, this shows which version the pinned digest holds.
+      - name: Install the backend image's Docker Compose
+        run: |
+          out="$(mktemp -d)"
+          docker build --target compose --output "type=local,dest=$out" -f backend/Dockerfile backend
+          sudo install -D -m 0755 "$out/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+          scripts/ci/check-compose-version.sh --installed
 
       # Testcontainers uses the Docker daemon of the runner. Two Surefire forks run test classes side by side: every
       # Spring context has its own Postgres container and a random port, and Docker resources are UUID-named.

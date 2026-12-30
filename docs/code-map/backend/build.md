@@ -1,7 +1,7 @@
 # Code map: backend build
 - backend/pom.xml: Maven build, Java 25, Spring Boot parent, docker-java, JGit, OIDC primitives, Flyway, Testcontainers
 - backend/{mvnw,mvnw.cmd,.mvn/wrapper/*}: Maven wrapper
-- backend/Dockerfile, backend/.dockerignore: multi-stage image (Temurin build, JRE alpine runtime with docker-cli and compose, non-root user, /data/stacks), build context exclusions
+- backend/Dockerfile, backend/.dockerignore: multi-stage image (Temurin build, JRE alpine runtime with docker-cli and digest-pinned compose, non-root user, /data/stacks), build context exclusions
 - backend/src/main/java/dev/bethge/shipir/ShipirApplication.java: Spring Boot entry point
 - backend/src/main/java/dev/bethge/shipir/**/package-info.java: one-line Javadoc per package of the architecture tree
 - backend/src/main/resources/application.yml: app name, datasource (DB_* env), JPA validate without OSIV, Flyway, session cookie and cookie-only session tracking, shipir.* defaults
@@ -10,7 +10,8 @@
 - backend/src/test/java/dev/bethge/shipir/{ShipirApplicationTests,DatasourcePropertiesTest}.java: context load with Postgres 16, datasource defaults and DB_* overrides
 - backend/src/test/java/dev/bethge/shipir/PostgresTestConfiguration.java: @TestConfiguration: Testcontainers postgres:16-alpine, or per-context DB on sandbox server
 - backend/src/test/java/dev/bethge/shipir/TestDatabase.java: throwaway Postgres: container, or a unique DB on TASKPOD_POSTGRES_JDBC_URL (sandbox) dropped on stop
-- backend/src/test/java/dev/bethge/shipir/DockerSupport.java: Docker availability for tests: assume* helpers skip without Docker or an older compose; socket() fallback
+- backend/src/test/java/dev/bethge/shipir/DockerSupport.java: Docker availability for tests: assume* helpers skip without Docker or an older compose; verified compose version; socket() fallback
+- backend/src/test/java/dev/bethge/shipir/DockerSupportTest.java: DockerSupport reads the compose version from stdout only and compares it
 - backend/src/test/java/dev/bethge/shipir/SetupGateFixture.java: shared test helper resetWithAdminHost (gives ADMIN one LOCAL host so the setup gate passes)
 - backend/src/test/java/dev/bethge/shipir/MutableClock.java: shared test Clock moved with advance/set, used by scheduler, throttle, cache, rate-limit and stream tests
 - backend/src/test/resources/application.properties: test initial-admin password, shared encryption key, schedulers off
