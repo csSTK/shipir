@@ -6,6 +6,9 @@ import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.client.ImageService;
 import dev.bethge.shipir.docker.dto.ImageDto;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -22,6 +25,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** Stubbed docker and registry ports and a fixed clock: no network, no Spring context. */
+@ExtendWith(OutputCaptureExtension.class)
 class ImageUpdateSchedulerTest {
 
     private static final String OLD = "sha256:" + "1".repeat(64);
@@ -127,5 +131,93 @@ class ImageUpdateSchedulerTest {
         }).check();
         assertThat(asked).hasSize(1);
         assertThat(store.checkedAt(gone)).isNull();
+    }
+
+    private static final String NGINX = "docker.io/library/nginx:latest";
+
+    /** A first run that flags nginx:latest for the local digest {@code OLD}. */
+    private DockerHost flaggedNginx() {
+        DockerHost h = host();
+        when(images.list(eq(h.getId()), any())).thenReturn(List.of(image("nginx:latest", OLD)));
+        scheduler(ref -> Optional.of(NEW)).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isTrue();
+        return h;
+    }
+
+    @Test
+    void emptyLookupKeepsThePreviousFlag() {
+        DockerHost h = flaggedNginx();
+        scheduler(ref -> Optional.empty()).check();
+        scheduler(ref -> Optional.empty()).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isTrue();
+    }
+
+    @Test
+    void throwingLookupKeepsThePreviousFlag() {
+        DockerHost h = flaggedNginx();
+        scheduler(ref -> {
+            throw new IllegalStateException("registry down");
+        }).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isTrue();
+    }
+
+    @Test
+    void successfulLookupWithAnEqualDigestClearsTheFlag() {
+        DockerHost h = flaggedNginx();
+        scheduler(ref -> Optional.of(OLD)).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isFalse();
+    }
+
+    @Test
+    void unknownResultDoesNotKeepTheFlagOfAnImagePulledInBetween() {
+        DockerHost h = flaggedNginx();
+        when(images.list(eq(h.getId()), any())).thenReturn(List.of(image("nginx:latest", NEW)));
+        scheduler(ref -> Optional.empty()).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isFalse();
+    }
+
+    @Test
+    void flagAppliedDuringACheckWithUnknownResultStaysCleared() {
+        DockerHost h = flaggedNginx();
+        scheduler(ref -> {
+            store.markApplied(h.getId(), List.of(NGINX));
+            return Optional.empty();
+        }).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isFalse();
+    }
+
+    @Test
+    void flagAppliedDuringACheckIsNotSetAgainFromTheStaleImageList() {
+        DockerHost h = flaggedNginx();
+        scheduler(ref -> {
+            store.markApplied(h.getId(), List.of(NGINX));
+            return Optional.of(NEW);
+        }).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isFalse();
+
+        scheduler(ref -> Optional.of(NEW)).check();
+        assertThat(store.hasUpdate(h.getId(), NGINX)).isTrue();
+    }
+
+    @Test
+    void logsOneSummaryLinePerRunWithTheNumberOfFailedLookups(CapturedOutput output) {
+        DockerHost a = mock(DockerHost.class);
+        when(a.getId()).thenReturn(UUID.randomUUID());
+        DockerHost b = mock(DockerHost.class);
+        when(b.getId()).thenReturn(UUID.randomUUID());
+        when(repository.findAll()).thenReturn(List.of(a, b));
+        when(resolver.endpointOf(any())).thenReturn(new DockerEndpoint.Local("/sock"));
+        when(images.list(any(), any())).thenReturn(List.of(
+                image("boom:1", OLD), image("gone:1", OLD), image("nginx:latest", OLD)));
+
+        scheduler(ref -> {
+            if (ref.repository().equals("library/boom")) {
+                throw new IllegalStateException("registry down");
+            }
+            return ref.repository().equals("library/gone") ? Optional.empty() : Optional.of(NEW);
+        }).check();
+
+        assertThat(output.getOut().lines().filter(l -> l.contains("registry lookups failed")))
+                .singleElement().asString().contains("2 of 3 registry lookups failed");
     }
 }

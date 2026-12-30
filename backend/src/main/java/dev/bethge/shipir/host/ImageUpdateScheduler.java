@@ -21,8 +21,8 @@ import java.util.stream.Collectors;
 
 /**
  * Periodically compares the RepoDigests of every host's tagged images with the digest the registry serves now and
- * stores the references with a newer remote digest in {@link ImageUpdateStore}. A failing host or image keeps its
- * previous result (or none) and never stops the others. Disable with {@code shipir.images.update-check-enabled=false}.
+ * stores the references with a newer remote digest in {@link ImageUpdateStore}. A failing host or image lookup keeps
+ * its previous result (or none; an image only while its local digests are unchanged) and never stops the others. Disable with {@code shipir.images.update-check-enabled=false}.
  */
 @Component
 @EnableConfigurationProperties(ImageUpdateProperties.class)
@@ -56,38 +56,50 @@ class ImageUpdateScheduler {
         for (DockerHost host : hosts.findAll()) {
             seen.add(host.getId());
             try {
+                store.beginCheck(host.getId());
                 List<ImageDto> local = images.list(host.getId(), endpoints.endpointOf(host));
-                store.replace(host.getId(), updatable(local, remoteDigests), clock.instant());
+                compare(host.getId(), local, remoteDigests);
             } catch (RuntimeException e) {
                 log.debug("Image update check skipped for host {}: {}", host.getId(), e.getClass().getSimpleName());
             }
         }
         store.retainHosts(seen);
+        // counts only: a reference or an exception message could carry registry details
+        log.info("Image update check finished: {} of {} registry lookups failed",
+                remoteDigests.values().stream().filter(Optional::isEmpty).count(), remoteDigests.size());
     }
 
-    private Set<String> updatable(List<ImageDto> local, Map<String, Optional<String>> remoteDigests) {
-        Set<String> result = new HashSet<>();
+    private void compare(UUID hostId, List<ImageDto> local, Map<String, Optional<String>> remoteDigests) {
+        Map<String, Set<String>> outdated = new HashMap<>();
+        Map<String, Set<String>> unknown = new HashMap<>();
         for (ImageDto image : local) {
             for (String tag : image.repoTags()) {
                 ImageReference ref = ImageReference.parse(tag);
-                if (ref == null || result.contains(ref.key())) {
+                if (ref == null) {
                     continue;
                 }
                 Set<String> localDigests = digestsOf(image, ref);
                 if (localDigests.isEmpty()) {
                     continue; // built or loaded locally: nothing to compare
                 }
-                try {
-                    Optional<String> latest = remoteDigests.computeIfAbsent(ref.key(), k -> remote.digestOf(ref));
-                    if (latest.isPresent() && !localDigests.contains(latest.get())) {
-                        result.add(ref.key());
-                    }
-                } catch (RuntimeException e) {
-                    log.debug("Remote digest check failed for {}: {}", ref.key(), e.getClass().getSimpleName());
+                Optional<String> latest = remoteDigests.computeIfAbsent(ref.key(), k -> lookUp(ref));
+                if (latest.isEmpty()) {
+                    unknown.put(ref.key(), localDigests);
+                } else if (!localDigests.contains(latest.get())) {
+                    outdated.put(ref.key(), localDigests);
                 }
             }
         }
-        return result;
+        store.replace(hostId, outdated, unknown, clock.instant());
+    }
+
+    private Optional<String> lookUp(ImageReference ref) {
+        try {
+            return remote.digestOf(ref);
+        } catch (RuntimeException e) {
+            log.debug("Remote digest check failed for {}: {}", ref.key(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     /** Digests (sha256:...) this image holds for the repository of {@code ref}. */
