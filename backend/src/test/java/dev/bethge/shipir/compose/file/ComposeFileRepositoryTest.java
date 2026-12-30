@@ -84,6 +84,22 @@ class ComposeFileRepositoryTest {
     }
 
     @Test
+    void deleteRemovesACheckoutHoldingNamesWithABackslash() throws IOException {
+        repo.write(HOST, "web", "x", "A=1");
+        Path checkout = repo.repoDir(HOST, "web");
+        Files.createDirectories(checkout.resolve("d\\e"));
+        Files.writeString(checkout.resolve("a\\b"), "x");
+        Files.writeString(checkout.resolve("d\\e/x\\y"), "x");
+
+        assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.REMOVED);
+
+        try (Stream<Path> left = Files.walk(base)) {
+            assertThat(left.filter(p -> !Files.isDirectory(p))).isEmpty();
+        }
+        assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+    }
+
+    @Test
     void deleteDoesNotFollowSymlinksIntoOutsideDirectories(@TempDir Path outside) throws IOException {
         Files.writeString(outside.resolve("keep.txt"), "keep");
         repo.write(HOST, "web", "x", null);

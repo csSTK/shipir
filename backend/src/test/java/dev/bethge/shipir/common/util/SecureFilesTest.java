@@ -498,4 +498,72 @@ class SecureFilesTest {
         }
         assertThat(tree).doesNotExist();
     }
+
+    // ---- names listed from a directory may contain a backslash, names from a request may not ----
+
+    /** {@code root/odd} with a file and a non-empty directory whose names contain a backslash. */
+    private Path backslashTree() throws IOException {
+        Path odd = root.resolve("odd");
+        Files.createDirectories(odd.resolve("d\\e"));
+        Files.writeString(odd.resolve("a\\b"), "x");
+        Files.writeString(odd.resolve("d\\e/x\\y"), "x");
+        Files.createSymbolicLink(odd.resolve("d\\e/..\\outside"), outside);
+        return odd;
+    }
+
+    @Test
+    void deleteTreeRemovesEntriesWithABackslashInTheirName() throws IOException {
+        Path odd = backslashTree();
+        try (SecureFiles.Parent p = SecureFiles.openParent(root, "odd", false, null)) {
+            p.dir().deleteTree(p.name());
+        }
+        assertThat(odd).doesNotExist();
+        assertThat(outside.resolve("f.txt")).hasContent("SECRET");
+    }
+
+    @Test
+    void bestEffortDeleteRemovesEntriesWithABackslashInTheirName() throws IOException {
+        Path odd = backslashTree();
+        try (SecureFiles.Parent p = SecureFiles.openParent(root, "odd", false, null)) {
+            assertThat(p.dir().deleteTreeAsFarAsPossible(p.name())).isTrue();
+        }
+        assertThat(odd).doesNotExist();
+        assertThat(outside.resolve("f.txt")).hasContent("SECRET");
+    }
+
+    @Test
+    void aListedNameWithABackslashCanBeUsed() throws IOException {
+        backslashTree();
+        try (SecureFiles.Parent p = SecureFiles.openParent(root, "odd/x", false, null)) {
+            assertThat(p.dir().list()).containsExactlyInAnyOrder("a\\b", "d\\e");
+            assertThat(p.dir().isRegularFile("a\\b")).isTrue();
+            assertThat(p.dir().readAll("a\\b", 10)).containsExactly('x');
+            try (SecureFiles.Dir sub = p.dir().openSubdirectory("d\\e")) {
+                assertThat(sub.isRegularFile("x\\y")).isTrue();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a\\b", "..\\outside", "a\\..\\..\\outside", "a/b\\c", "odd\\x/f.txt"})
+    void openParentStillRefusesABackslashInAPathFromARequest(String rel) {
+        assertThatThrownBy(() -> SecureFiles.openParent(root, rel, false, null))
+                .isInstanceOf(PathValidationException.class);
+        assertThatThrownBy(() -> SecureFiles.openParent(root, rel, true, null))
+                .isInstanceOf(PathValidationException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ".", "..", "../outside", "a/b", "/etc", "a\0b"})
+    void entryOperationsRefuseAnythingButASingleName(String name) throws IOException {
+        try (SecureFiles.Parent p = SecureFiles.openParent(root, "x", false, null)) {
+            SecureFiles.Dir dir = p.dir();
+            assertThatThrownBy(() -> dir.deleteTree(name)).isInstanceOf(PathValidationException.class);
+            assertThatThrownBy(() -> dir.openSubdirectory(name)).isInstanceOf(PathValidationException.class);
+            assertThatThrownBy(() -> dir.deleteFile(name)).isInstanceOf(PathValidationException.class);
+            assertThat(dir.deleteTreeAsFarAsPossible(name)).isFalse();
+        }
+        assertThat(outside.resolve("f.txt")).hasContent("SECRET");
+        assertThat(root.resolve("a/b/f.txt")).hasContent("inside");
+    }
 }

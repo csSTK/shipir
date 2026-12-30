@@ -38,6 +38,10 @@ import java.util.function.Consumer;
  * go through a path (the stream API has no mkdir): an empty 0700 directory could end up behind a swapped ancestor, but
  * the created entry is re-opened with NOFOLLOW from the held handle and the walk fails if it is not that directory.
  * <p>
+ * Two kinds of names: a path from a request goes through {@link #openParent}, which also refuses a backslash. The
+ * methods of {@link Dir} take the name of one entry, as {@link Dir#list} returns it, where a backslash is an ordinary
+ * character; request input must not reach them any other way.
+ * <p>
  * The {@code seam} receives stage names ({@code open:<segment>}, {@code opened:<segment>}, {@code leaf:<name>},
  * {@code move:<name>}, {@code delete:<name>}, {@code opensub:<name>}) at the points where a race could strike; tests use it to swap links.
  */
@@ -157,9 +161,18 @@ public final class SecureFiles {
         }
     }
 
+    /** A segment of a path from a request: one entry name, and no backslash. */
     private static void validateSegment(String segment) {
-        if (segment.isEmpty() || segment.equals(".") || segment.equals("..") || segment.indexOf('\0') >= 0
-                || segment.indexOf('/') >= 0 || segment.indexOf('\\') >= 0) {
+        validateEntryName(segment);
+        if (segment.indexOf('\\') >= 0) {
+            throw new PathValidationException("Path is invalid");
+        }
+    }
+
+    /** The name of one directory entry: it cannot lead anywhere but directly below the held handle. */
+    private static void validateEntryName(String name) {
+        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.indexOf('\0') >= 0
+                || name.indexOf('/') >= 0) {
             throw new PathValidationException("Path is invalid");
         }
     }
@@ -178,7 +191,7 @@ public final class SecureFiles {
 
         /** Opens a child directory (NOFOLLOW) and closes this handle. A link or non-directory is refused. */
         private Dir openChild(String segment) throws IOException {
-            validateSegment(segment);
+            validateEntryName(segment);
             try {
                 SecureDirectoryStream<Path> child = sds.newDirectoryStream(Path.of(segment), LinkOption.NOFOLLOW_LINKS);
                 close();
@@ -191,7 +204,7 @@ public final class SecureFiles {
         }
 
         public BasicFileAttributes attributes(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             BasicFileAttributeView view = sds.getFileAttributeView(Path.of(name), BasicFileAttributeView.class,
                     LinkOption.NOFOLLOW_LINKS);
             return view.readAttributes();
@@ -221,7 +234,7 @@ public final class SecureFiles {
          * between the check and the open (the seam stage {@code leafopen:<name>}) still fails instead of hanging.
          */
         public SeekableByteChannel openRead(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             seam.accept("leaf:" + name);
             BasicFileAttributes attrs = attributes(name);
             if (attrs.isSymbolicLink()) {
@@ -338,7 +351,7 @@ public final class SecureFiles {
 
         /** Creates a new file (fails if the name exists, never follows a link). */
         public SeekableByteChannel createNew(String name, FileAttribute<?>... attributes) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             return openLeaf(name, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
                     LinkOption.NOFOLLOW_LINKS), attributes);
         }
@@ -397,8 +410,8 @@ public final class SecureFiles {
 
         /** Atomic rename within this directory ({@code renameat}); replaces an existing entry, never follows it. */
         public void move(String from, String to) throws IOException {
-            validateSegment(from);
-            validateSegment(to);
+            validateEntryName(from);
+            validateEntryName(to);
             seam.accept("move:" + to);
             sds.move(Path.of(from), sds, Path.of(to));
         }
@@ -408,7 +421,7 @@ public final class SecureFiles {
          * a caller can tell whether it could be emptied. Anything but a regular file is a {@link NotRegularFileException}.
          */
         public SeekableByteChannel openExisting(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             if (!attributes(name).isRegularFile()) {
                 throw new NotRegularFileException(name);
             }
@@ -417,7 +430,7 @@ public final class SecureFiles {
         }
 
         public void deleteFile(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             seam.accept("delete:" + name);
             sds.deleteFile(Path.of(name));
         }
@@ -432,7 +445,7 @@ public final class SecureFiles {
 
         /** Removes an empty directory entry without following it; {@link java.nio.file.DirectoryNotEmptyException} otherwise. */
         public void deleteDirectory(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             seam.accept("deletedir:" + name);
             sds.deleteDirectory(Path.of(name));
         }
@@ -448,7 +461,7 @@ public final class SecureFiles {
         }
 
         private void deleteTree(String name, int depth) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             BasicFileAttributes attrs;
             try {
                 attrs = attributes(name);
@@ -521,7 +534,7 @@ public final class SecureFiles {
 
         /** Opens a sub-directory of this one as a separate handle; this handle stays open. */
         public Dir openSubdirectory(String name) throws IOException {
-            validateSegment(name);
+            validateEntryName(name);
             seam.accept("opensub:" + name);
             try {
                 return new Dir(sds.newDirectoryStream(Path.of(name), LinkOption.NOFOLLOW_LINKS), seam);
