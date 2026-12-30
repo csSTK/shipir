@@ -79,7 +79,8 @@ test('container detail at 375px fits the screen, tabs scroll inside their row, c
   await expect(list).not.toHaveAttribute('data-fade-end', 'true')
   expect(await list.evaluate((el) => getComputedStyle(el).maskImage), 'fade is a mask').not.toBe('none')
   // a focused tab's ring is not clipped by the list, and the list has no vertical scroll
-  await short.focus()
+  // selected like a user would: tabbing into the list lands on the selected tab
+  await short.click()
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Tab')
   await expect(short).toBeFocused()

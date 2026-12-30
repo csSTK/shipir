@@ -5,6 +5,7 @@ import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.User;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.common.security.UserAccessChangedEvent;
+import dev.bethge.shipir.compose.execution.ComposeCommand;
 import dev.bethge.shipir.compose.execution.ComposeExecutionService;
 import dev.bethge.shipir.compose.execution.ComposeProcessResult;
 import dev.bethge.shipir.docker.DockerConnectionException;
@@ -512,7 +513,8 @@ class ExecSessionTest {
         UUID d = deployment("doomed");
         grantDeployment(op, d, "OPERATE");
         containerOf("web", "doomed");
-        when(composeExecution.execute(any(), any(), any(), any(DockerEndpoint.class), any(), any()))
+        // the deployment has no compose file, so delete takes the project down by its name
+        when(composeExecution.executeProject(eq("doomed"), eq(ComposeCommand.DOWN), any(DockerEndpoint.class), any()))
                 .thenReturn(new ComposeProcessResult(0, false, List.of()));
         String id = op.create("web");
         StompSession s = op.connect();

@@ -303,12 +303,14 @@ describe('Tabs', () => {
     expect(screen.getByText('B body')).toBeInTheDocument()
   })
 
-  it('moves with arrow keys', async () => {
+  it('moves with arrow keys and activates the tab it lands on', async () => {
     render(<Tabs label="Sections" items={[{ value: 'a', label: 'Alpha', content: 'A' }, { value: 'b', label: 'Beta', content: 'B' }]} />)
     const alpha = screen.getByRole('tab', { name: 'Alpha' })
     alpha.focus()
     fireEvent.keyDown(alpha, { key: 'ArrowRight' })
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Beta' })).toHaveFocus())
+    expect(screen.getByRole('tab', { name: 'Beta' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('B')).toBeVisible()
   })
 
   describe('scroll hint', () => {
