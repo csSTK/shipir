@@ -66,6 +66,21 @@ test('forbidden answer shows inline', async ({ page, api }) => {
   await expect(dialog.getByRole('alert')).toContainText('not allowed')
 })
 
+test('failed preview blocks the cleanup until a retry loads it', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('GET', '/api/hosts/a/prune/preview', { status: 502, body: { code: 'UNREACHABLE', message: 'no' } })
+  await page.goto('/environments/a')
+  await page.getByRole('button', { name: 'Clean up' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('alert')).toContainText('The preview could not be loaded.')
+  await expect(dialog.getByRole('button', { name: 'Clean up' })).toBeDisabled()
+  api.mock('GET', '/api/hosts/a/prune/preview', { body: preview })
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await expect(dialog.getByLabel('Preview')).toContainText('3 images (3 MiB)')
+  await expect(dialog.getByRole('button', { name: 'Clean up' })).toBeEnabled()
+  await expect(dialog.getByRole('group', { name: 'Preview' })).toBeFocused()
+})
+
 test('viewer has no Clean up button', async ({ page, api }) => {
   api.mock('GET', '/api/auth/me', as('VIEWER'))
   await page.goto('/environments/a')

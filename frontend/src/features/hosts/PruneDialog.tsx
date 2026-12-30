@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Checkbox, Dialog } from '../../shared/ui/index.ts'
 import { formatSize } from './format.ts'
 import { describePruneError, usePrune, usePrunePreview, type ImagePruneMode, type PruneGroup, type PruneResult } from './prune.ts'
@@ -52,6 +52,24 @@ function PruneContent({ hostId, onClose }: { hostId: string; onClose: () => void
 
   const preview = usePrunePreview(hostId, images === 'NONE' ? 'DANGLING' : images, includeManaged)
   const prune = usePrune(hostId)
+  const previewKey = `${images}|${includeManaged}`
+  // The options a Retry was pressed for; focus is moved only then, never on first load or option change.
+  const retriedFor = useRef<string | null>(null)
+  const previewRef = useRef<HTMLDivElement>(null)
+  const retryRef = useRef<HTMLButtonElement>(null)
+  const { isFetching, isSuccess, dataUpdatedAt, errorUpdatedAt, refetch } = preview
+  useEffect(() => {
+    if (retriedFor.current !== previewKey) retriedFor.current = null
+    if (retriedFor.current === null || isFetching) return
+    retriedFor.current = null
+    // The failed block unmounted while retrying, so the focused button is gone.
+    ;(isSuccess ? previewRef : retryRef).current?.focus()
+  }, [previewKey, isFetching, isSuccess, dataUpdatedAt, errorUpdatedAt])
+
+  function retry() {
+    retriedFor.current = previewKey
+    void refetch()
+  }
   const nothing = !containers && images === 'NONE' && !volumes && !networks
 
   async function confirm() {
@@ -72,6 +90,10 @@ function PruneContent({ hostId, onClose }: { hostId: string; onClose: () => void
   }
 
   const data = preview.data
+  // Cleaning up is irreversible: only offer it once the list for exactly these options is on screen.
+  const previewReady = preview.isSuccess && !preview.isPlaceholderData
+  // Errors without their own wording fall back to a cleanup message, which would be wrong for a preview.
+  const previewReason = preview.isError ? describePruneError(preview.error) : null
   return (
     <>
       {result ? (
@@ -100,14 +122,27 @@ function PruneContent({ hostId, onClose }: { hostId: string; onClose: () => void
             )}
             <Checkbox className="prune__check" label={t('PruneDialog.unusedNetworks')} checked={networks} onChange={(e) => setNetworks(e.target.checked)} />
           </fieldset>
-          {preview.isPending && <p className="prune__text">{t('PruneDialog.calculatingPreview')}</p>}
+          {/* Stays mounted so that screen readers announce each change of its text. */}
+          <div role="status">
+            {preview.isPending || preview.isPlaceholderData ? (
+              <p className="prune__text">{t('PruneDialog.calculatingPreview')}</p>
+            ) : (
+              previewReady && <span className="visually-hidden">{t('PruneDialog.previewLoaded')}</span>
+            )}
+          </div>
           {preview.isError && (
-            <p role="alert" className="prune__error">
-              {describePruneError(preview.error)}
-            </p>
+            <div className="prune__failed">
+              <p role="alert" className="prune__error">
+                {t('PruneDialog.previewFailed')}
+                {previewReason !== t('prune.theCleanupFailedTryAgain') && ` ${previewReason}`}
+              </p>
+              <Button ref={retryRef} variant="secondary" onClick={retry} loading={preview.isFetching}>
+                {t('PruneDialog.retry')}
+              </Button>
+            </div>
           )}
           {data && (
-            <div aria-label={t('PruneDialog.preview')}>
+            <div ref={previewRef} className="prune__preview" role="group" tabIndex={-1} aria-label={t('PruneDialog.preview')}>
               <ul className="prune__list">
                 {containers && <Summary label={t('PruneDialog.containers')} group={data.containers} />}
                 {images !== 'NONE' && <Summary label={t('PruneDialog.images2')} group={data.images} />}
@@ -136,7 +171,7 @@ function PruneContent({ hostId, onClose }: { hostId: string; onClose: () => void
           {result ? t('PruneDialog.close') : t('PruneDialog.cancel')}
         </Button>
         {!result && (
-          <Button variant="danger" onClick={() => void confirm()} loading={prune.isPending} disabled={nothing || preview.isPending}>
+          <Button variant="danger" onClick={() => void confirm()} loading={prune.isPending} disabled={nothing || !previewReady}>
             {prune.isPending ? t('PruneDialog.cleaningUp') : t('PruneDialog.cleanUp')}
           </Button>
         )}
