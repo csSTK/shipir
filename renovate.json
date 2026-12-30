@@ -19,6 +19,12 @@
 			"description": "No automerge: it rebased on every dev push and re-ran the full CI each time; green PRs are merged by the nightly routine",
 			"matchUpdateTypes": ["patch", "pin", "digest", "lockFileMaintenance"],
 			"automerge": false
+		},
+		{
+			"description": "PostgreSQL stays on major 16 (the compose files and the Testcontainers base); a major bump is a deliberate change, checked by scripts/ci/check-postgres-major.sh",
+			"matchDatasources": ["docker"],
+			"matchPackageNames": ["postgres"],
+			"allowedVersions": "/^16(\\.\\d+)*-alpine$/"
 		}
 	],
 	"vulnerabilityAlerts": {

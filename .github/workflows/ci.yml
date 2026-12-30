@@ -108,6 +108,12 @@ jobs:
               - 'scripts/**'
               - 'docker-compose.demo.yml'
               - '.github/workflows/ci.yml'
+            # PostgreSQL major of the root compose files vs. the Testcontainers base (scripts/ci/check-postgres-major.sh)
+            postgres:
+              - 'docker-compose*.yml'
+              - 'backend/src/test/**'
+              - 'scripts/ci/**'
+              - '.github/workflows/ci.yml'
             # the code map check verifies that every mapped path exists, so any source, tooling or root file counts
             codemap:
               - 'docs/code-map/**'
@@ -141,6 +147,14 @@ jobs:
       - name: Affected backend tests selection test
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: scripts/ci/affected-backend-tests.test.sh
+
+      # The root compose files' PostgreSQL major must equal the one the backend's Testcontainers base uses. Reads files
+      # only (no Docker, no database), so the runner needs nothing extra.
+      - name: Postgres major check and its test
+        if: ${{ steps.filter.outputs.postgres == 'true' }}
+        run: |
+          scripts/ci/check-postgres-major.test.sh
+          scripts/ci/check-postgres-major.sh
 
       # Mechanical rules for docs/code-map/ (entry format, length, no bead IDs, paths exist, index links),
       # run by wavework's checker (.claude/scripts/code-map-check.mjs, generated; do not edit). Node only, no install.

@@ -12,9 +12,10 @@ Repo root: README, docker compose files, scripts/, config and top-level docs.
 - docker-compose.yml: hosting stack: backend and frontend images (GHCR or local build), external PostgreSQL, Docker socket, only the frontend port published
 - docker-compose.demo.yml: throwaway demo stack with seed data and public demo passwords, not for real use; frontend port on 127.0.0.1 unless SHIPIR_BIND
 - .env.example: documents the `.env` variables: `DB_*`, initial admin password, `DOCKER_GID`, encryption key, image tag and port, exec and OIDC options (`.env` is gitignored)
-- renovate.json: Renovate dependency update config
+- renovate.json: Renovate dependency update config; keeps the postgres docker image on major 16
 - .gitignore: repo-wide ignore rules (env file, build output, local tooling state)
 - scripts/{backup.sh,restore.sh,backup-restore.test.sh}: hosting backup (DB dump plus stacks and volume-backups volumes), restore into an empty setup, shell test with stubbed tools
 - scripts/demo-compose.test.sh: shell test that every demo compose port binds to 127.0.0.1 by default (docker compose config, else parses the file)
 - scripts/ci/{affected-backend-tests.sh,affected-backend-tests.test.sh}: picks the backend -Dtest patterns for a diff (changed packages, importers, architecture, FULL/NONE) plus its test
+- scripts/ci/{check-postgres-major.sh,check-postgres-major.test.sh}: fails when compose postgres majors differ from the backend Testcontainers base major, plus its fixture test
 - scripts/{check-template-images.sh,check-template-data-paths.sh}: read-only checks that every `apps.json` template image exists and mounts its declared volumes
