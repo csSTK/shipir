@@ -31,6 +31,10 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
         return i18n.t('deployments:deploymentErrors.aDeploymentWithThisName')
       case 'RESERVED_NAME':
         return i18n.t('deployments:deploymentErrors.reservedName')
+      case 'PROJECT_NAME_IN_USE':
+        return i18n.t('deployments:deploymentErrors.projectNameInUse')
+      case 'PROJECT_NAME_IN_USE_BY_DRAFT':
+        return i18n.t('deployments:deploymentErrors.projectNameInUseByDraft')
       case 'DEPLOYMENT_DIR_NOT_EMPTY':
         return i18n.t('deployments:deploymentErrors.deploymentDirNotEmpty')
       case 'DEPLOYMENT_FILES_NOT_REMOVED':
@@ -155,6 +159,7 @@ const POLL_ERRORS: Record<string, string> = {
   get INVALID_COMPOSE() { return i18n.t('deployments:deploymentErrors.theComposeFileInRepoIsNotValid') },
   get INVALID_ENV() { return i18n.t('deployments:deploymentErrors.anEnvironmentVariableIsInvalid') },
   get ADMIN_REQUIRED() { return i18n.t('deployments:deploymentErrors.theComposeNeedsAdminRights') },
+  get PROJECT_NAME_IN_USE_BY_DRAFT() { return i18n.t('deployments:deploymentErrors.projectNameInUseByDraft') },
   get REMOTE_BIND_MOUNT_DENIED() { return i18n.t('deployments:deploymentErrors.theComposeMountsServerFolders') },
 }
 

@@ -32,7 +32,10 @@ import dev.bethge.shipir.compose.validation.ComposeFileViolation;
 import dev.bethge.shipir.compose.validation.ComposeSecurityPolicy;
 import dev.bethge.shipir.compose.validation.ComposeValidationService;
 import dev.bethge.shipir.compose.validation.ValidationResult;
+import dev.bethge.shipir.docker.client.ContainerService;
+import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
+import dev.bethge.shipir.docker.ViewerErrorCodes;
 import dev.bethge.shipir.host.DockerHost;
 import dev.bethge.shipir.host.DockerHostRepository;
 import dev.bethge.shipir.git.GitCheckout;
@@ -79,13 +82,15 @@ public class DeploymentService {
     private final CurrentAccess access;
     private final ComposeSecurityPolicy policy;
     private final ApplicationEventPublisher events;
+    private final ContainerService containers;
 
     DeploymentService(DeploymentRepository deployments, DeploymentVersionRepository versions, DockerHostRepository hosts,
                  UserRepository users, HostEndpointResolver endpoints, ComposeFileRepository files,
                  ComposeValidationService validation, ComposeExecutionService execution, SecretCipher cipher,
                  Clock clock, PlatformTransactionManager txManager, DeploymentLocks locks,
                  GitRepositoryService git, CurrentAccess access, ComposeSecurityPolicy policy,
-                 ApplicationEventPublisher events) {
+                 ApplicationEventPublisher events, ContainerService containers) {
+        this.containers = containers;
         this.deployments = deployments;
         this.versions = versions;
         this.hosts = hosts;
@@ -211,6 +216,9 @@ public class DeploymentService {
         String envText = renderEnv(env);
         UUID userId = users.findByUsername(username).orElseThrow().getId();
         DockerEndpoint endpoint = endpointOf(host);
+        if (source != VersionSource.ADOPTED) {
+            requireNoUnmanagedProject(hostId, name, endpoint);
+        }
 
         Deployment deployment;
         try {
@@ -265,6 +273,7 @@ public class DeploymentService {
         UUID userId = users.findByUsername(username).orElseThrow().getId();
         DockerEndpoint endpoint = endpointOf(host);
         String repoUrl = r.repoUrl().trim();
+        requireNoUnmanagedProject(hostId, name, endpoint);
 
         Deployment deployment;
         try {
@@ -302,6 +311,77 @@ public class DeploymentService {
             discardCreated(deployment);
             throw e;
         }
+    }
+
+    /**
+     * 409 PROJECT_NAME_IN_USE when containers of a Compose project with this name, running or stopped, exist on the host and
+     * no deployment owns the name: its stop and delete would take them down. A host that cannot be asked does not block, so
+     * a draft can be prepared for it (see {@link #requireNoForeignProject}). The containers are not named: the caller may not
+     * be allowed to see them.
+     */
+    private void requireNoUnmanagedProject(UUID hostId, String name, DockerEndpoint endpoint) {
+        if (deployments.findByHostIdOrderByNameAsc(hostId).stream().anyMatch(d -> d.getName().equals(name))) {
+            return; // refused as DEPLOYMENT_NAME_TAKEN when the row is written
+        }
+        boolean inUse;
+        try {
+            inUse = hasProjectContainers(hostId, name, endpoint);
+        } catch (DockerConnectionException e) {
+            return;
+        }
+        if (inUse) {
+            throw new DeploymentException(HttpStatus.CONFLICT, "PROJECT_NAME_IN_USE",
+                    "Containers of a Compose project with this name already exist on this environment. Adopt that project "
+                            + "or choose another name");
+        }
+    }
+
+    /**
+     * Whether delete must skip {@code compose down}: Shipir never started or adopted this deployment, so containers under
+     * its name are not its own. When the host cannot be asked they are assumed to be there.
+     */
+    private boolean leavesContainersAlone(Deployment deployment, DockerEndpoint endpoint) {
+        if (!neverStarted(deployment)) {
+            return false;
+        }
+        try {
+            return hasProjectContainers(deployment.getHostId(), deployment.getName(), endpoint);
+        } catch (DockerConnectionException e) {
+            return true;
+        }
+    }
+
+    /**
+     * Before a run or stop of a deployment Shipir never started or adopted, which would take over or take down what runs
+     * under its name: 409 PROJECT_NAME_IN_USE_BY_DRAFT when containers are there, 502 when the host cannot be asked.
+     */
+    void requireNoForeignProject(Deployment deployment, DockerEndpoint endpoint) {
+        if (!neverStarted(deployment)) {
+            return;
+        }
+        boolean foreign;
+        try {
+            foreign = hasProjectContainers(deployment.getHostId(), deployment.getName(), endpoint);
+        } catch (DockerConnectionException e) {
+            throw new DeploymentException(HttpStatus.BAD_GATEWAY, ViewerErrorCodes.forViewer(e.getCode(), false),
+                    "The Docker host could not be reached");
+        }
+        if (foreign) {
+            throw new DeploymentException(HttpStatus.CONFLICT, "PROJECT_NAME_IN_USE_BY_DRAFT",
+                    "Containers of a Compose project with this name, which Shipir did not start, exist on this environment. "
+                            + "Delete this deployment (the containers stay), then adopt the project or create it under another name");
+        }
+    }
+
+    /** No version was ever used for a run (marked before the first {@code up}, so a failed one counts) or adopted. */
+    private boolean neverStarted(Deployment deployment) {
+        return deployment.getLastDeployedAt() == null
+                && versions.findByDeploymentIdOrderByCreatedAtDesc(deployment.getId()).stream()
+                        .noneMatch(v -> v.isDeployed() || v.getSource() == VersionSource.ADOPTED);
+    }
+
+    private boolean hasProjectContainers(UUID hostId, String name, DockerEndpoint endpoint) {
+        return containers.listContainers(hostId, endpoint).stream().anyMatch(c -> name.equals(c.composeProject()));
     }
 
     /**
@@ -525,7 +605,7 @@ public class DeploymentService {
         return toDetail(deployment, newYaml, envKeys(envText));
     }
 
-    /** Runs {@code docker compose down}, then removes the files and the deployment record. */
+    /** Runs {@code docker compose down} (see {@link #leavesContainersAlone}), then removes the files and the deployment record. */
     @Auditable(action = "DEPLOYMENT_DELETE", targetType = "DEPLOYMENT", targetId = "#id")
     public void delete(UUID hostId, UUID id) {
         requireOperate(hostId, id);
@@ -546,6 +626,10 @@ public class DeploymentService {
         if (stored) {
             requireNoHostExecution(deployment);
         }
+        if (leavesContainersAlone(deployment, endpoint)) {
+            removeRecordAndFiles(hostId, deployment, false);
+            return;
+        }
         ComposeProcessResult result;
         Path composeFile = stored ? composeFileOf(deployment) : null;
         if (stored && composeFile == null) {
@@ -565,7 +649,7 @@ public class DeploymentService {
             throw new DeploymentException(HttpStatus.BAD_GATEWAY, "COMPOSE_DOWN_FAILED",
                     result.timedOut() ? "docker compose down timed out" : "docker compose down failed", tail);
         }
-        removeRecordAndFiles(hostId, deployment);
+        removeRecordAndFiles(hostId, deployment, true);
     }
 
     /**
@@ -573,7 +657,7 @@ public class DeploymentService {
      * is free exactly when the record is gone. After the commit the removal is published (live streams are revoked without
      * waiting for a large directory) and only then the content is deleted.
      */
-    private void removeRecordAndFiles(UUID hostId, Deployment deployment) {
+    private void removeRecordAndFiles(UUID hostId, Deployment deployment, boolean stopped) {
         ComposeFileRepository.Detached[] detached = new ComposeFileRepository.Detached[1];
         try {
             tx.executeWithoutResult(status -> {
@@ -582,7 +666,8 @@ public class DeploymentService {
                 detached[0] = files.detach(hostId, deployment.getName(), deployment.getId());
                 if (detached[0].blocked()) {
                     throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_FILES_NOT_REMOVED",
-                            "The deployment was stopped but kept: its files could not be removed from the Shipir server. "
+                            (stopped ? "The deployment was stopped but kept" : "The deployment was kept")
+                                    + ": its files could not be removed from the Shipir server. "
                                     + "Ask an admin to check the permissions of its folder, then delete it again");
                 }
             });

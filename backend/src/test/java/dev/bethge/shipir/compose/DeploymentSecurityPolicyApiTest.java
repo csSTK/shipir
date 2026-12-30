@@ -69,6 +69,10 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
 
     @Test
     void operatorWhoDroppedTheMountsIsToldToStopTheDeploymentFirst() throws Exception {
+        Login op = login("operator");
+        String created = mvc.perform(op.write(post(url()).contentType(APPLICATION_JSON)
+                        .content(body("evil", "services:\n  x:\n    image: alpine\n"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         org.mockito.Mockito.when(containers.listContainers(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(List.of(new dev.bethge.shipir.docker.dto.ContainerDto("c1", "evil-x-1", "alpine", "running", "up",
                         null, null, List.of(), "evil", "x", null, null)));
@@ -78,11 +82,10 @@ class DeploymentSecurityPolicyApiTest extends DeploymentTestBase {
                 org.mockito.ArgumentMatchers.eq("c1"))).thenReturn(new dev.bethge.shipir.docker.dto.ContainerDetailsDto("c1", "evil-x-1",
                 "alpine", "running", null, null, 0, null, List.of(), List.of(), false, false, List.of(), List.of(),
                 java.util.Map.of(), List.of(), List.of(), null, "evil", "x"));
-        mvc.perform(login("operator").write(post(url()).contentType(APPLICATION_JSON)
-                        .content(body("evil", "services:\n  x:\n    image: alpine\n"))))
+        mvc.perform(op.write(put(url() + "/" + com.jayway.jsonpath.JsonPath.read(created, "$.id")).contentType(APPLICATION_JSON)
+                        .content(updateJson("services:\n  x:\n    image: alpine:3\n", null))))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("REMOTE_BIND_MOUNT_DENIED"))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("stop it first")));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isZero();
     }
 
     private static final String PROFILED_PRIVILEGED =

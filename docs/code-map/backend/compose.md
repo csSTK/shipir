@@ -24,6 +24,7 @@
 - backend/src/test/java/dev/bethge/shipir/compose/{UptimeProbeTest,UptimeCheckApiTest,UptimeSchedulerTest,UptimeSchedulerPoolTest}.java: probe against HttpServer stubs, CRUD, limits, scheduler with mutable clock and a small DB pool
 - backend/src/test/java/dev/bethge/shipir/compose/{DeploymentSystemManagedApiTest,DeploymentSystemManagedWriteApiTest}.java: system-managed (proxy) deployment is ADMIN-only for reads and writes
 - backend/src/test/java/dev/bethge/shipir/compose/DeploymentReservedNameApiTest.java: non-ADMIN create, Git create and adopt refuse the proxy's deployment name (RESERVED_NAME)
+- backend/src/test/java/dev/bethge/shipir/compose/DeploymentProjectNameApiTest.java: create refuses an unmanaged project's name; stop/delete of drafts leave it alone
 - backend/src/test/java/dev/bethge/shipir/compose/{DeploymentSecurityPolicyApiTest,DeploymentRemoteBindPolicyApiTest,DeploymentNetworkPolicyApiTest,DeploymentHookPolicyApiTest,DeploymentPolicyEntryPathsTest,GraphHashVariableReferencesTest}.java: compose security policy on every entry path (create, update, adopt, Git, AI, system runs)
 - backend/src/test/java/dev/bethge/shipir/compose/DeploymentProxyImageBuildApiTest.java: no non-ADMIN Compose build under an image of the managed proxy
 - backend/src/test/java/dev/bethge/shipir/compose/ComposeApiTestSupport.java: shared helper seeding one user per role and logging in through /api/auth/login for compose API tests

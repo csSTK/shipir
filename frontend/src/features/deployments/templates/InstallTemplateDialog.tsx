@@ -215,7 +215,7 @@ export function InstallTemplateDialog({
           id = (await create.mutateAsync({ name: name.trim(), yaml, env: toPayload(env) })).id
           setCreatedId(id)
         } catch (err) {
-          if (err instanceof ApiError && err.code === 'DEPLOYMENT_NAME_TAKEN') setNameError(describeDeploymentError(err, ''))
+          if (err instanceof ApiError && ['DEPLOYMENT_NAME_TAKEN', 'PROJECT_NAME_IN_USE'].includes(err.code ?? '')) setNameError(describeDeploymentError(err, ''))
           else setProblem(describeDeploymentError(err, tr('AddDeploymentDialog.couldNotCreateTheDeployment')))
           return
         }

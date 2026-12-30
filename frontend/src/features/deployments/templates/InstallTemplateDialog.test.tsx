@@ -189,6 +189,17 @@ describe('InstallTemplateDialog', () => {
     expect(calls('/hosts/h1/managed-deployments/s1/deploy', 'POST')).toHaveLength(0)
   })
 
+  it('shows the name of an unmanaged project inline on the name field', async () => {
+    serve({ create: new ApiError(409, 'in use', 'PROJECT_NAME_IN_USE') })
+    open()
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('wordpress'))
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    const name = screen.getByLabelText('Name')
+    await waitFor(() => expect(name).toBeInvalid())
+    expect(name).toHaveAccessibleDescription(/Adopt that project or choose another name/)
+    expect(calls('/hosts/h1/managed-deployments/s1/deploy', 'POST')).toHaveLength(0)
+  })
+
   it('flags a port that became taken inline on the port field', async () => {
     serve()
     open()

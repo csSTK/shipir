@@ -353,6 +353,7 @@ public class DeploymentRunService {
         locks.acquire(deployment.getId());
         try {
             deploymentService.requireNoHostExecution(deployment);
+            deploymentService.requireNoForeignProject(deployment, endpoint);
             ComposeProcessResult result;
             try {
                 result = deploymentService.runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
@@ -713,6 +714,13 @@ public class DeploymentRunService {
                     "An ADMIN approves exactly the files they reviewed: pull first, review the files, then confirm");
         }
         locks.acquire(deployment.getId());
+        try {
+            // before anything is pulled, written or marked deployed; later runs start from a deployed version
+            deploymentService.requireNoForeignProject(deployment, endpoint);
+        } catch (RuntimeException e) {
+            locks.release(deployment.getId());
+            throw e;
+        }
         boolean started = false;
         DeploymentVersion restoreSource = null;
         String restoreEnv = null;

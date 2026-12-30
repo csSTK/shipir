@@ -12,6 +12,18 @@ describe('describeDeploymentError', () => {
     expect(text).toMatch(/named volume/i)
   })
 
+  it('points to adopting or another name when a project Shipir does not manage already uses the name', () => {
+    const text = describeDeploymentError(new ApiError(409, 'x', 'PROJECT_NAME_IN_USE'), 'fallback')
+    expect(text).toMatch(/adopt/i)
+    expect(text).toMatch(/another name/i)
+  })
+
+  it('tells the owner of a draft over a foreign project to delete it, then adopt or rename', () => {
+    const text = describeDeploymentError(new ApiError(409, 'x', 'PROJECT_NAME_IN_USE_BY_DRAFT'), 'fallback')
+    expect(text).toMatch(/delete this deployment.*containers stay.*adopt.*another name/i)
+    expect(describePollError('PROJECT_NAME_IN_USE_BY_DRAFT')).toBe(text)
+  })
+
   it('explains that the server still has files under the deployment name', () => {
     const error = new ApiError(409, 'x', 'DEPLOYMENT_DIR_NOT_EMPTY')
     expect(describeDeploymentError(error, 'fallback')).toMatch(/still has files/i)
@@ -19,7 +31,7 @@ describe('describeDeploymentError', () => {
 
   it('says that a delete kept the deployment because its files could not be removed', () => {
     const error = new ApiError(409, 'x', 'DEPLOYMENT_FILES_NOT_REMOVED')
-    expect(describeDeploymentError(error, 'fallback')).toMatch(/stopped but kept.*could not be removed/i)
+    expect(describeDeploymentError(error, 'fallback')).toMatch(/was kept.*could not be removed/i)
   })
 
   it('says that a stored compose or env file is too large, not the generic error', () => {

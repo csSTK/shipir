@@ -18,7 +18,7 @@ class DeploymentServiceVisibilityTest {
     private final DeploymentRepository deployments = mock(DeploymentRepository.class);
     private final CurrentAccess access = mock(CurrentAccess.class);
     private final DeploymentService service = new DeploymentService(deployments, null, null, null, null, null, null,
-            null, null, null, mock(PlatformTransactionManager.class), null, null, access, null, null);
+            null, null, null, mock(PlatformTransactionManager.class), null, null, access, null, null, null);
     private final UUID hostId = UUID.randomUUID();
     private final Deployment deployment = withId(
             new Deployment("web", hostId, "web/compose.yaml", UUID.randomUUID(), Instant.now()));

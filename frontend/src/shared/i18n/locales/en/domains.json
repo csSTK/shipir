@@ -41,6 +41,7 @@
   "ProxySetupCard.submit": "Set up proxy",
   "errors.forbidden": "You are not allowed to set up the reverse proxy here.",
   "errors.proxyFolderNotEmpty": "The server still has files in the folder of the proxy deployment (shipir-proxy). An admin has to remove that folder on the Shipir server, then set up the proxy again.",
+  "errors.proxyNameInUse": "Containers of a project named shipir-proxy already exist on this environment and Shipir does not manage them. Remove that project, then set up the proxy again.",
   "errors.proxyExists": "This environment already has a proxy managed by Shipir.",
   "errors.setupBlocked": "Another proxy is already running, or port 80 or 443 is in use on this environment. Free the ports and try again.",
   "errors.unsupported": "This option is not supported by the chosen proxy. Pick Traefik or change the setting.",
