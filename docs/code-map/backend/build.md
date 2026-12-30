@@ -1,7 +1,7 @@
 # Code map: backend build
 - backend/pom.xml: Maven build, Java 25, Spring Boot parent, docker-java, JGit, OIDC primitives, Flyway, Testcontainers
 - backend/{mvnw,mvnw.cmd,.mvn/wrapper/*}: Maven wrapper
-- backend/Dockerfile, backend/.dockerignore: multi-stage image (Temurin build, JRE alpine runtime with docker-cli and digest-pinned compose, non-root user, /data/stacks), build context exclusions
+- backend/Dockerfile, backend/.dockerignore: multi-stage image (Temurin build, JRE alpine runtime with docker-cli, digest-pinned compose and buildx, non-root user, /data/stacks), build context exclusions
 - backend/src/main/java/dev/bethge/shipir/ShipirApplication.java: Spring Boot entry point
 - backend/src/main/java/dev/bethge/shipir/**/package-info.java: one-line Javadoc per package of the architecture tree
 - backend/src/main/resources/application.yml: app name, datasource (DB_* env), JPA validate without OSIV, Flyway, session cookie and cookie-only session tracking, shipir.* defaults

@@ -19,7 +19,10 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 # enforced by scripts/ci/check-compose-version.sh). CI takes its compose binary from this stage too.
 FROM docker/compose-bin:v5.8.1@sha256:37ba7d58d1177e10aa5a1bd0053aab6b8c4e09f20f24f5f27b5684bd430164cb AS compose
 
-# Runtime stage: JRE plus the Docker and Compose CLIs, non-root user, no build tools or sources.
+# The buildx CLI plugin, which compose builds with (BuildKit features such as cache mounts and build secrets).
+FROM docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 AS buildx
+
+# Runtime stage: JRE plus the Docker, Compose and buildx CLIs, non-root user, no build tools or sources.
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine AS runtime
 
 # Pick up Alpine security fixes the base image tag does not contain yet. release.yml passes a new value
@@ -29,6 +32,7 @@ ARG APK_CACHE_BUST=local
 RUN apk upgrade --no-cache && apk add --no-cache docker-cli
 # `docker compose`, which the app runs as a subprocess for Compose stacks.
 COPY --from=compose /docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+COPY --from=buildx /buildx /usr/local/lib/docker/cli-plugins/docker-buildx
 
 RUN addgroup -S -g 10001 shipir \
  && adduser -S -u 10001 -G shipir -h /app shipir

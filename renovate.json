@@ -32,6 +32,13 @@
 			"matchPackageNames": ["docker/compose-bin"],
 			"groupName": "docker compose",
 			"automerge": false
+		},
+		{
+			"description": "buildx is a change of its own: compose builds through it, so the build checks rely on its behaviour",
+			"matchDatasources": ["docker"],
+			"matchPackageNames": ["docker/buildx-bin"],
+			"groupName": "docker buildx",
+			"automerge": false
 		}
 	],
 	"vulnerabilityAlerts": {

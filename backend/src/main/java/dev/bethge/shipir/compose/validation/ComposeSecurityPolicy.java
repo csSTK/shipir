@@ -29,6 +29,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -39,6 +41,8 @@ import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The central gate that keeps non-ADMIN users from reaching host root through Compose. It mirrors the rules of manual
@@ -49,7 +53,9 @@ import java.util.UUID;
  * {@code driver_opts}, and {@code secrets}/{@code configs} with {@code file:} that a service mounts, which compose bind-mounts),
  * existing containers or volumes of the deployment that already reach the host's files, {@code use_api_socket}, {@code uts}/{@code cgroup} host, {@code cgroup_parent},
  * {@code device_cgroup_rules}, {@code gpus}, {@code annotations}, device reservations, {@code container:} namespaces, {@code volumes_from}, build
- * {@code privileged}/{@code network: host}/{@code entitlements} and build {@code context}/{@code dockerfile}/{@code additional_contexts}
+ * {@code privileged}/{@code network: host}/{@code entitlements}/{@code ssh}, build {@code cache_to}, a {@code cache_from} that
+ * is more than an image reference, template expressions in build settings, build secrets from variables that steer the build
+ * tool, a policy file beside the Dockerfile ({@code <dockerfile>.rego}, which buildx loads by itself), and build {@code context}/{@code dockerfile}/{@code additional_contexts}
  * outside the directory ({@code sysctls} and {@code group_add} are allowed by decision), a building service tagged as an image of
  * the managed proxy, and named volumes outside the allowlist (driver local or unset; no {@code driver_opts.type}, or tmpfs; any
  * other driver or filesystem type such as nfs, cifs, fuse.* is denied, shipr-kqbc.19), plus {@code secrets}/{@code configs} files
@@ -583,6 +589,10 @@ public class ComposeSecurityPolicy {
                 violations.add(service + ": deploy reservations devices");
             }
             buildViolations(service, s.path("build"), allowed, violations);
+            buildSecretViolations(service, s.path("build"), config, violations);
+            if (s.path("build").isObject() && hasTemplate(s.path("image"))) { // a build tags its result with image
+                violations.add(service + ": build image: template expression");
+            }
             composeLabelViolations(service, "labels", s.path("labels"), violations);
             composeLabelViolations(service, "deploy.labels", s.path("deploy").path("labels"), violations);
             composeLabelViolations(service, "build.labels", s.path("build").path("labels"), violations);
@@ -758,6 +768,147 @@ public class ComposeSecurityPolicy {
                 violations.add(service + ": build additional_contexts " + entry.getKey() + " " + value);
             }
         });
+        cacheViolations(service, build, violations);
+        build.propertyStream().forEach(entry -> {
+            boolean template = switch (entry.getKey()) {
+                case "args" -> hasTemplateInArguments(entry.getValue());
+                case "dockerfile_inline" -> entry.getValue().asString("").contains(DIRECTIVE);
+                default -> hasTemplate(entry.getValue());
+            };
+            if (template) {
+                violations.add(service + ": build " + entry.getKey() + ": template expression");
+            }
+        });
+        policyFileViolations(service, build, context, dockerfile, violations);
+    }
+
+    /**
+     * buildx loads {@code <dockerfile>.rego} beside a local Dockerfile as a build policy without being asked, following
+     * links and without a size limit, so any entry of that name is refused. The Dockerfile's path is taken as compose
+     * hands it over: {@code ..} folded as text, the folder's links then resolved. Only this folder is looked at (additional
+     * contexts get no policy), and an entry whose absence cannot be confirmed counts as present.
+     */
+    private static void policyFileViolations(String service, JsonNode build, String context, String dockerfile,
+                                             List<String> violations) {
+        if (context.isEmpty() || !build.path("dockerfile_inline").asString("").isEmpty()) {
+            return;
+        }
+        try {
+            Path path = Path.of(context).resolve(dockerfile.isEmpty() ? "Dockerfile" : dockerfile).normalize();
+            Path folder = path.getParent() == null ? null : real(path.getParent());
+            if (folder == null || path.getFileName() == null) {
+                return; // not a usable path: refused as context or dockerfile outside the directory
+            }
+            String name = path.getFileName().toString();
+            // buildx's own fallback, see handleLowercaseDockerfile
+            if (name.equals("Dockerfile") && absent(folder.resolve(name)) && !absent(folder.resolve("dockerfile"))) {
+                name = "dockerfile";
+            }
+            if (!absent(folder.resolve(name + ".rego"))) {
+                violations.add(service + ": build: the build tool would load the policy file " + name + ".rego");
+            }
+        } catch (InvalidPathException e) {
+            violations.add(service + ": build dockerfile " + dockerfile);
+        }
+    }
+
+    private static boolean absent(Path path) {
+        return Files.notExists(path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /**
+     * A cache destination writes to a folder of the Shipir host or to a registry with the stored logins, and a cache source
+     * can name a folder or a storage service: only reading the cache of an image stays allowed.
+     */
+    private static void cacheViolations(String service, JsonNode build, List<String> violations) {
+        if (nonEmpty(build.path("cache_to"))) {
+            violations.add(service + ": build cache_to");
+        }
+        JsonNode from = build.path("cache_from");
+        if (from.isMissingNode() || from.isNull()) {
+            return;
+        }
+        for (JsonNode entry : from.isArray() ? from : JSON.createArrayNode().add(from)) {
+            if (!entry.isString() || !IMAGE_CACHE_SOURCE.matcher(entry.asString()).matches()) {
+                violations.add(service + ": build cache_from " + entry.asString(entry.toString()));
+            }
+        }
+    }
+
+    /** An image reference, alone or as {@code type=registry,ref=...}; without {@code =} or a comma it can mean nothing else. */
+    private static final Pattern IMAGE_CACHE_SOURCE = Pattern.compile("(?:type=registry,ref=)?[A-Za-z0-9][A-Za-z0-9._/:@-]*");
+
+    private static final String INTERPOLATION = "${";
+    private static final String DIRECTIVE = "%{";
+
+    /**
+     * Compose escapes {@code ${} in argument values and in the inline Dockerfile, so there it stays text. It escapes
+     * neither argument names nor {@code %{} anywhere.
+     */
+    private static boolean hasTemplateInArguments(JsonNode args) {
+        if (args.isObject()) {
+            return args.propertyStream()
+                    .anyMatch(e -> isTemplate(e.getKey()) || e.getValue().asString("").contains(DIRECTIVE));
+        }
+        return hasTemplate(args);
+    }
+
+    /**
+     * Compose builds through buildx bake, which evaluates {@code ${...}} and {@code %{...}} in the settings it receives:
+     * the value it uses would not be the value checked here.
+     */
+    private static boolean hasTemplate(JsonNode node) {
+        if (node.isString()) {
+            return isTemplate(node.asString());
+        }
+        if (node.isObject()) {
+            return node.propertyStream().anyMatch(e -> isTemplate(e.getKey()) || hasTemplate(e.getValue()));
+        }
+        for (JsonNode item : node) {
+            if (hasTemplate(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTemplate(String text) {
+        return text.contains(INTERPOLATION) || text.contains(DIRECTIVE);
+    }
+
+    /**
+     * Compose hands a build secret to buildx as a comma-separated list, and one from a variable also as that variable of
+     * the buildx process, with a value from {@code .env}. So no extra attribute and no variable the tool reads itself.
+     */
+    private static void buildSecretViolations(String service, JsonNode build, JsonNode config, List<String> violations) {
+        for (JsonNode use : build.path("secrets")) {
+            String name = use.path("source").asString(use.asString(""));
+            JsonNode definition = config.path("secrets").path(name);
+            String variable = definition.path("environment").asString("");
+            String prefix = service + ": build secret " + name;
+            if (!variable.isEmpty() && (!VARIABLE_NAME.matcher(variable).matches() || steersBuildTool(variable))) {
+                violations.add(prefix + ": environment variable " + variable + " not allowed");
+            }
+            String file = definition.path("file").asString("");
+            if (Stream.of(name, use.path("target").asString(""), file).anyMatch(v -> ATTRIBUTE_BREAKS.matcher(v).find())) {
+                violations.add(prefix + ": name or file has a comma, quote or line break");
+            } else if (isTemplate(file) || isTemplate(use.path("target").asString(""))) {
+                violations.add(prefix + ": template expression");
+            }
+        }
+    }
+
+    private static final Pattern VARIABLE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final Pattern ATTRIBUTE_BREAKS = Pattern.compile("[,\"\r\n]");
+    private static final List<String> BUILD_TOOL_PREFIXES =
+            List.of("BUILDX_", "BUILDKIT_", "DOCKER_", "COMPOSE_", "EXPERIMENTAL_", "OTEL_", "XDG_", "LD_", "GIT_",
+                    "GITHUB_", "ACTIONS_", "GRPC_");
+    private static final Set<String> BUILD_TOOL_VARIABLES = Set.of("HOME", "PATH", "TMPDIR", "GODEBUG", "SSH_AUTH_SOCK",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG");
+
+    private static boolean steersBuildTool(String variable) {
+        String upper = variable.toUpperCase(Locale.ROOT);
+        return BUILD_TOOL_VARIABLES.contains(upper) || BUILD_TOOL_PREFIXES.stream().anyMatch(upper::startsWith);
     }
 
     private static String resolveAgainst(String context, String relativeOrAbsolute) {
@@ -784,8 +935,12 @@ public class ComposeSecurityPolicy {
         } catch (RuntimeException e) {
             return false;
         }
-        Path resolved = p.isAbsolute() ? real(p) : null;
-        return resolved != null && resolved.startsWith(allowed);
+        if (!p.isAbsolute()) {
+            return false;
+        }
+        // compose and buildx fold '..' as text, the OS after following a link: both readings must stay inside
+        return Stream.of(p, p.normalize()).map(ComposeSecurityPolicy::real)
+                .allMatch(resolved -> resolved != null && resolved.startsWith(allowed));
     }
 
     /**
