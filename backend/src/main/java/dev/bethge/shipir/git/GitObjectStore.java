@@ -1,11 +1,20 @@
 package dev.bethge.shipir.git;
 
 import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.internal.storage.pack.PackWriter;
 import org.eclipse.jgit.lib.FileMode;
+import org.eclipse.jgit.lib.NullProgressMonitor;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
+import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.revwalk.RevBlob;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.revwalk.RevObject;
+import org.eclipse.jgit.revwalk.RevTree;
 import org.eclipse.jgit.revwalk.RevWalk;
+import org.eclipse.jgit.storage.pack.PackConfig;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.slf4j.Logger;
@@ -13,12 +22,26 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
@@ -29,6 +52,7 @@ import java.util.stream.Stream;
  * {@code <base>/<host>/<name>/repo} has {@code <base>/.git-store/<host>/<name>}, the staged checkout
  * {@code <base>/.git-store/<host>/.staging/<name>}; {@code ComposeFileRepository} moves and deletes them with their
  * checkouts. A checkout outside the base directory (an image build) has its store beside it and takes it along.
+ * Every fetch adds objects, so the store is compacted to the last checked-out commits (see {@link Lease#compact}).
  */
 @Component
 public class GitObjectStore {
@@ -37,6 +61,11 @@ public class GitObjectStore {
     static final String PREVIOUS = "previous/";
     /** Directory below the stacks base directory; in backups like the checkouts, without the staging stores. */
     public static final String DIRECTORY = ".git-store";
+    /** Commits checked out from a store, latest first. */
+    private static final String HISTORY = "history";
+    private static final int MAX_HISTORY = 50;
+    /** Room for earlier commits that even a tiny repository gets. */
+    private static final long MIN_EARLIER_BYTES = 1_000_000;
 
     private static final Logger log = LoggerFactory.getLogger(GitObjectStore.class);
 
@@ -119,6 +148,9 @@ public class GitObjectStore {
             Repository repository = build(workTree);
             // on every open: without it JGit takes a directory with a planted .git for a submodule and opens that
             repository.getConfig().setBoolean("core", null, "dirNoGitLinks", true);
+            // JGit's own GC keeps what old fetches left behind and writes more packs: compact() replaces it
+            repository.getConfig().setInt("gc", null, "auto", 0);
+            repository.getConfig().setInt("gc", null, "autoPackLimit", 0);
             repository.getConfig().save();
             if (previous.isPresent()) {
                 Files.createDirectories(dir.resolve(PREVIOUS));
@@ -162,6 +194,206 @@ public class GitObjectStore {
                 for (Path file : files.filter(f -> f.getFileName().toString().endsWith(".lock")).toList()) {
                     Files.delete(file);
                 }
+            }
+        }
+
+        /** Notes {@code commit} as the latest one checked out. */
+        void remember(ObjectId commit) {
+            List<String> history = new ArrayList<>(history());
+            history.remove(commit.name());
+            history.addFirst(commit.name());
+            try {
+                Path next = dir.resolve(HISTORY + ".tmp");
+                Files.write(next, history.subList(0, Math.min(history.size(), MAX_HISTORY)));
+                Files.move(next, dir.resolve(HISTORY), StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                log.warn("Could not note a checked-out commit: {}", e.getClass().getSimpleName());
+            }
+        }
+
+        private List<String> history() {
+            try {
+                return Files.readAllLines(dir.resolve(HISTORY)).stream().filter(ObjectId::isId).toList();
+            } catch (IOException e) {
+                return List.of();
+            }
+        }
+
+        /**
+         * Rewrites the store as one pack holding the checked-out commit and as many of the commits checked out before
+         * it as fit: their additional objects may take twice the size of the current one (at least
+         * {@link #MIN_EARLIER_BYTES}), and current and earlier together at most half of {@code maxBytes}. With
+         * {@code maxBytes} 0 only the checked-out commit is kept. Works offline and stops after {@code timeout}; old
+         * objects are deleted only once the new pack is on disk, so a failure leaves a usable store. Returns whether
+         * the store got smaller.
+         */
+        boolean compact(Path workTree, long maxBytes, Duration timeout) {
+            Path objectsDir = dir.resolve("objects");
+            Path packs = objectsDir.resolve("pack");
+            // a link would take the deletions somewhere else
+            if (!exists() || Stream.of(dir, objectsDir, packs).anyMatch(Files::isSymbolicLink)) {
+                return false;
+            }
+            try {
+                List<Path> loose = list(objectsDir, "").stream()
+                        .filter(path -> path.getFileName().toString().length() == 2).toList();
+                if (maxBytes > 0 && loose.isEmpty() && list(packs, ".pack").size() <= 1) {
+                    return false;
+                }
+                long before = CloneGuard.size(dir);
+                CloneGuard deadline = new CloneGuard(null, null, Long.MAX_VALUE, timeout.toNanos());
+                String keptPack;
+                try (Repository repository = build(workTree)) {
+                    ObjectId head = repository.resolve(Constants.HEAD);
+                    if (head == null) {
+                        return false;
+                    }
+                    Set<ObjectId> commits = new LinkedHashSet<>();
+                    Set<RevObject> objects = new LinkedHashSet<>();
+                    collect(repository, head, maxBytes, commits, objects);
+                    keptPack = writePack(repository, objects, packs, deadline);
+                    removeOtherRefs(repository);
+                    repository.getObjectDatabase().setShallowCommits(commits);
+                }
+                // indexes go before their packs: an index without its pack must not be left behind
+                List<Path> old = list(packs, "").stream()
+                        .filter(file -> !file.getFileName().toString().startsWith(keptPack + "."))
+                        .sorted(Comparator.comparing((Path file) -> file.getFileName().toString().endsWith(".pack")))
+                        .toList();
+                for (Path file : old) {
+                    Files.delete(file);
+                }
+                loose.forEach(CloneGuard::deleteQuietly);
+                return CloneGuard.size(dir) < before;
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not compact a Git store: {}", e.getClass().getSimpleName());
+                return false;
+            }
+        }
+
+        /** HEAD with everything it needs, then earlier commits while they fit. */
+        private void collect(Repository repository, ObjectId head, long maxBytes, Set<ObjectId> commits,
+                             Set<RevObject> objects) throws IOException {
+            try (RevWalk walk = new RevWalk(repository); ObjectReader reader = repository.newObjectReader()) {
+                long current = add(walk, reader, head, objects);
+                commits.add(head.copy());
+                long room = Math.max(0, Math.min(Math.max(2 * current, MIN_EARLIER_BYTES), maxBytes / 2 - current));
+                for (String name : history()) {
+                    ObjectId commit = ObjectId.fromString(name);
+                    if (commits.contains(commit) || !reader.has(commit)) {
+                        continue;
+                    }
+                    Set<RevObject> more = new LinkedHashSet<>(objects);
+                    room -= add(walk, reader, commit, more);
+                    if (room < 0) {
+                        break;
+                    }
+                    objects.addAll(more);
+                    commits.add(commit);
+                }
+            }
+        }
+
+        /** Adds the commit, its trees and blobs; returns the size of those not in {@code objects} before. */
+        private long add(RevWalk walk, ObjectReader reader, ObjectId id, Set<RevObject> objects) throws IOException {
+            RevCommit commit = walk.parseCommit(id);
+            long size = 0;
+            if (objects.add(commit)) {
+                size += reader.getObjectSize(commit, Constants.OBJ_COMMIT);
+            }
+            Deque<RevTree> trees = new ArrayDeque<>();
+            trees.add(commit.getTree());
+            while (!trees.isEmpty()) {
+                RevTree tree = trees.pop();
+                if (!objects.add(tree)) {
+                    continue;
+                }
+                size += reader.getObjectSize(tree, Constants.OBJ_TREE);
+                try (TreeWalk entries = new TreeWalk(reader)) {
+                    entries.addTree(tree);
+                    while (entries.next()) {
+                        FileMode mode = entries.getFileMode(0);
+                        if (FileMode.TREE.equals(mode)) {
+                            trees.add(walk.lookupTree(entries.getObjectId(0)));
+                        } else if (!FileMode.GITLINK.equals(mode)) {
+                            RevBlob blob = walk.lookupBlob(entries.getObjectId(0));
+                            if (objects.add(blob)) {
+                                size += reader.getObjectSize(blob, Constants.OBJ_BLOB);
+                            }
+                        }
+                    }
+                }
+            }
+            return size;
+        }
+
+        /**
+         * Writes {@code objects} as one pack, forced to disk, and returns its file name without extension. Throws
+         * without touching the existing packs if that is not done before {@code deadline}.
+         */
+        private String writePack(Repository repository, Set<RevObject> objects, Path packs, CloneGuard deadline)
+                throws IOException {
+            Path pack = packs.resolve("compact.pack.tmp");
+            Path index = packs.resolve("compact.idx.tmp");
+            // the remote chooses the content: existing deltas are reused, none are searched for
+            PackConfig config = new PackConfig(repository);
+            config.setDeltaCompress(false);
+            config.setThreads(1);
+            try (ObjectReader reader = repository.newObjectReader();
+                 PackWriter writer = new PackWriter(config, reader)) {
+                writer.preparePack(objects.iterator());
+                String name = "pack-" + writer.computeName().name();
+                write(pack, out -> writer.writePack(NullProgressMonitor.INSTANCE, deadline, out));
+                write(index, writer::writeIndex);
+                if (deadline.check() != null) {
+                    throw new IOException("Compaction took too long");
+                }
+                Path keptPack = packs.resolve(name + ".pack");
+                Path keptIndex = packs.resolve(name + ".idx");
+                // the same objects give the same name: such a pack is only good with both of its files
+                if (!Files.isRegularFile(keptPack) || !Files.isRegularFile(keptIndex)) {
+                    Files.move(pack, keptPack, StandardCopyOption.ATOMIC_MOVE);
+                    Files.move(index, keptIndex, StandardCopyOption.ATOMIC_MOVE);
+                    try (FileChannel directory = FileChannel.open(packs, StandardOpenOption.READ)) {
+                        directory.force(true);
+                    }
+                }
+                return name;
+            } finally {
+                Files.deleteIfExists(pack);
+                Files.deleteIfExists(index);
+            }
+        }
+
+        private static void write(Path file, Content content) throws IOException {
+            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                OutputStream out = new BufferedOutputStream(Channels.newOutputStream(channel));
+                content.writeTo(out);
+                out.flush();
+                channel.force(true);
+            }
+        }
+
+        private interface Content {
+            void writeTo(OutputStream out) throws IOException;
+        }
+
+        /** Refs to commits that are not kept would be offered to the server by the next fetch. */
+        private void removeOtherRefs(Repository repository) throws IOException {
+            String branch = repository.getFullBranch();
+            for (Ref ref : repository.getRefDatabase().getRefs()) {
+                if (!ref.getName().equals(branch) && !ref.getName().equals(Constants.HEAD)) {
+                    RefUpdate update = repository.updateRef(ref.getName());
+                    update.setForceUpdate(true);
+                    update.delete();
+                }
+            }
+        }
+
+        private static List<Path> list(Path directory, String suffix) throws IOException {
+            try (Stream<Path> files = Files.list(directory)) {
+                return files.filter(path -> path.getFileName().toString().endsWith(suffix)).toList();
             }
         }
 

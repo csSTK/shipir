@@ -137,26 +137,18 @@ public class GitRepositoryService {
             if (absent) {
                 lease.wipe(); // no checkout, no history: as if the Git directory were inside it
             }
-            guard = new CloneGuard(repoDir, lease.dir(), properties.maxCheckoutSize().toBytes(),
-                    properties.cloneTimeout().toNanos());
-            try (Repository repository = lease.open(repoDir); Git git = new Git(repository)) {
-                commit = fetch(git, repoUrl.trim(), gitRef, provider, guard);
-                if (guard.check() == null) {
-                    if (repository.resolve("HEAD") == null) { // nothing was checked out from this store yet
-                        recallEarlierFiles(git, lease.dir(), repoDir, gitLeft, repoUrl.trim(), provider, guard);
-                    }
-                    StoreCheckout.reset(repository, repoDir, ObjectId.fromString(commit));
-                    guard.check();
-                }
-            } catch (GitAPIException | IOException | RuntimeException e) {
-                if (guard.check() == null) {
-                    if (e instanceof RuntimeException r) {
-                        throw r;
-                    }
-                    log.warn("Git checkout failed: {}", e.getClass().getSimpleName());
-                    throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_UNREACHABLE",
-                            "The repository could not be read");
-                }
+            long maxBytes = properties.maxCheckoutSize().toBytes();
+            Attempt attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider);
+            // kept history must never be why a repository is too large: drop it and try once more
+            if (attempt.guard().violation() == CloneGuard.Violation.TOO_LARGE && !absent
+                    && lease.compact(repoDir, 0, properties.cloneTimeout())) {
+                attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider);
+            }
+            commit = attempt.commit();
+            guard = attempt.guard();
+            if (guard.violation() == null) {
+                // the verdict is in: compaction cannot make this sync fail any more
+                lease.compact(repoDir, maxBytes, properties.cloneTimeout());
             }
             if (guard.violation() != null && absent) {
                 lease.wipe();
@@ -178,6 +170,41 @@ public class GitRepositoryService {
     }
 
     /**
+     * One fetch and checkout under its own guard. A failure after the guard tripped is not thrown: the guard's
+     * violation is the result then.
+     */
+    private Attempt attempt(GitObjectStore.Lease lease, Path repoDir, boolean gitLeft, String url, String gitRef,
+                            CredentialsProvider provider) {
+        CloneGuard guard = new CloneGuard(repoDir, lease.dir(), properties.maxCheckoutSize().toBytes(),
+                properties.cloneTimeout().toNanos());
+        String commit = null;
+        try (Repository repository = lease.open(repoDir); Git git = new Git(repository)) {
+            commit = fetch(git, url, gitRef, provider, guard);
+            if (guard.check() == null) {
+                if (repository.resolve("HEAD") == null) { // nothing was checked out from this store yet
+                    recallEarlierFiles(git, lease.dir(), repoDir, gitLeft, url, provider, guard);
+                }
+                StoreCheckout.reset(repository, repoDir, ObjectId.fromString(commit));
+                lease.remember(ObjectId.fromString(commit));
+                guard.check();
+            }
+        } catch (GitAPIException | IOException | RuntimeException e) {
+            if (guard.check() == null) {
+                if (e instanceof RuntimeException r) {
+                    throw r;
+                }
+                log.warn("Git checkout failed: {}", e.getClass().getSimpleName());
+                throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_UNREACHABLE",
+                        "The repository could not be read");
+            }
+        }
+        return new Attempt(commit, guard);
+    }
+
+    private record Attempt(String commit, CloneGuard guard) {
+    }
+
+    /**
      * Makes the checkout match {@code commitSha} (deploy and rollback run the files of a recorded version). If the
      * commit is already in the checkout's store (fetched before) the working tree is written without network access;
      * otherwise the commit is fetched like a SHA ref by {@link #sync}.
@@ -196,6 +223,7 @@ public class GitRepositoryService {
                     // without a finished checkout the files to delete are not known yet: sync finds them out
                     if (local != null && repository.resolve("HEAD") != null) {
                         StoreCheckout.reset(repository, repoDir, local);
+                        lease.remember(local);
                         return new GitCheckout(local.name(), readComposeFile(repoDir, composePath, null));
                     }
                 } catch (GitAPIException | IOException e) {
