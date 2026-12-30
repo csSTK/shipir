@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import '../editor/editor.css'
 import {
   describeConfigError,
@@ -9,8 +9,10 @@ import {
   useDeleteConfigFile,
   useRestoreConfigFile,
   useSaveConfigFile,
+  useUndoDeleteConfigFile,
   type ConfigFile,
   type ConfigFileBackup,
+  type Deletion,
 } from './api.ts'
 import './ConfigFilesPanel.css'
 import { Button, Card, ConfirmDialog } from '../../../shared/ui/index.ts'
@@ -20,6 +22,8 @@ import { formatDateTime, formatNumber, ONE_DECIMAL } from '../../../shared/i18n/
 
 // Monaco is large: load it only when a file is opened.
 const MonacoEditor = lazy(() => import('../editor/MonacoYamlEditor.tsx'))
+
+const RESTORED_MESSAGE_MS = 6000
 
 function formatSize(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${formatNumber(bytes / 1024, ONE_DECIMAL)} KB`
@@ -39,17 +43,48 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
   const [selected, setSelected] = useState<string | null>(null)
   // A ref, not state: nothing renders from it, and the create request's callback must see edits typed while it ran.
   const dirty = useRef(false)
-  const [pending, setPending] = useState<{ path: string; created: boolean } | null>(null)
+  const [pending, setPending] = useState<{ path: string; reason?: 'created' | 'restored' } | null>(null)
+  // The id remounts the notice, so nothing of an earlier deletion's undo carries over.
+  const [deleted, setDeleted] = useState<(Deletion & { id: number }) | null>(null)
+  const [restoredPath, setRestoredPath] = useState<string | null>(null)
+  const deletions = useRef(0)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const noticeRef = useRef<HTMLDivElement>(null)
+  // For callbacks that run after a request, when `selected` from their render may be outdated.
+  const selectedRef = useRef(selected)
+  useLayoutEffect(() => {
+    selectedRef.current = selected
+  }, [selected])
+  const noticeId = useId()
+
+  useEffect(() => {
+    if (restoredPath === null) return
+    const timer = setTimeout(() => setRestoredPath(null), RESTORED_MESSAGE_MS)
+    return () => clearTimeout(timer)
+  }, [restoredPath])
   const [creating, setCreating] = useState(false)
   const [newPath, setNewPath] = useState('')
   const [createError, setCreateError] = useState<string | null>(null)
   const pathId = useId()
   const errorId = useId()
 
-  function choose(path: string, created = false) {
-    if (path === selected) return
-    if (dirty.current) setPending({ path, created })
+  function choose(path: string, reason?: 'created' | 'restored') {
+    if (path === selectedRef.current) return
+    if (dirty.current) setPending({ path, reason })
     else setSelected(path)
+  }
+
+  /** The notice is about to disappear: move focus to the heading unless the user has moved on elsewhere. */
+  function keepFocus() {
+    const active = document.activeElement
+    if (active === document.body || noticeRef.current?.contains(active)) headingRef.current?.focus()
+  }
+
+  function restored(path: string) {
+    keepFocus()
+    setDeleted(null)
+    setRestoredPath(path)
+    choose(path, 'restored')
   }
 
   function create() {
@@ -67,7 +102,7 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
           setNewPath('')
           // Overwriting the open file reloads its editor, so the draft is gone already.
           if (path === selected) dirty.current = false
-          else choose(path, true)
+          else choose(path, 'created')
         },
         onError: (err) => setCreateError(describeConfigError(err, t('ConfigFilesPanel.couldNotCreateTheFile'))),
       },
@@ -79,7 +114,7 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
   return (
     <Card className="cf sd-panel" role="region" aria-labelledby={`cf-${deploymentId}`}>
       <div className="sd-panel__head">
-        <h3 className="sd-panel__title" id={`cf-${deploymentId}`}>
+        <h3 className="sd-panel__title cf-title" id={`cf-${deploymentId}`} ref={headingRef} tabIndex={-1}>
           {t('ConfigFilesPanel.configFiles')}
         </h3>
         {canWrite && !creating && (
@@ -128,6 +163,37 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
         </form>
       )}
 
+      {/* Always rendered: a live region has to exist before its text changes. */}
+      <div ref={noticeRef} className={deleted || restoredPath ? 'cf-notice' : 'cf-notice cf-notice--empty'}>
+        <p role="status" id={noticeId} className="cf-notice__text">
+          {deleted ? (
+            <Trans t={t} i18nKey="ConfigFilesPanel.pathWasDeleted" values={{ path: deleted.path }} components={{ strong: <strong /> }} />
+          ) : (
+            restoredPath && <Trans t={t} i18nKey="ConfigFilesPanel.pathWasRestored" values={{ path: restoredPath }} components={{ strong: <strong /> }} />
+          )}
+        </p>
+        {deleted && (
+          <UndoDelete
+            key={deleted.id}
+            hostId={hostId}
+            deploymentId={deploymentId}
+            deletion={deleted}
+            canWrite={canWrite}
+            describedBy={noticeId}
+            losesEdits={() => deleted.path === selectedRef.current && dirty.current}
+            onReplaced={() => {
+              // The restored content reloads the open editor; the user confirmed that its draft is lost.
+              if (deleted.path === selectedRef.current) dirty.current = false
+            }}
+            onRestored={() => restored(deleted.path)}
+            onDismiss={() => {
+              keepFocus()
+              setDeleted(null)
+            }}
+          />
+        )}
+      </div>
+
       {tree.isPending ? (
         <p className="sd-muted">{t('ConfigFilesPanel.loadingFiles')}</p>
       ) : tree.error ? (
@@ -172,8 +238,10 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
                 onDirty={(value) => {
                   dirty.current = value
                 }}
-                onDeleted={() => {
+                onDeleted={(backup) => {
                   dirty.current = false
+                  setRestoredPath(null)
+                  setDeleted({ path: selected, ...backup, id: ++deletions.current })
                   setSelected(null)
                 }}
               />
@@ -196,14 +264,126 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
           }}
           open onOpenChange={(open) => { if (!open) setPending(null) }}
         >
-          {pending.created ? (
+          {pending.reason === 'created' ? (
             <Trans t={t} i18nKey="ConfigFilesPanel.createdSelectedHasUnsavedChangesDiscard" values={{ selected, created: pending.path }} components={{ strong: <strong /> }} />
+          ) : pending.reason === 'restored' ? (
+            <Trans t={t} i18nKey="ConfigFilesPanel.restoredSelectedHasUnsavedChangesDiscard" values={{ selected, restored: pending.path }} components={{ strong: <strong /> }} />
           ) : (
             <Trans t={t} i18nKey="ConfigFilesPanel.selectedHasUnsavedChangesDiscard" values={{ selected }} components={{ strong: <strong /> }} />
           )}
         </ConfirmDialog>
       )}
     </Card>
+  )
+}
+
+/** "Undo" and "Dismiss" of the deletion notice. */
+function UndoDelete({
+  hostId,
+  deploymentId,
+  deletion,
+  canWrite,
+  describedBy,
+  losesEdits,
+  onReplaced,
+  onRestored,
+  onDismiss,
+}: {
+  hostId: string
+  deploymentId: string
+  deletion: Deletion
+  canWrite: boolean
+  describedBy: string
+  losesEdits: () => boolean
+  onReplaced: () => void
+  onRestored: () => void
+  onDismiss: () => void
+}) {
+  const { t } = useTranslation('deployments')
+  const undo = useUndoDeleteConfigFile(hostId, deploymentId, onReplaced)
+  const [done, setDone] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [replace, setReplace] = useState<{ losesEdits: boolean } | null>(null)
+  const running = useRef(false)
+  const undoButton = useRef<HTMLButtonElement>(null)
+
+  // The delete dialog's opener is gone with the file, so focus would otherwise end up on the page.
+  useEffect(() => undoButton.current?.focus(), [])
+
+  // A step of its own, so the Replace dialog is gone before focus moves and a discard question may open.
+  useEffect(() => {
+    if (done) onRestored()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per undo, with the callback of that render
+  }, [done])
+
+  function run(overwrite: boolean) {
+    if (running.current) return
+    running.current = true
+    setProblem(null)
+    undo.mutate(
+      { ...deletion, overwrite },
+      {
+        onSuccess: (result) => {
+          if (result === 'restored') {
+            setReplace(null)
+            setDone(true)
+          } else if (result === 'exists') setReplace({ losesEdits: losesEdits() })
+          else setProblem(t(result === 'noBackup' ? 'ConfigFilesPanel.noBackupToRestore' : 'ConfigFilesPanel.unknownBackup'))
+        },
+        onError: (err) => setProblem(describeConfigError(err, t('ConfigFilesPanel.couldNotRestoreTheBackup'))),
+        onSettled: () => {
+          running.current = false
+        },
+      },
+    )
+  }
+
+  return (
+    <>
+      <div className="sd-actions">
+        {/* Not `disabled` while running: that would drop keyboard focus. */}
+        {canWrite && (
+          <Button
+            ref={undoButton}
+            variant="secondary"
+            size="sm"
+            aria-describedby={describedBy}
+            aria-disabled={undo.isPending || undefined}
+            onClick={() => run(false)}
+          >
+            {undo.isPending ? t('ConfigFilesPanel.restoring') : t('ConfigFilesPanel.undo')}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onDismiss}>
+          {t('ConfigFilesPanel.dismiss')}
+        </Button>
+      </div>
+      {problem && !replace && (
+        <p role="alert" className="ui-error cf-notice__error">
+          {problem}
+        </p>
+      )}
+      {canWrite && replace && (
+        <ConfirmDialog
+          title={t('ConfigFilesPanel.replaceFile')}
+          confirmLabel={t('ConfigFilesPanel.replace')}
+          danger
+          // Stays open while restoring: the editor behind it must not take input that the restore would overwrite.
+          loading={undo.isPending}
+          error={problem}
+          onConfirm={() => run(true)}
+          open
+          onOpenChange={(open) => {
+            if (open || running.current) return
+            setReplace(null)
+            setProblem(null)
+          }}
+        >
+          <Trans t={t} i18nKey="ConfigFilesPanel.pathExistsAgain" values={{ path: deletion.path }} components={{ strong: <strong /> }} />
+          {replace.losesEdits && ` ${t('ConfigFilesPanel.unsavedEditsAreLost')}`}
+        </ConfirmDialog>
+      )}
+    </>
   )
 }
 
@@ -220,7 +400,7 @@ function FileView({
   path: string
   canWrite: boolean
   onDirty: (dirty: boolean) => void
-  onDeleted: () => void
+  onDeleted: (backup: Omit<Deletion, 'path'>) => void
 }) {
   const { t } = useTranslation('deployments')
   const file = useConfigFile(hostId, deploymentId, path)
@@ -252,7 +432,7 @@ function FileEditor({
   file: ConfigFile
   canWrite: boolean
   onDirty: (dirty: boolean) => void
-  onDeleted: () => void
+  onDeleted: (backup: Omit<Deletion, 'path'>) => void
 }) {
   const { t } = useTranslation('deployments')
   const save = useSaveConfigFile(hostId, deploymentId)
@@ -285,8 +465,9 @@ function FileEditor({
 
   function confirmDelete() {
     setDialogError(null)
+    const knownIds = backups.data?.map((b) => b.id) ?? null
     remove.mutate(file.path, {
-      onSuccess: onDeleted,
+      onSuccess: (backupId) => onDeleted({ backupId, knownIds }),
       onError: (err) => setDialogError(describeConfigError(err, t('ConfigFilesPanel.couldNotDeleteTheFile'))),
     })
   }

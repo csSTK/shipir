@@ -14,7 +14,7 @@
 - frontend/src/features/deployments/{ImageAutoUpdatePanel.tsx,ImageAutoUpdatePanel.css,ImageAutoUpdatePanel.test.tsx}: automatic image updates card with optional daily UTC window
 - frontend/src/features/deployments/{ImportFileFields.tsx,ImportFileFields.css,ImportFile.test.tsx}: Import file source: local compose and env file, read in the browser and sent on Create
 - frontend/src/features/deployments/portainer/{api.ts,PortainerImportFields.tsx,portainer.css,PortainerImport.test.tsx}: Import from Portainer; API token stays in component state only
-- frontend/src/features/deployments/config-files/{api.ts,index.ts,ConfigFilesPanel.tsx,ConfigFilesPanel.css,ConfigFilesPanel.test.tsx}: config files panel: tree, edit with backup, restore, read-only for viewers
+- frontend/src/features/deployments/config-files/{api.ts,index.ts,ConfigFilesPanel.tsx,ConfigFilesPanel.css,ConfigFilesPanel.test.tsx}: config files panel: tree, edit with backup, restore, undo of a delete, read-only for viewers
 - frontend/src/features/deployments/deploy-output/{DeployOutput.tsx,DeployOutput.css,DeployOutput.test.tsx,useRunStream.ts}: live deploy log over STOMP with success or failed badge
 - frontend/src/features/deployments/diff/{VersionDiff.tsx,VersionDiff.css,index.ts}: Monaco diff of a version against its baseline plus env keys added and removed
 - frontend/src/features/deployments/editor/{YamlEditor.tsx,YamlEditor.test.tsx,EnvEditor.tsx,EnvEditor.test.tsx,editor.css,index.ts}: YAML editor with Compose schema validation and `.env` editor

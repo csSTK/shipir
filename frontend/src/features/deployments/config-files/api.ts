@@ -79,10 +79,24 @@ export function useSaveConfigFile(hostId: string, deploymentId: string) {
   })
 }
 
+const listBackups = (hostId: string, deploymentId: string, path: string) =>
+  apiFetch<ConfigFileBackup[]>(withPath(hostId, deploymentId, path, '/backups'))
+
+/**
+ * Deletes a file and resolves to the id of the backup the deletion made (the newest one right afterwards), or null when
+ * the list cannot be read: the file is gone either way.
+ */
 export function useDeleteConfigFile(hostId: string, deploymentId: string) {
   const invalidate = useInvalidateFiles(hostId, deploymentId)
   return useMutation({
-    mutationFn: (path: string) => apiFetch<void>(withPath(hostId, deploymentId, path), { method: 'DELETE' }),
+    mutationFn: async (path: string): Promise<string | null> => {
+      await apiFetch<void>(withPath(hostId, deploymentId, path), { method: 'DELETE' })
+      try {
+        return (await listBackups(hostId, deploymentId, path))[0]?.id ?? null
+      } catch {
+        return null
+      }
+    },
     onSuccess: () => void invalidate(),
   })
 }
@@ -93,6 +107,60 @@ export function useRestoreConfigFile(hostId: string, deploymentId: string) {
     mutationFn: ({ path, backupId }: { path: string; backupId: string }) =>
       apiFetch<ConfigFile>(withPath(hostId, deploymentId, path, '/restore'), { method: 'POST', body: { backupId } }),
     onSuccess: () => void invalidate(),
+  })
+}
+
+/** Whether something a restore would overwrite is at the path, including files that cannot be shown here. */
+async function fileExists(hostId: string, deploymentId: string, path: string): Promise<boolean> {
+  try {
+    await apiFetch<ConfigFile>(withPath(hostId, deploymentId, path))
+    return true
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'FILE_NOT_FOUND') return false
+    if (error instanceof ApiError && (error.code === 'NOT_TEXT' || error.code === 'FILE_TOO_LARGE')) return true
+    throw error
+  }
+}
+
+export type UndoDeleteResult = 'restored' | 'noBackup' | 'unknownBackup' | 'exists'
+
+export interface Deletion {
+  path: string
+  /** The backup the deletion made, if it could be read right afterwards. */
+  backupId: string | null
+  /** The backups that existed before the deletion, if they were loaded. */
+  knownIds: string[] | null
+}
+
+/**
+ * Restores the backup a deletion made, never another one. A file created at the path meanwhile is only replaced with
+ * `overwrite`. `onReplaced` runs right before the restored content reaches the open editor.
+ */
+export function useUndoDeleteConfigFile(hostId: string, deploymentId: string, onReplaced: () => void) {
+  const queryClient = useQueryClient()
+  const invalidate = useInvalidateFiles(hostId, deploymentId)
+  return useMutation({
+    mutationFn: async ({ path, backupId, knownIds, overwrite }: Deletion & { overwrite: boolean }): Promise<UndoDeleteResult> => {
+      let id = backupId
+      if (id === null) {
+        const backups = await listBackups(hostId, deploymentId, path)
+        if (backups.length === 0) return 'noBackup'
+        // Exactly one backup added since before the deletion can only be the deletion's own.
+        const added = knownIds ? backups.filter((b) => !knownIds.includes(b.id)) : []
+        if (added.length !== 1) return 'unknownBackup'
+        id = added[0].id
+      }
+      if (!overwrite && (await fileExists(hostId, deploymentId, path))) return 'exists'
+      const restored = await apiFetch<ConfigFile>(withPath(hostId, deploymentId, path, '/restore'), {
+        method: 'POST',
+        body: { backupId: id },
+      })
+      onReplaced()
+      // Replaces the cached "file not found" of the deleted file, so reopening it does not flash an error.
+      queryClient.setQueryData([...filesKey(hostId, deploymentId), 'file', path], restored)
+      void invalidate()
+      return 'restored'
+    },
   })
 }
 

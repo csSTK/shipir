@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../shared/api/client.ts'
 import { describeConfigError, languageFor } from './api.ts'
@@ -198,6 +198,298 @@ describe('ConfigFilesPanel', () => {
       expect(await screen.findByRole('dialog')).toBeInTheDocument()
       expect(editor).toHaveValue('a=2\n')
     })
+  })
+})
+
+describe('undoing a delete', () => {
+  const RESTORE = `${BASE}/restore?path=conf%2Fapp.conf`
+  const BACKUPS = `${BASE}/backups?path=conf%2Fapp.conf`
+
+  const backup = (id: string) => ({ id, createdAt: '2026-10-01T11:00:00Z', size: 4 })
+
+  /** A small stateful server: the deleted file is gone from the tree until restored or recreated. */
+  function serveDeletable(overrides: Record<string, Handler> = {}) {
+    const state = { exists: true, backups: [...backups] }
+    const restore = vi.fn(() => {
+      state.exists = true
+      return { ...file, content: 'a=1\n', modifiedAt: '2026-10-01T12:00:00Z' }
+    })
+    serve({
+      [`GET ${BASE}`]: () => (state.exists ? tree : tree.filter((e) => e.path !== file.path)),
+      [`GET ${FILE}`]: () => (state.exists ? file : new ApiError(404, 'x', 'FILE_NOT_FOUND')),
+      [`DELETE ${FILE}`]: () => {
+        state.exists = false
+        state.backups = [backup('new'), ...state.backups]
+      },
+      [`GET ${BACKUPS}`]: () => state.backups,
+      [`POST ${RESTORE}`]: restore,
+      ...overrides,
+    })
+    return { state, restore }
+  }
+
+  const deleteFile = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'app.conf' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
+    return screen.findByRole('button', { name: 'Undo' })
+  }
+  const notice = () => screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'conf/app.conf was deleted.')
+
+  it('announces the deletion, focuses Undo, and restores the deleted content and reopens the file', async () => {
+    const { restore } = serveDeletable()
+    renderPanel(true)
+    const undo = await deleteFile()
+    expect(notice().closest('[role="status"]')).not.toBeNull()
+    await waitFor(() => expect(undo).toHaveFocus())
+    fireEvent.click(undo)
+    expect(await screen.findByLabelText('Contents of conf/app.conf')).toHaveValue('a=1\n')
+    expect(restore).toHaveBeenCalledWith({ method: 'POST', body: { backupId: 'new' } })
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('restores only once when Undo is clicked twice', async () => {
+    let finish: (v: unknown) => void = () => {}
+    const post = vi.fn(() => new Promise((resolve) => (finish = resolve)))
+    serveDeletable({ [`POST ${RESTORE}`]: post })
+    renderPanel(true)
+    const undo = await deleteFile()
+    fireEvent.click(undo)
+    fireEvent.click(undo)
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    fireEvent.click(undo)
+    finish(file)
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Undo|Restoring/ })).not.toBeInTheDocument())
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['no backup exists', { [`GET ${BACKUPS}`]: () => [] }, /no backup of this file/i],
+    ['the user is not allowed', { [`POST ${RESTORE}`]: () => new ApiError(403, 'x') }, /not allowed/i],
+    ['a run is in progress', { [`POST ${RESTORE}`]: () => new ApiError(409, 'x', 'DEPLOYMENT_IN_PROGRESS') }, /run is already in progress/i],
+    ['the backup is gone', { [`POST ${RESTORE}`]: () => new ApiError(404, 'x', 'BACKUP_NOT_FOUND') }, /backup no longer exists/i],
+  ])('keeps the notice and explains when %s', async (_, overrides, message) => {
+    serveDeletable(overrides)
+    renderPanel(true)
+    const undo = await deleteFile()
+    fireEvent.click(undo)
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(notice()).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toHaveFocus()
+  })
+
+  it('asks before replacing a file created again at the same path', async () => {
+    const { state, restore } = serveDeletable()
+    renderPanel(true)
+    const undo = await deleteFile()
+    state.exists = true
+    fireEvent.click(undo)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('conf/app.conf exists again')
+    expect(dialog).not.toHaveTextContent('Unsaved changes are lost')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(restore).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(restore).toHaveBeenCalledTimes(1))
+  })
+
+  it('also asks when the file at the same path cannot be shown as text', async () => {
+    let binary = false
+    const { restore } = serveDeletable({
+      [`GET ${FILE}`]: () => (binary ? new ApiError(400, 'x', 'NOT_TEXT') : file),
+    })
+    renderPanel(true)
+    const undo = await deleteFile()
+    binary = true
+    fireEvent.click(undo)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('exists again')
+    expect(restore).not.toHaveBeenCalled()
+  })
+
+  it('warns that unsaved edits of the recreated, open file are lost', async () => {
+    const server: { state?: { exists: boolean } } = {}
+    server.state = serveDeletable({
+      [`PUT ${FILE}`]: () => {
+        server.state!.exists = true
+        return { ...file, content: '' }
+      },
+    }).state
+    renderPanel(true)
+    const undo = await deleteFile()
+    fireEvent.click(screen.getByRole('button', { name: 'New file' }))
+    fireEvent.change(screen.getByLabelText('File path'), { target: { value: 'conf/app.conf' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    fireEvent.change(await screen.findByLabelText('Contents of conf/app.conf'), { target: { value: 'mine' } })
+    fireEvent.click(undo)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Unsaved changes are lost')
+  })
+
+  it('asks before leaving another file that has unsaved edits', async () => {
+    const other = `${BASE}?path=repo%2Fro.txt`
+    const { restore } = serveDeletable({ [`GET ${other}`]: () => ({ ...file, path: 'repo/ro.txt' }) })
+    renderPanel(true)
+    const undo = await deleteFile()
+    fireEvent.click(screen.getByRole('button', { name: /ro\.txt/ }))
+    fireEvent.change(await screen.findByLabelText('Contents of repo/ro.txt'), { target: { value: 'mine' } })
+    fireEvent.click(undo)
+    const dialog = await screen.findByRole('dialog')
+    expect(restore).toHaveBeenCalled()
+    expect(dialog).toHaveTextContent('conf/app.conf was restored. repo/ro.txt has unsaved changes.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByLabelText('Contents of repo/ro.txt')).toHaveValue('mine')
+  })
+
+  it('restores the backup of the deletion, not one written afterwards', async () => {
+    const { state, restore } = serveDeletable()
+    renderPanel(true)
+    const undo = await deleteFile()
+    state.backups = [backup('later'), ...state.backups]
+    fireEvent.click(undo)
+    await waitFor(() => expect(restore).toHaveBeenCalledWith({ method: 'POST', body: { backupId: 'new' } }))
+  })
+
+  /** The backup list answers until the deletion, fails once right after it, then answers with `after`. */
+  const failingListAfterDelete = (after: string[]) => {
+    let calls = 0
+    return serveDeletable({
+      [`GET ${BACKUPS}`]: () => {
+        calls += 1
+        if (calls === 1) return backups
+        if (calls === 2) return new ApiError(500, 'x')
+        return [...after.map(backup), ...backups]
+      },
+    })
+  }
+
+  it('finds the backup of the deletion later when the list could not be read right after it', async () => {
+    const { restore } = failingListAfterDelete(['new'])
+    renderPanel(true)
+    fireEvent.click(await deleteFile())
+    await waitFor(() => expect(restore).toHaveBeenCalledWith({ method: 'POST', body: { backupId: 'new' } }))
+  })
+
+  it('restores nothing when it cannot tell which backup belongs to the deletion', async () => {
+    const { restore } = failingListAfterDelete(['later', 'new'])
+    renderPanel(true)
+    fireEvent.click(await deleteFile())
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not tell which backup/i)
+    expect(restore).not.toHaveBeenCalled()
+  })
+
+  const recreateAndConfirmReplace = async (state: { exists: boolean }) => {
+    const undo = await deleteFile()
+    state.exists = true
+    fireEvent.click(undo)
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }))
+    return dialog
+  }
+
+  it('keeps the Replace dialog open while restoring, so nothing can be typed meanwhile', async () => {
+    let finish: (v: unknown) => void = () => {}
+    const { state } = serveDeletable({ [`POST ${RESTORE}`]: () => new Promise((resolve) => (finish = resolve)) })
+    renderPanel(true)
+    const dialog = await recreateAndConfirmReplace(state)
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Replace' })).toBeDisabled())
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    finish({ ...file, modifiedAt: '2026-10-01T12:00:00Z' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('shows a failed replacement in the dialog', async () => {
+    const { state } = serveDeletable({ [`POST ${RESTORE}`]: () => new ApiError(403, 'x') })
+    renderPanel(true)
+    const dialog = await recreateAndConfirmReplace(state)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/not allowed/i)
+  })
+
+  it('protects edits typed after the content was replaced, while the lists still reload', async () => {
+    let restored = false
+    const other = `${BASE}?path=repo%2Fro.txt`
+    const server = serveDeletable({
+      [`GET ${BASE}`]: () => (restored ? new Promise(() => {}) : tree),
+      [`GET ${FILE}`]: () => {
+        if (restored) return { ...file, content: 'back', modifiedAt: '2026-10-01T12:00:00Z' }
+        return server.state.exists ? file : new ApiError(404, 'x', 'FILE_NOT_FOUND')
+      },
+      [`GET ${other}`]: () => ({ ...file, path: 'repo/ro.txt' }),
+      [`PUT ${FILE}`]: () => {
+        server.state.exists = true
+        return { ...file, content: '' }
+      },
+      [`POST ${RESTORE}`]: () => {
+        restored = true
+        return { ...file, content: 'back', modifiedAt: '2026-10-01T12:00:00Z' }
+      },
+    })
+    renderPanel(true)
+    const undo = await deleteFile()
+    fireEvent.click(screen.getByRole('button', { name: 'New file' }))
+    fireEvent.change(screen.getByLabelText('File path'), { target: { value: 'conf/app.conf' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    fireEvent.change(await screen.findByLabelText('Contents of conf/app.conf'), { target: { value: 'mine' } })
+    fireEvent.click(undo)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }))
+    await waitFor(() => expect(screen.getByLabelText('Contents of conf/app.conf')).toHaveValue('back'))
+    fireEvent.change(screen.getByLabelText('Contents of conf/app.conf'), { target: { value: 'typed later' } })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /ro\.txt/ }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('has unsaved changes')
+  })
+
+  it('offers no Undo once the access is view-only, but lets the notice be dismissed', async () => {
+    serveDeletable()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const panel = (canWrite: boolean) => (
+      <QueryClientProvider client={client}>
+        <ConfigFilesPanel hostId="h1" deploymentId="d1" canWrite={canWrite} />
+      </QueryClientProvider>
+    )
+    const view = render(panel(true))
+    await deleteFile()
+    view.rerender(panel(false))
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+  })
+
+  it('announces the restored file and removes the message after a while', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      serveDeletable()
+      renderPanel(true)
+      fireEvent.click(await deleteFile())
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('conf/app.conf was restored.'))
+      await act(() => vi.advanceTimersByTimeAsync(10_000))
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('removes the notice when dismissed, without restoring', async () => {
+    const { restore } = serveDeletable()
+    renderPanel(true)
+    await deleteFile()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+    expect(restore).not.toHaveBeenCalled()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('replaces the notice when another file is deleted', async () => {
+    const other = `${BASE}?path=repo%2Fro.txt`
+    serveDeletable({ [`GET ${other}`]: () => ({ ...file, path: 'repo/ro.txt' }), [`DELETE ${other}`]: () => undefined })
+    renderPanel(true)
+    await deleteFile()
+    fireEvent.click(screen.getByRole('button', { name: /ro\.txt/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('repo/ro.txt was deleted.'))
+    expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(1)
   })
 })
 

@@ -40,7 +40,7 @@ function mockCommon(api: import('./fixtures/api.ts').ApiMock, role: string) {
 
 /** The files endpoints share one path (tree vs. file by query), which the shared mock cannot tell apart: a small stateful stub. */
 async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unknown; envFile?: boolean } = {}) {
-  const state = { content: 'a=1\n', created: [] as string[], backups: [] as { id: string; createdAt: string; size: number }[], restored: [] as unknown[] }
+  const state = { content: 'a=1\n', created: [] as string[], backups: [] as { id: string; createdAt: string; size: number }[], restored: [] as unknown[], deleted: null as string | null }
   await page.route(
     (url) => url.pathname.startsWith(`${BASE}/s1/files`),
     async (route) => {
@@ -49,13 +49,19 @@ async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unkno
       const sub = url.pathname.slice(`${BASE}/s1/files`.length)
       const m = req.method()
       if (sub === '' && m === 'GET' && !url.searchParams.has('path')) {
-        const tree = ['app.conf', ...state.created].map((path) => ({ ...entry, path }))
+        const tree = [...(state.deleted === null ? ['app.conf'] : []), ...state.created].map((path) => ({ ...entry, path }))
         if (opts.envFile) tree.push({ ...entry, path: 'db.env' })
         return route.fulfill({ json: tree })
       }
       if (sub === '' && m === 'GET' && url.searchParams.get('path') === 'db.env') {
         return route.fulfill({ status: 403, json: { code: 'ENV_FILE_RESTRICTED', message: 'restricted' } })
       }
+      if (sub === '' && m === 'DELETE') {
+        state.deleted = state.content
+        state.backups = [{ id: 'b2', createdAt: '2026-10-03T10:00:00Z', size: state.content.length }, ...state.backups]
+        return route.fulfill({ status: 204 })
+      }
+      if (sub === '' && m === 'GET' && state.deleted !== null) return route.fulfill({ status: 404, json: { code: 'FILE_NOT_FOUND', message: 'gone' } })
       if (sub === '' && m === 'GET') return route.fulfill({ json: { ...file, content: state.content, modifiedAt: String(state.backups.length) } })
       if (sub === '' && m === 'PUT') {
         if (opts.putStatus) return route.fulfill({ status: opts.putStatus, json: opts.putBody })
@@ -71,8 +77,9 @@ async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unkno
       if (sub === '/backups') return route.fulfill({ json: state.backups })
       if (sub === '/restore') {
         state.restored.push(JSON.parse(req.postData() ?? '{}'))
-        state.content = 'a=1\n'
-        return route.fulfill({ json: file })
+        state.content = state.deleted ?? 'a=1\n'
+        state.deleted = null
+        return route.fulfill({ json: { ...file, content: state.content, modifiedAt: 'restored' } })
       }
       return route.fulfill({ status: 501, json: {} })
     },
@@ -103,6 +110,28 @@ test('operator edits a file, sees the backup and restores it', async ({ page, ap
   await page.getByRole('dialog').getByRole('button', { name: 'Restore' }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
   expect(state.restored).toEqual([{ backupId: 'b1' }])
+})
+
+test('operator deletes a file and brings it back with Undo, using only the keyboard after deleting', async ({ page, api }) => {
+  mockCommon(api, 'OPERATOR')
+  const state = await stubFiles(page)
+
+  await page.goto('/environments/a/deployments/s1')
+  await page.getByRole('button', { name: 'app.conf' }).click()
+  await page.getByRole('region', { name: 'Config files' }).getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+
+  await expect(page.getByRole('status').filter({ hasText: 'app.conf was deleted.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'app.conf' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeFocused()
+  await page.keyboard.press('Enter')
+
+  await expect(page.getByRole('button', { name: 'app.conf' })).toBeVisible()
+  await expect(page.locator('.cf-editor')).toContainText('a=1')
+  await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0)
+  await expect(page.getByRole('status').filter({ hasText: 'app.conf was restored.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Config files' })).toBeFocused()
+  expect(state.restored).toEqual([{ backupId: 'b2' }])
 })
 
 test('creating a file asks before discarding unsaved edits', async ({ page, api }) => {
