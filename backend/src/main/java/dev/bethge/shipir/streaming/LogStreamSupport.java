@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.common.stream.ReplayBudget;
 import dev.bethge.shipir.docker.dto.LogLine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -93,10 +94,11 @@ final class LogStreamSupport {
         return lastDaemonTimestamp != null ? lastDaemonTimestamp : endedAt.minus(margin);
     }
 
-    /** Lines per wall-clock second with a counter of what was dropped. Not thread safe; callers hold the stream lock. */
+    /** Lines and bytes per wall-clock second with a counter of what was dropped. Not thread safe; callers hold the stream lock. */
     static final class RateWindow {
         private long second = Long.MIN_VALUE;
         private int lines;
+        private int bytes;
         private int dropped;
 
         /** Moves to {@code nowSecond}; returns how many lines the previous second dropped (0 if the second is unchanged). */
@@ -106,6 +108,7 @@ final class LogStreamSupport {
             }
             second = nowSecond;
             lines = 0;
+            bytes = 0;
             int d = dropped;
             dropped = 0;
             return d;
@@ -122,8 +125,18 @@ final class LogStreamSupport {
             return lines >= maxLines;
         }
 
+        /** Whether a frame of {@code cost} bytes is more than the second may still carry. */
+        boolean isOverBytes(int cost) {
+            return bytes + cost > ReplayBudget.WINDOW_BYTES;
+        }
+
         void take() {
             lines++;
+        }
+
+        void take(int cost) {
+            lines++;
+            bytes += cost;
         }
 
         void drop() {
@@ -160,30 +173,36 @@ final class LogStreamSupport {
     record HeldLine(String stream, String text, String timestamp) {
     }
 
+    /** The budget of one stream's numeric tail (see {@link Backlog}). */
+    static ReplayBudget.Allowance tailAllowance() {
+        return new ReplayBudget.Allowance(BACKLOG_WINDOW.toMillis());
+    }
+
     /**
      * The lines Docker replays when a follow opens. They arrive at once, so the live rate limit would cut their newest
      * end; they are exempt from it, once per follow and only within {@link #BACKLOG_WINDOW}.
      *
-     * <p>With a numeric tail the first {@code tail} lines pass unlimited. With tail all the size is unknown: the lines
-     * are held in a ring that keeps the newest ones (bounded in lines and characters) until the replay goes quiet, the
-     * window is over or the stream ends. Not thread safe; callers hold the stream lock.
+     * <p>With a numeric tail the first {@code tail} lines pass unlimited, as long as the stream's {@link
+     * ReplayBudget.Allowance} lasts. With tail all the size is unknown: the lines are held in a ring that keeps the
+     * newest ones (bounded in lines and bytes) until the replay goes quiet, the window is over or the stream ends.
+     * Not thread safe; callers hold the stream lock.
      */
     static final class Backlog {
         private final long deadline;
-        private final int maxLines;
-        private final int maxChars;
+        private final int lineBytes;
+        private final ReplayBudget.Allowance allowance;
         private int exempt;
-        private Deque<HeldLine> held;
-        private int chars;
-        private int dropped;
+        private ReplayBudget.Buffer<HeldLine> held;
         private long lastLineAt;
 
-        Backlog(int tail, long nowMillis, int maxLines, int maxChars) {
+        /** {@code lineBytes}: what a frame adds to text and timestamp besides the fixed allowance (origin names). */
+        Backlog(int tail, long nowMillis, int maxLines, int maxBytes, int lineBytes,
+                ReplayBudget.Allowance allowance) {
             this.deadline = nowMillis + BACKLOG_WINDOW.toMillis();
-            this.maxLines = maxLines;
-            this.maxChars = maxChars;
+            this.lineBytes = lineBytes;
+            this.allowance = allowance;
             this.exempt = Math.max(0, tail);
-            this.held = tail < 0 ? new ArrayDeque<>() : null;
+            this.held = tail < 0 ? new ReplayBudget.Buffer<>(maxLines, maxBytes) : null;
         }
 
         /** True while lines have to be given to {@link #hold} instead of being published. */
@@ -192,13 +211,8 @@ final class LogStreamSupport {
         }
 
         void hold(HeldLine line, long nowMillis) {
-            held.addLast(line);
-            chars += line.text().length();
+            held.add(line, cost(line.text(), line.timestamp()));
             lastLineAt = nowMillis;
-            while (held.size() > 1 && (held.size() > maxLines || chars > maxChars)) {
-                chars -= held.removeFirst().text().length();
-                dropped++;
-            }
         }
 
         /** Whether the held lines should be released now. */
@@ -213,8 +227,8 @@ final class LogStreamSupport {
                 return List.of();
             }
             List<HeldLine> lines = new ArrayList<>(held.size() + 1);
-            if (dropped > 0) {
-                lines.add(new HeldLine("STDERR", backlogMarker(dropped), null));
+            if (held.dropped() > 0) {
+                lines.add(new HeldLine("STDERR", backlogMarker(held.dropped()), null));
             }
             lines.addAll(held);
             held = null;
@@ -222,12 +236,16 @@ final class LogStreamSupport {
         }
 
         /** Whether a line arriving now is part of a numeric tail and therefore not rate limited. */
-        boolean takeExempt(long nowMillis) {
-            if (exempt > 0 && nowMillis < deadline) {
+        boolean takeExempt(long nowMillis, String text, String timestamp) {
+            if (exempt > 0 && nowMillis < deadline && allowance.take(cost(text, timestamp), nowMillis)) {
                 exempt--;
                 return true;
             }
             return false;
+        }
+
+        private int cost(String text, String timestamp) {
+            return ReplayBudget.cost(text, timestamp) + lineBytes;
         }
     }
 }

@@ -671,18 +671,18 @@ class DeploymentLogStreamTest {
     }
 
     @Test
-    void allIsAlsoBoundedInCharacters() throws Exception {
+    void allIsAlsoBoundedInBytes() throws Exception {
         StompSession s = connect();
         BlockingQueue<String> q = subscribe(s, topic("shop"), "tail", "all");
         awaitFollowing("c-web", "c-db");
-        String filler = "x".repeat(990);
+        String filler = "\u20ac".repeat(990); // three bytes each
         for (int i = 0; i < 2400; i++) {
             lineSinks.get("c-web").accept(line(i + "-" + filler));
         }
         clock.advance(Duration.ofSeconds(1));
         List<String> lines = linesOf(drain(q, 700));
         assertThat(lines.get(0)).contains("older lines skipped");
-        assertThat(lines.size()).isBetween(1000, 2100);
+        assertThat(lines.size()).isBetween(900, 1100); // half of the byte budget
         assertThat(lines.get(lines.size() - 1)).startsWith("2399-");
         s.disconnect();
     }

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.common.stream.ReplayBudget;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
@@ -19,10 +20,8 @@ import org.springframework.stereotype.Service;
 
 import java.io.Closeable;
 import java.time.Clock;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -49,7 +48,7 @@ import java.util.regex.Pattern;
  * container, lines written before the refresh noticed it may be missed.
  *
  * <p>Bounds: at most {@code max-containers} followed per project (the rest is reported once as project-level
- * CONTAINER_LIMIT), line length, lines per second per container and for the whole project (excess dropped and
+ * CONTAINER_LIMIT), line length, lines per second per container and for the whole project, bytes per second for the project (excess dropped and
  * summarized in one marker line), and the replay buffer. The replay of the requested tail at the start of a follow is
  * not rate limited ({@link LogStreamSupport.Backlog}); with tail all, the newest lines of it are kept within bounds. Known limit: a container whose follow could not be started
  * (e.g. the daemon refused the log call) is reported once and retried by the worker at most {@link #MAX_START_RETRIES}
@@ -72,12 +71,11 @@ public class DeploymentLogStreamService {
     static final int MAX_START_RETRIES = 3;
 
     /**
-     * Bounds of a tail=all replay, shared by the project's containers; each keeps at least the largest numeric tail.
+     * Lines of a tail=all replay, shared by the project's containers (as is the byte budget); each keeps at least the
+     * largest numeric tail if its share of the bytes allows.
      */
     private static final int ALL_BACKLOG_LINES = 5000;
     private static final int MIN_BACKLOG_LINES = 1000;
-    private static final int ALL_BACKLOG_CHARS = 4_000_000;
-    private static final int MIN_BACKLOG_CHARS = 200_000;
 
     static final String TOPIC_PREFIX = "/topic/hosts/";
     private static final Pattern TOPIC = Pattern.compile(
@@ -102,6 +100,8 @@ public class DeploymentLogStreamService {
         final String containerId;
         final String service;
         final String name;
+        /** Bytes the origin names add to each of its frames. */
+        final int originBytes;
         Closeable follow;
         /** Incremented per follow so callbacks of an older follow are ignored. */
         int generation;
@@ -123,12 +123,17 @@ public class DeploymentLogStreamService {
             this.containerId = c.id();
             this.service = c.composeService();
             this.name = c.name();
+            this.originBytes = ReplayBudget.escapedBytes(service) + ReplayBudget.escapedBytes(name)
+                    + ReplayBudget.escapedBytes(containerId);
         }
     }
 
     private static final class Stream {
         final Key key;
-        final Deque<DeploymentLogMessage> buffer = new ArrayDeque<>();
+        /** The newest frames, for later subscribers. */
+        final ReplayBudget.Buffer<DeploymentLogMessage> buffer;
+        /** Shared by the containers: what of their numeric tails is not rate limited. */
+        final ReplayBudget.Allowance tailAllowance = LogStreamSupport.tailAllowance();
         final List<Subscription> subscribers = new ArrayList<>();
         final Map<String, Follower> followers = new LinkedHashMap<>();
         final Set<String> reportedCodes = new HashSet<>();
@@ -139,8 +144,9 @@ public class DeploymentLogStreamService {
         boolean limitReported;
         final LogStreamSupport.RateWindow rate = new LogStreamSupport.RateWindow();
 
-        Stream(Key key) {
+        Stream(Key key, int maxLines) {
             this.key = key;
+            this.buffer = new ReplayBudget.Buffer<>(maxLines, ReplayBudget.BYTES);
         }
     }
 
@@ -208,7 +214,7 @@ public class DeploymentLogStreamService {
                 stream = streams.get(key);
                 first = stream == null;
                 if (first) {
-                    stream = new Stream(key);
+                    stream = new Stream(key, properties.bufferLines());
                     streams.put(key, stream);
                 }
             }
@@ -516,8 +522,8 @@ public class DeploymentLogStreamService {
             // before follow(): the replay may arrive while it is still running
             int sharing = Math.max(1, stream.followers.size());
             f.backlog = new LogStreamSupport.Backlog(tail, clock.millis(),
-                    Math.max(MIN_BACKLOG_LINES, ALL_BACKLOG_LINES / sharing),
-                    Math.max(MIN_BACKLOG_CHARS, ALL_BACKLOG_CHARS / sharing));
+                    Math.max(MIN_BACKLOG_LINES, ALL_BACKLOG_LINES / sharing), ReplayBudget.BYTES / sharing,
+                    f.originBytes, stream.tailAllowance);
         }
         try {
             Closeable follow = logs.follow(stream.key.target().hostId(), endpoint, f.containerId, tail,
@@ -580,7 +586,9 @@ public class DeploymentLogStreamService {
             if (f.backlog.isDue(now)) {
                 releaseBacklog(stream, f);
             }
-            boolean replayed = f.backlog.isHolding() || f.backlog.takeExempt(now);
+            String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
+            String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
+            boolean replayed = f.backlog.isHolding() || f.backlog.takeExempt(now, text, timestamp);
             if (!replayed) {
                 publishSkipped(stream, null, stream.rate.roll(now / 1000));
                 publishSkipped(stream, f, f.rate.roll(now / 1000));
@@ -588,15 +596,14 @@ public class DeploymentLogStreamService {
                     f.rate.drop();
                     return;
                 }
-                if (stream.rate.isFull(properties.maxLinesPerSecond())) {
+                int cost = ReplayBudget.cost(text, timestamp) + f.originBytes;
+                if (stream.rate.isFull(properties.maxLinesPerSecond()) || stream.rate.isOverBytes(cost)) {
                     stream.rate.drop();
                     return;
                 }
                 f.rate.take();
-                stream.rate.take();
+                stream.rate.take(cost);
             }
-            String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
-            String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
             if (f.backlog.isHolding()) {
                 f.backlog.hold(new LogStreamSupport.HeldLine(line.stream().name(), text, timestamp), now);
             } else {
@@ -685,10 +692,8 @@ public class DeploymentLogStreamService {
                          DeploymentLogMessage.Status status, String timestamp) {
         var message = new DeploymentLogMessage(stream.nextSeq++, stream.epoch, type, f == null ? null : f.service,
                 f == null ? null : f.name, f == null ? null : f.containerId, streamName, line, status, timestamp);
-        stream.buffer.addLast(message);
-        while (stream.buffer.size() > properties.bufferLines()) {
-            stream.buffer.removeFirst();
-        }
+        stream.buffer.add(message, ReplayBudget.cost(message.line(), message.timestamp(), message.service(),
+                message.container(), message.containerId()));
         for (Subscription s : stream.subscribers) {
             send(stream, s, message);
         }

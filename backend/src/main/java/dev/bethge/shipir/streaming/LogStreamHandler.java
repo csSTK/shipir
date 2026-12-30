@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.common.stream.ReplayBudget;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.ViewerErrorCodes;
 import dev.bethge.shipir.docker.client.ContainerLogService;
@@ -15,9 +16,7 @@ import org.springframework.stereotype.Service;
 import java.io.Closeable;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.function.Predicate;
@@ -33,7 +32,8 @@ import java.util.regex.Pattern;
  * (on a virtual thread, so the STOMP thread never waits for Docker), later subscribers share it and get a
  * bounded replay of recent lines, the last UNSUBSCRIBE or disconnect closes it. Frames go directly to each
  * subscription under the stream lock, so replay and live delivery stay ordered. When the container stops, a
- * STATUS ENDED frame is sent. Lines are capped in length and in rate;
+ * STATUS ENDED frame is sent. Lines are capped in length and in rate (lines and bytes per second,
+ * {@link ReplayBudget#WINDOW_BYTES});
  * the replay of the requested tail at follow start is not rate limited ({@link LogStreamSupport.Backlog}).
  */
 @Service
@@ -43,9 +43,8 @@ public class LogStreamHandler {
     private static final Logger log = LoggerFactory.getLogger(LogStreamHandler.class);
 
     static final String TOPIC_PREFIX = "/topic/hosts/";
-    /** Newest lines and characters kept of a tail=all replay; the lines match what the UI keeps. */
+    /** Newest lines kept of a tail=all replay (also within the byte budget); they match what the UI keeps. */
     private static final int ALL_BACKLOG_LINES = 5000;
-    private static final int ALL_BACKLOG_CHARS = 4_000_000;
     private static final Pattern TOPIC = Pattern.compile(
             "^" + Pattern.quote(TOPIC_PREFIX) + "([0-9a-fA-F-]{36})/containers/([A-Za-z0-9][A-Za-z0-9_.-]{0,127})/logs$");
 
@@ -67,7 +66,9 @@ public class LogStreamHandler {
     private static final class Stream {
         final Key key;
         final Target target;
-        final Deque<LogStreamMessage> buffer = new ArrayDeque<>();
+        /** The newest frames, for later subscribers. */
+        final ReplayBudget.Buffer<LogStreamMessage> buffer;
+        final ReplayBudget.Allowance tailAllowance = LogStreamSupport.tailAllowance();
         final List<Subscription> subscribers = new ArrayList<>();
         /** Identity of this stream; seq restarts at 1 with every new epoch (a carried-over stream keeps the old one). */
         String epoch = UUID.randomUUID().toString();
@@ -87,8 +88,9 @@ public class LogStreamHandler {
         /** Set when the Docker follow is opened. */
         LogStreamSupport.Backlog backlog;
 
-        Stream(Key key) {
+        Stream(Key key, int maxLines) {
             this.key = key;
+            this.buffer = new ReplayBudget.Buffer<>(maxLines, ReplayBudget.BYTES);
             this.target = key.target();
             this.followTail = key.options().tail();
         }
@@ -159,7 +161,7 @@ public class LogStreamHandler {
                 }
                 first = stream == null;
                 if (first) {
-                    stream = new Stream(key);
+                    stream = new Stream(key, Math.max(properties.bufferLines(), options.tail()));
                     if (replaced != null) {
                         // the old viewers stay with the container: they keep being revalidated and seq goes on
                         synchronized (replaced) {
@@ -183,7 +185,9 @@ public class LogStreamHandler {
                                 stream.lastDaemonTimestamp = replaced.lastDaemonTimestamp; // flapping: stay on the daemon clock
                                 stream.followSince = LogStreamSupport.followSince(replaced.lastDaemonTimestamp,
                                         replaced.endedAt, properties.sinceSafetyMargin());
-                                oldLines.forEach(stream.buffer::addLast);
+                                for (LogStreamMessage old : oldLines) {
+                                    stream.buffer.add(old, cost(old));
+                                }
                             }
                         }
                     }
@@ -392,7 +396,7 @@ public class LogStreamHandler {
             synchronized (stream) {
                 // before follow(): the replay may arrive while it is still running
                 stream.backlog = new LogStreamSupport.Backlog(stream.followTail, clock.millis(),
-                        ALL_BACKLOG_LINES, ALL_BACKLOG_CHARS);
+                        ALL_BACKLOG_LINES, ReplayBudget.BYTES, 0, stream.tailAllowance);
             }
             Closeable follow = stream.followSince == null
                     ? logs.follow(target.hostId(), endpoint, target.containerId(), stream.followTail,
@@ -428,20 +432,21 @@ public class LogStreamHandler {
             if (stream.backlog.isDue(now)) {
                 releaseBacklog(stream);
             }
-            boolean replayed = stream.backlog.isHolding() || stream.backlog.takeExempt(now);
+            String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
+            String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
+            boolean replayed = stream.backlog.isHolding() || stream.backlog.takeExempt(now, text, timestamp);
             if (!replayed) {
                 publishSkipped(stream, stream.rate.roll(now / 1000));
-                if (stream.rate.isFull(properties.maxLinesPerSecond())) {
+                int cost = ReplayBudget.cost(text, timestamp);
+                if (stream.rate.isFull(properties.maxLinesPerSecond()) || stream.rate.isOverBytes(cost)) {
                     stream.rate.drop();
                     return;
                 }
-                stream.rate.take();
+                stream.rate.take(cost);
             }
             if (line.timestamp() != null) {
                 stream.lastDaemonTimestamp = line.timestamp();
             }
-            String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
-            String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
             if (stream.backlog.isHolding()) {
                 stream.backlog.hold(new LogStreamSupport.HeldLine(line.stream().name(), text, timestamp), now);
             } else {
@@ -515,15 +520,15 @@ public class LogStreamHandler {
         publish(stream, LogStreamMessage.Type.STATUS, null, code, status, null);
     }
 
+    private static int cost(LogStreamMessage message) {
+        return ReplayBudget.cost(message.line(), message.timestamp());
+    }
+
     /** Caller holds the stream lock. */
     private void publish(Stream stream, LogStreamMessage.Type type, String streamName, String line,
                          LogStreamMessage.Status status, String timestamp) {
         var message = new LogStreamMessage(stream.nextSeq++, stream.epoch, type, streamName, line, status, timestamp);
-        stream.buffer.addLast(message);
-        int capacity = Math.max(properties.bufferLines(), stream.key.options().tail());
-        while (stream.buffer.size() > capacity && stream.buffer.peekFirst().type() == LogStreamMessage.Type.LINE) {
-            stream.buffer.removeFirst();
-        }
+        stream.buffer.add(message, cost(message));
         for (Subscription s : stream.subscribers) {
             send(stream, s, message);
         }

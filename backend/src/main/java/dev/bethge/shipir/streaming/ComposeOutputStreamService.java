@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.common.stream.ReplayBudget;
 import dev.bethge.shipir.common.stream.RunOutput;
 import dev.bethge.shipir.common.stream.RunStatus;
 import org.slf4j.Logger;
@@ -18,9 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,11 +49,16 @@ public class ComposeOutputStreamService implements RunOutput {
     }
 
     private static final class Stream {
-        final Deque<StreamMessage> buffer = new ArrayDeque<>();
+        /** The newest lines, for later subscribers. */
+        final ReplayBudget.Buffer<StreamMessage> buffer;
         final List<Subscription> subscribers = new ArrayList<>();
         long nextSeq = 1;
         RunStatus status;
         Instant finishedAt;
+
+        Stream(int maxLines) {
+            buffer = new ReplayBudget.Buffer<>(maxLines, ReplayBudget.BYTES);
+        }
     }
 
     private final Map<String, Stream> streams = new HashMap<>();
@@ -95,7 +99,7 @@ public class ComposeOutputStreamService implements RunOutput {
     public Consumer<String> start(String runId) {
         synchronized (streams) {
             evictExpired();
-            Stream old = streams.put(runId, new Stream());
+            Stream old = streams.put(runId, new Stream(properties.bufferLines()));
             runTargets.keySet().retainAll(streams.keySet());
             if (old != null) {
                 streams.get(runId).subscribers.addAll(old.subscribers);
@@ -123,10 +127,7 @@ public class ComposeOutputStreamService implements RunOutput {
                 return;
             }
             StreamMessage message = new StreamMessage(stream.nextSeq++, type, line, status);
-            stream.buffer.addLast(message);
-            while (stream.buffer.size() > properties.bufferLines()) {
-                stream.buffer.removeFirst();
-            }
+            stream.buffer.add(message, ReplayBudget.cost(line));
             if (type == StreamMessage.Type.STATUS) {
                 stream.status = status;
                 stream.finishedAt = clock.instant();
@@ -141,7 +142,7 @@ public class ComposeOutputStreamService implements RunOutput {
     void subscribe(String runId, String username, String sessionId, String subscriptionId) {
         Stream stream;
         synchronized (streams) {
-            stream = streams.computeIfAbsent(runId, id -> new Stream());
+            stream = streams.computeIfAbsent(runId, id -> new Stream(properties.bufferLines()));
         }
         synchronized (stream) {
             Subscription sub = new Subscription(username, sessionId, subscriptionId);

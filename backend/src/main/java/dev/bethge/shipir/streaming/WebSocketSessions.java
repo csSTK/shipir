@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,8 @@ import java.util.concurrent.TimeUnit;
  * refused and the sockets are closed; no request of the browser is needed. The same happens to what a user has bound to
  * an HTTP session that another user signs in on ({@link SessionUserChangedEvent}). A socket registered after the revocation
  * (handshake racing it) is caught by asking the {@link SessionRegistry} once it is registered.
+ * A user has at most {@link #MAX_SESSIONS_PER_USER} sockets open, because each may hold a send buffer full of unsent
+ * frames; one above that is closed at once and never reaches the STOMP layer.
  */
 @Component
 public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, ExecutorChannelInterceptor {
@@ -46,6 +50,9 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
     private static final Logger log = LoggerFactory.getLogger(WebSocketSessions.class);
     /** A client that does not read keeps the closing ERROR frame from being written: cut the socket then. */
     private static final Duration FORCE_CLOSE_AFTER = Duration.ofSeconds(10);
+
+    /** The frontend opens a socket per topic, about five per page: room for several tabs. */
+    static final int MAX_SESSIONS_PER_USER = 24;
 
     private static final class Socket {
         final WebSocketSession session;
@@ -92,7 +99,11 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
                 String httpSessionId = (String) session.getAttributes()
                         .get(CsrfHandshakeInterceptor.HTTP_SESSION_ATTRIBUTE);
                 Socket socket = new Socket(session, principal == null ? null : principal.getName(), httpSessionId);
-                sockets.put(session.getId(), socket);
+                if (!register(socket)) {
+                    log.warn("Refused a WebSocket: the user has too many open");
+                    session.close(CloseStatus.POLICY_VIOLATION);
+                    return;
+                }
                 super.afterConnectionEstablished(session);
                 // registered first, checked second: a revocation either finds the socket or is seen here
                 if (!alive(socket.httpSessionId)) {
@@ -101,11 +112,32 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
             }
 
             @Override
+            public void handleMessage(WebSocketSession session, WebSocketMessage<?> message) throws Exception {
+                if (sockets.containsKey(session.getId())) {
+                    super.handleMessage(session, message);
+                }
+            }
+
+            @Override
             public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
-                sockets.remove(session.getId());
-                super.afterConnectionClosed(session, status);
+                // a refused socket was never registered and the wrapped handler does not know it
+                if (sockets.remove(session.getId()) != null) {
+                    super.afterConnectionClosed(session, status);
+                }
             }
         };
+    }
+
+    /** Counts and adds in one step, so that concurrent connects cannot pass the limit together. */
+    private boolean register(Socket socket) {
+        synchronized (sockets) {
+            long open = sockets.values().stream().filter(s -> Objects.equals(s.username, socket.username)).count();
+            if (open >= MAX_SESSIONS_PER_USER) {
+                return false;
+            }
+            sockets.put(socket.session.getId(), socket);
+            return true;
+        }
     }
 
     /** Fails closed: a session the registry does not know (destroyed) counts as revoked. */

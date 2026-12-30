@@ -44,6 +44,10 @@ final class RawStompClient {
         send("SUBSCRIBE\nid:s\ndestination:" + destination + "\n\n\0");
     }
 
+    void subscribe(String destination, String tail) throws IOException {
+        send("SUBSCRIBE\nid:s\ndestination:" + destination + "\ntail:" + tail + "\n\n\0");
+    }
+
     private static String header(InputStream in) throws IOException {
         StringBuilder header = new StringBuilder();
         while (!header.toString().endsWith("\r\n\r\n")) {
@@ -73,19 +77,27 @@ final class RawStompClient {
         out.flush();
     }
 
-    /** The payload of the next server frame (server frames are unmasked). */
+    /**
+     * The next STOMP frame (server frames are unmasked). Like a browser client it reads on up to the terminating NUL:
+     * Spring splits a long frame over several WebSocket messages.
+     */
     String nextMessage() throws IOException {
         try {
-            in.readUnsignedByte();
-            long length = in.readUnsignedByte() & 0x7f;
-            if (length == 126) {
-                length = in.readUnsignedShort();
-            } else if (length == 127) {
-                length = in.readLong();
-            }
-            byte[] payload = new byte[Math.toIntExact(length)];
-            in.readFully(payload);
-            return new String(payload, StandardCharsets.UTF_8);
+            var message = new ByteArrayOutputStream();
+            byte[] payload;
+            do {
+                in.readUnsignedByte();
+                long length = in.readUnsignedByte() & 0x7f;
+                if (length == 126) {
+                    length = in.readUnsignedShort();
+                } else if (length == 127) {
+                    length = in.readLong();
+                }
+                payload = new byte[Math.toIntExact(length)];
+                in.readFully(payload);
+                message.write(payload);
+            } while (payload.length > 0 && payload[payload.length - 1] != 0);
+            return message.toString(StandardCharsets.UTF_8);
         } catch (SocketTimeoutException e) {
             throw new AssertionError("no frame within 5 s", e);
         }

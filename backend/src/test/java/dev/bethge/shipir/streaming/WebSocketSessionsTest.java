@@ -215,4 +215,89 @@ class WebSocketSessionsTest {
 
         assertAccepted("s");
     }
+
+    private WebSocketSession socket(String socketId, String user) {
+        WebSocketSession socket = mock(WebSocketSession.class);
+        Principal principal = () -> user;
+        when(socket.getId()).thenReturn(socketId);
+        when(socket.getPrincipal()).thenReturn(principal);
+        when(socket.getAttributes()).thenReturn(Map.of(CsrfHandshakeInterceptor.HTTP_SESSION_ATTRIBUTE, "kept"));
+        return socket;
+    }
+
+    @Test
+    void refusesTheSocketAboveTheLimitOfItsUserOnly() throws Exception {
+        httpSession("kept", false);
+        WebSocketHandler delegate = mock(WebSocketHandler.class);
+        WebSocketHandler handler = sessions.decorate(delegate);
+        for (int i = 0; i < WebSocketSessions.MAX_SESSIONS_PER_USER; i++) {
+            handler.afterConnectionEstablished(socket("a" + i, "alice"));
+        }
+        WebSocketSession surplus = socket("surplus", "alice");
+        WebSocketSession other = socket("other", "bob");
+
+        handler.afterConnectionEstablished(surplus);
+        handler.afterConnectionEstablished(other);
+
+        verify(surplus).close(CloseStatus.POLICY_VIOLATION);
+        verify(delegate, never()).afterConnectionEstablished(surplus);
+        verify(other, never()).close(CloseStatus.POLICY_VIOLATION);
+        assertRefused("surplus");
+        assertAccepted("other");
+    }
+
+    @Test
+    void aClosedSocketFreesItsPlaceButClosingARefusedOneDoesNot() throws Exception {
+        httpSession("kept", false);
+        WebSocketHandler delegate = mock(WebSocketHandler.class);
+        WebSocketHandler handler = sessions.decorate(delegate);
+        WebSocketSession first = socket("a0", "alice");
+        handler.afterConnectionEstablished(first);
+        for (int i = 1; i < WebSocketSessions.MAX_SESSIONS_PER_USER; i++) {
+            handler.afterConnectionEstablished(socket("a" + i, "alice"));
+        }
+        WebSocketSession surplus = socket("surplus", "alice");
+        handler.afterConnectionEstablished(surplus);
+
+        handler.afterConnectionClosed(surplus, CloseStatus.POLICY_VIOLATION);
+        WebSocketSession stillSurplus = socket("surplus2", "alice");
+        handler.afterConnectionEstablished(stillSurplus);
+        verify(stillSurplus).close(CloseStatus.POLICY_VIOLATION);
+        verify(delegate, never()).afterConnectionClosed(surplus, CloseStatus.POLICY_VIOLATION);
+
+        handler.afterConnectionClosed(first, CloseStatus.NORMAL);
+        WebSocketSession replacement = socket("new", "alice");
+        handler.afterConnectionEstablished(replacement);
+        verify(replacement, never()).close(CloseStatus.POLICY_VIOLATION);
+        assertAccepted("new");
+    }
+
+    @Test
+    void concurrentConnectsNeverExceedTheLimit() throws Exception {
+        httpSession("kept", false);
+        WebSocketHandler handler = sessions.decorate(mock(WebSocketHandler.class));
+        int attempts = WebSocketSessions.MAX_SESSIONS_PER_USER * 8;
+        var sockets = java.util.stream.IntStream.range(0, attempts).mapToObj(i -> socket("c" + i, "alice")).toList();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (WebSocketSession socket : sockets) {
+                executor.submit(() -> {
+                    start.await();
+                    handler.afterConnectionEstablished(socket);
+                    return null;
+                });
+            }
+            start.countDown();
+        }
+
+        long admitted = sockets.stream().filter(s -> {
+            try {
+                sessions.preSend(frame(StompCommand.SEND, s.getId()), channel);
+                return true;
+            } catch (MessageDeliveryException e) {
+                return false;
+            }
+        }).count();
+        assertThat(admitted).isEqualTo(WebSocketSessions.MAX_SESSIONS_PER_USER);
+    }
 }
