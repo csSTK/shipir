@@ -136,7 +136,8 @@ public class ProxyRouteService {
                         ports = exposedPorts(hostId, endpoint, c);
                     }
                     return new ProxyRouteCandidate(c.name(), c.image(), c.state(), ports,
-                            ports.size() == 1 ? ports.get(0) : null, published.contains(c.name()));
+                            ports.size() == 1 ? ports.get(0) : null, published.contains(c.name()),
+                            unsupportedNetworkMode(c));
                 })
                 .toList();
     }
@@ -152,6 +153,7 @@ public class ProxyRouteService {
         ProxyInstance instance = requireInstance(hostId);
         DockerEndpoint endpoint = access.endpoint(hostId);
         ContainerDto container = requireOperableContainer(hostId, endpoint, r.containerName());
+        requireNetworkSupported(container);
         int port = r.port() != null ? r.port() : detectPort(hostId, endpoint, container);
         CertMode mode = r.certMode() != null ? r.certMode() : instance.getDefaultCertMode();
         Map<String, String> hashes = hashUsers(r.basicAuth(), Map.of());
@@ -250,6 +252,9 @@ public class ProxyRouteService {
         ContainerDto container = moved ? requireOperableContainer(hostId, endpoint, name) : oldBound;
         if (container == null) {
             throw containerNotFound();
+        }
+        if (moved) {
+            requireNetworkSupported(container);
         }
         int port = r.port() != null ? r.port() : moved ? detectPort(hostId, endpoint, container) : route.getTargetPort();
         CertMode mode = r.certMode() != null ? r.certMode() : route.getCertMode();
@@ -479,6 +484,29 @@ public class ProxyRouteService {
             }
         });
         return hashes;
+    }
+
+    /**
+     * Why the container can never join the proxy network, or null if it can. Docker refuses it for host and none, and
+     * for a shared network namespace (a stopped {@code container:} one accepts the connect but then fails to start).
+     */
+    private static String unsupportedNetworkMode(ContainerDto container) {
+        String mode = container.networkMode();
+        if (mode == null) {
+            return null;
+        }
+        if (mode.equals("host") || mode.equals("none")) {
+            return mode;
+        }
+        return mode.startsWith("container:") ? "container" : null;
+    }
+
+    private static void requireNetworkSupported(ContainerDto container) {
+        String mode = unsupportedNetworkMode(container);
+        if (mode != null) {
+            throw new ProxyException(HttpStatus.CONFLICT, "CONTAINER_NETWORK_UNSUPPORTED",
+                    "The container's network mode does not allow connecting it to the proxy network", List.of(mode));
+        }
     }
 
     private void connect(UUID hostId, DockerEndpoint endpoint, ContainerDto container) {

@@ -7,6 +7,7 @@ import { useAdvancedMode } from '../advancedMode.ts'
 import { AdvancedFields } from './AdvancedFields.tsx'
 import { advancedPayload, checkAdvanced, initialAdvanced, type AdvancedState } from './advancedState.ts'
 import { describeRouteError, type RouteError } from './routeErrors.ts'
+import { describeNetworkMode } from './networkMode.ts'
 import { checkHostname } from './hostname.ts'
 import { usePublishRoute, useRouteCandidates, useUpdateRoute, type ProxyRoute, type RouteCandidate } from './api.ts'
 import './PublishDialog.css'
@@ -49,13 +50,21 @@ function ContainerPicker({ candidates, value, onChange, error }: { candidates: R
         {shown.length === 0 && <p className="publish__none">{candidates.length === 0 ? t('PublishDialog.noContainers') : t('PublishDialog.noMatch')}</p>}
         {shown.map((c) => (
           <label key={c.containerName} className="publish__option">
-            <input type="radio" name={name} className="publish__radio" checked={value === c.containerName} onChange={() => onChange(c.containerName)} />
+            <input
+              type="radio"
+              name={name}
+              className="publish__radio"
+              checked={value === c.containerName}
+              disabled={!!c.unsupportedNetworkMode}
+              onChange={() => onChange(c.containerName)}
+            />
             <span className="publish__option-name">{c.containerName}</span>
             <span className="publish__option-meta">{c.image}</span>
             <span className="publish__option-badges">
               <Badge tone={c.state === 'running' ? 'ok' : 'muted'}>{c.state}</Badge>
               {c.published && <Badge tone="info" dot={false}>{t('PublishDialog.alreadyPublished')}</Badge>}
             </span>
+            {c.unsupportedNetworkMode && <span className="publish__option-reason">{describeNetworkMode(c.unsupportedNetworkMode)}</span>}
           </label>
         ))}
       </div>
@@ -107,6 +116,8 @@ export function PublishDialog({ hostId, containerName, port, route, onClose, onD
     const current = parsePort(portValue)
     return editing && current !== null && !base.includes(current) ? [...base, current].sort((a, b) => a - b) : base
   }, [serverPorts, chosen, editing, portValue])
+  // Editing keeps the container (nothing is attached), so only a new publish is blocked.
+  const blockedMode = editing ? null : (chosen?.unsupportedNetworkMode ?? null)
   type PortMode = 'none' | 'auto' | 'select' | 'input'
   const portMode: PortMode = !container
     ? 'none'
@@ -157,6 +168,7 @@ export function PublishDialog({ hostId, containerName, port, route, onClose, onD
   }
 
   function submit() {
+    if (blockedMode) return
     setSubmitted(true)
     setServerError(null)
     setPortError(null)
@@ -225,7 +237,7 @@ export function PublishDialog({ hostId, containerName, port, route, onClose, onD
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             {t('PublishDialog.cancel')}
           </Button>
-          <Button variant="primary" type="submit" form={formId} loading={busy}>
+          <Button variant="primary" type="submit" form={formId} loading={busy} disabled={blockedMode !== null}>
             {editing ? t('PublishDialog.save') : t('PublishDialog.publish')}
           </Button>
         </>
@@ -245,6 +257,11 @@ export function PublishDialog({ hostId, containerName, port, route, onClose, onD
           <div className="publish__locked">
             <span className="publish__legend">{t('PublishDialog.container')}</span>
             <strong className="publish__locked-name">{lockedContainer}</strong>
+            {blockedMode && (
+              <p role="alert" className="ui-error publish__locked-reason">
+                {describeNetworkMode(blockedMode)}
+              </p>
+            )}
           </div>
         ) : candidatesQuery.isPending ? (
           <p className="publish__none" role="status">

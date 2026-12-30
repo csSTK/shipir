@@ -1,5 +1,7 @@
 package dev.bethge.shipir.docker.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.time.Instant;
 import java.util.List;
 
@@ -9,7 +11,9 @@ import java.util.List;
  * are null for containers not started by Compose. {@code imageId} is the ID of the image the container was created
  * from (may be null); when its tag has since moved to another image, Docker reports {@code image} as that ID.
  * {@code role} is the value of the {@link OneShotSpec#ROLE_LABEL} label, set only on Shipir's own one-shot helper
- * containers (e.g. the vulnerability scanner), null on every other container.
+ * containers (e.g. the vulnerability scanner), null on every other container. {@code networkMode} is the daemon's
+ * value ({@code bridge}, {@code host}, {@code none}, {@code container:<id>} or a network name; null if unknown); it is
+ * for server-side checks and not part of the JSON.
  */
 public record ContainerDto(
         String id,
@@ -23,7 +27,15 @@ public record ContainerDto(
         String composeProject,
         String composeService,
         String imageId,
-        String role) {
+        String role,
+        @JsonIgnore String networkMode) {
+
+    public ContainerDto(String id, String name, String image, String state, String status, String health,
+                        Instant created, List<String> ports, String composeProject, String composeService,
+                        String imageId, String role) {
+        this(id, name, image, state, status, health, created, ports, composeProject, composeService, imageId, role,
+                null);
+    }
 
     public ContainerDto(String id, String name, String image, String state, String status, String health,
                         Instant created, List<String> ports, String composeProject, String composeService,

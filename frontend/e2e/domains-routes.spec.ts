@@ -148,3 +148,15 @@ test('a route whose container was replaced is shown as detached, not as a missin
   await expect(page.getByText('Detached')).toBeVisible()
   await expect(page.getByText('Container missing')).toHaveCount(0)
 })
+
+test('a host-network container is offered but cannot be published, with the network mode named', async ({ page, api }) => {
+  setup(api, 'OPERATOR', [])
+  api.mock('GET', `${ROUTES}/candidates`, {
+    body: [{ containerName: 'plex', image: 'plex:1', state: 'running', ports: [32400], suggestedPort: 32400, published: false, unsupportedNetworkMode: 'host' }],
+  })
+  await page.goto('/environments/a/domains')
+  await page.getByRole('button', { name: 'Publish a container' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Publish a container' })
+  await expect(dialog.getByRole('radio', { name: /plex/ })).toBeDisabled()
+  await expect(dialog.getByText(/network mode host/)).toBeVisible()
+})

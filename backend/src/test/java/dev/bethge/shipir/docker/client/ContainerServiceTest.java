@@ -2,6 +2,7 @@ package dev.bethge.shipir.docker.client;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerHostConfig;
 import com.github.dockerjava.api.model.ContainerPort;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
@@ -28,6 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -85,6 +88,20 @@ class ContainerServiceTest {
 
         assertThat(dto).isEqualTo(new ContainerDto("id-web", "web", "nginx:1", "running", "Up 5 seconds (healthy)",
                 "healthy", Instant.ofEpochSecond(1_700_000_000L), List.of("8080:80/tcp"), "shop", "frontend"));
+    }
+
+    @Test
+    void mapsTheNetworkModeAndLeavesItNullWithoutHostConfig() {
+        Container host = container("plex", "running", "Up", Map.of());
+        ContainerHostConfig config = new ContainerHostConfig().withNetworkMode("host");
+        when(host.getHostConfig()).thenReturn(config);
+        Container plain = container("web", "running", "Up", Map.of());
+
+        List<ContainerDto> dtos = serviceReturning(List.of(host, plain)).listContainers(UUID.randomUUID(), ENDPOINT);
+
+        assertThat(dtos.get(0).networkMode()).isEqualTo("host");
+        assertThat(dtos.get(1).networkMode()).isNull();
+        assertThat(JsonMapper.builder().build().writeValueAsString(dtos.getFirst())).doesNotContain("networkMode", "host");
     }
 
     @Test

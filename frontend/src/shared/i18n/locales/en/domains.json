@@ -318,5 +318,9 @@
   "removeErrors.alreadyRemoved": "The proxy was already removed.",
   "removeErrors.busy": "The proxy is being deployed right now. Wait until that has finished, then try again.",
   "removeErrors.stopFailed": "Docker could not stop the proxy, so it was not removed. Check that the environment is reachable and try again.",
-  "removeErrors.generic": "The proxy could not be removed. Try again."
+  "removeErrors.generic": "The proxy could not be removed. Try again.",
+  "networkMode.host": "Uses the host's network (network mode host), so it cannot be published through the proxy.",
+  "networkMode.none": "Has networking turned off (network mode none), so it cannot be published.",
+  "networkMode.container": "Shares another container's network (network mode service: or container:), so it cannot be published. Publish that other container instead.",
+  "networkMode.other": "Its network mode does not allow publishing it through the proxy."
 }

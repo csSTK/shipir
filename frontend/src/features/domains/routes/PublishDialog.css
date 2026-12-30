@@ -51,11 +51,18 @@
     background-color var(--duration-fast) var(--ease-out),
     border-color var(--duration-fast) var(--ease-out);
 }
-.publish__option:hover {
+.publish__option:hover:not(:has(.publish__radio:disabled)) {
   background: var(--color-surface-hover);
 }
-.publish__option:active {
+.publish__option:active:not(:has(.publish__radio:disabled)) {
   transform: scale(var(--press-scale));
+}
+.publish__option:has(.publish__radio:disabled),
+.publish__radio:disabled {
+  cursor: default;
+}
+.publish__option:has(.publish__radio:disabled) :is(.publish__option-name, .publish__option-meta, .publish__option-badges) {
+  opacity: var(--opacity-disabled);
 }
 .publish__option:has(.publish__radio:checked) {
   border-color: var(--color-accent);
@@ -88,6 +95,15 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+.publish__option-reason {
+  grid-column: 1 / -1;
+  font-size: var(--text-small-size);
+  overflow-wrap: anywhere;
+}
+.publish__locked-reason {
+  flex-basis: 100%;
+  margin: 0;
 }
 .publish__locked,
 .publish__port {

@@ -370,3 +370,36 @@ describe('PublishDialog prefill', () => {
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(`${R}/r1`, expect.objectContaining({ method: 'PUT', body: expect.objectContaining({ hostname: '*.example.com', certMode: 'CUSTOM' }) })))
   })
 })
+
+describe('containers that cannot join the proxy network', () => {
+  it.each([
+    ['host', /network mode host/],
+    ['none', /network mode none/],
+    ['container', /network mode service: or container:/],
+  ])('lists a %s container as not publishable and names its network mode', async (mode, reason) => {
+    candidates = [candidate({ containerName: 'plex', unsupportedNetworkMode: mode }), candidate({ unsupportedNetworkMode: null })]
+    renderList()
+    const dialog = await openPublish()
+    expect(await within(dialog).findByRole('radio', { name: /plex/ })).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: /web/ })).toBeEnabled()
+    expect(within(dialog).getByText(reason)).toBeInTheDocument()
+  })
+
+  it('names the network mode for a preselected container and does not let it be published', async () => {
+    candidates = [candidate({ unsupportedNetworkMode: 'host' })]
+    wrap(<PublishDialog hostId="h1" containerName="web" onClose={() => {}} />)
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/network mode host/)
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('names the network mode when the server refuses the publish', async () => {
+    renderList()
+    const dialog = await openPublish()
+    fireEvent.click(await within(dialog).findByRole('radio', { name: /web/ }))
+    type(within(dialog).getByLabelText('Domain'), 'x.example.com')
+    apiFetch.mockImplementation((_p: string, o?: { method?: string }) => (o?.method ? Promise.reject(new ApiError(409, 'x', 'CONTAINER_NETWORK_UNSUPPORTED', undefined, ['host'])) : Promise.resolve(candidates)))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    expect(await within(dialog).findByText(/network mode host/)).toBeInTheDocument()
+  })
+})

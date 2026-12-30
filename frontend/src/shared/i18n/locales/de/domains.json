@@ -318,5 +318,9 @@
   "removeErrors.alreadyRemoved": "Der Proxy wurde bereits entfernt.",
   "removeErrors.busy": "Der Proxy wird gerade bereitgestellt. Warte, bis das abgeschlossen ist, und versuche es dann erneut.",
   "removeErrors.stopFailed": "Docker konnte den Proxy nicht stoppen, er wurde daher nicht entfernt. Prüfe, ob die Umgebung erreichbar ist, und versuche es erneut.",
-  "removeErrors.generic": "Der Proxy konnte nicht entfernt werden. Versuche es erneut."
+  "removeErrors.generic": "Der Proxy konnte nicht entfernt werden. Versuche es erneut.",
+  "networkMode.host": "Nutzt das Netzwerk des Hosts (Netzwerkmodus host) und kann deshalb nicht über den Proxy veröffentlicht werden.",
+  "networkMode.none": "Hat kein Netzwerk (Netzwerkmodus none) und kann deshalb nicht veröffentlicht werden.",
+  "networkMode.container": "Teilt sich das Netzwerk eines anderen Containers (Netzwerkmodus service: oder container:) und kann deshalb nicht veröffentlicht werden. Veröffentliche stattdessen diesen anderen Container.",
+  "networkMode.other": "Der Netzwerkmodus erlaubt keine Veröffentlichung über den Proxy."
 }

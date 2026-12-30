@@ -27,7 +27,10 @@ export interface ProxyRoute {
   detached: boolean
 }
 
-/** A container that can be published. `suggestedPort` is set only when exactly one port is exposed. */
+/** Why a container can never join the proxy network: its network mode. */
+export type UnsupportedNetworkMode = 'host' | 'none' | 'container'
+
+/** A container offered for publishing. `suggestedPort` is set only when exactly one port is exposed. */
 export interface RouteCandidate {
   containerName: string
   image: string
@@ -35,6 +38,8 @@ export interface RouteCandidate {
   ports: number[]
   suggestedPort: number | null
   published: boolean
+  /** Set when the container cannot be published; `container` also covers Compose `network_mode: service:`. */
+  unsupportedNetworkMode?: UnsupportedNetworkMode | null
 }
 
 export type CertificateStatusName = 'ISSUED' | 'PENDING' | 'FAILED' | 'INTERNAL' | 'CUSTOM' | 'UNIDENTIFIED'

@@ -768,4 +768,90 @@ class ProxyRouteApiTest {
                 .andExpect(jsonPath("$.code").value("TLS_ERROR"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_routes", Integer.class)).isZero();
     }
+
+    private void networkMode(String id, String name, String mode) {
+        List<ContainerDto> list = new java.util.ArrayList<>(listed());
+        list.removeIf(c -> c.id().equals(id));
+        list.add(new ContainerDto(id, name, "img", "running", "Up", null, Instant.now(), List.of(), "shop", "svc",
+                null, null, mode));
+        when(containers.listContainers(any(), any())).thenReturn(list);
+        // no exposed port: the refusal must come before the port question
+        when(containers.inspect(any(), any(), eq(id))).thenReturn(new ContainerDetailsDto(id, name, "img", "running",
+                null, null, 0, null, List.of(), List.of(), false, false, List.of(), List.of(), Map.of(), List.of(),
+                List.of(), null, "shop", "svc"));
+    }
+
+    @Test
+    void publishingAContainerThatCannotJoinANetworkIs409StoresNothingAndTouchesNothing() throws Exception {
+        for (String[] c : new String[][]{{"host", "host"}, {"none", "none"}, {"container:abc123", "container"}}) {
+            networkMode("plex1", "plex", c[0]);
+
+            String response = mvc.perform(login("admin").write(post(url())).contentType(APPLICATION_JSON)
+                            .content(body("plex.example.com", "plex", "")))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("CONTAINER_NETWORK_UNSUPPORTED"))
+                    .andExpect(jsonPath("$.details[0]").value(c[1]))
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(response).doesNotContain("abc123");
+        }
+        verify(networks, never()).connectContainer(any(), any(), any(), any());
+        verify(sync, never()).sync(any());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_routes", Integer.class)).isZero();
+    }
+
+    @Test
+    void aContainerOnTheDefaultBridgeOrACustomNetworkCanBePublished() throws Exception {
+        networkMode("plex1", "plex", "bridge");
+        publish(login("admin"), body("plex.example.com", "plex", ",\"port\":32400"));
+        networkMode("app1", "app", "shop_default");
+        publish(login("admin"), body("app.example.com", "app", ",\"port\":80"));
+
+        verify(networks).connectContainer(any(), any(), eq(ProxySyncService.PROXY_NETWORK), eq("plex1"));
+        verify(networks).connectContainer(any(), any(), eq(ProxySyncService.PROXY_NETWORK), eq("app1"));
+    }
+
+    @Test
+    void movingARouteToAHostNetworkContainerIsRejectedAndKeepsTheRoute() throws Exception {
+        publish(login("admin"), body("shop.example.com", "shop-web-1", ""));
+        networkMode("plex1", "plex", "host");
+        org.mockito.Mockito.clearInvocations(networks, sync);
+
+        mvc.perform(login("admin").write(put(url() + "/" + routeId("shop.example.com"))).contentType(APPLICATION_JSON)
+                        .content(body("shop.example.com", "plex", ",\"port\":80")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONTAINER_NETWORK_UNSUPPORTED"));
+
+        verify(networks, never()).connectContainer(any(), any(), any(), any());
+        verify(sync, never()).sync(any());
+        assertThat(jdbc.queryForObject("SELECT container_name FROM proxy_routes", String.class)).isEqualTo("shop-web-1");
+    }
+
+    @Test
+    void candidatesMarkContainersThatCannotJoinANetworkWithoutNamingTheOtherContainer() throws Exception {
+        networkMode("plex1", "plex", "container:abc123");
+
+        String response = mvc.perform(get(url() + "/candidates").session(login("admin").session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.containerName == 'plex')].unsupportedNetworkMode").value("container"))
+                .andExpect(jsonPath("$[?(@.containerName == 'shop-web-1' && @.unsupportedNetworkMode == null)]")
+                        .isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(response).doesNotContain("abc123");
+    }
+
+    @Test
+    void aUserWithoutAccessToAHostNetworkContainerOnlyGetsNotFound() throws Exception {
+        grantDeployment("operator");
+        List<ContainerDto> list = new java.util.ArrayList<>(listed());
+        list.add(new ContainerDto("plex1", "plex", "img", "running", "Up", null, Instant.now(), List.of(), "other",
+                "svc", null, null, "host"));
+        when(containers.listContainers(any(), any())).thenReturn(list);
+
+        mvc.perform(login("operator").write(post(url())).contentType(APPLICATION_JSON)
+                        .content(body("plex.example.com", "plex", "")))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONTAINER_NOT_FOUND"));
+    }
 }

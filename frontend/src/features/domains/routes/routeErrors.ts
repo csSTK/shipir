@@ -1,5 +1,6 @@
 import i18n from 'i18next'
 import { ApiError } from '../../../shared/api/client.ts'
+import { describeNetworkMode } from './networkMode.ts'
 
 export type RouteErrorField = 'hostname' | 'container' | 'port' | 'form'
 
@@ -26,6 +27,8 @@ export function describeRouteError(error: unknown): RouteError {
       case 'INVALID_CONTAINER':
       case 'CONTAINER_NOT_FOUND':
         return { field: 'container', message: i18n.t('domains:routeErrors.invalidContainer') }
+      case 'CONTAINER_NETWORK_UNSUPPORTED':
+        return { field: 'container', message: describeNetworkMode(error.details?.[0]) }
       case 'INVALID_PORT':
         return { field: 'port', message: i18n.t('domains:routeErrors.invalidPort') }
       case 'PORT_REQUIRED': {
