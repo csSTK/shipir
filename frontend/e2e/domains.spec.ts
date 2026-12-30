@@ -111,3 +111,22 @@ test('a viewer sees a read-only explanation', async ({ page, api }) => {
   await expect(page.getByText(/Only administrators can set up/)).toBeVisible()
   await expect(page.getByRole('radio')).toHaveCount(0)
 })
+
+test('switching the environment drops the setup run of the previous one', async ({ page, api }) => {
+  signIn(api, 'ADMIN')
+  api.mock('GET', '/api/hosts/overview', { body: [host, { ...host, id: 'b', name: 'Staging' }] })
+  api.mock('GET', PATH, { body: { instance: null, setupBlockedReason: null } })
+  api.mock('POST', PATH, { status: 201, body: { instance, runId: 'dep-1' } })
+  api.mock('GET', '/api/hosts/b/proxy/managed', { body: { instance: null, setupBlockedReason: 'PORTS_IN_USE' } })
+  await mockBroker(page, (send) => send({ seq: 1, type: 'LINE', line: 'Container traefik Started' }))
+  await page.goto('/environments/a/domains')
+  await page.getByLabel('E-mail for Let’s Encrypt').fill('ops@example.com')
+  await page.getByRole('button', { name: 'Set up proxy' }).click()
+  await expect(page.getByRole('log', { name: 'Output lines' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Environment: Local' }).click()
+  await page.getByRole('menuitem', { name: 'Staging' }).click()
+
+  await expect(page.getByText(/port 80 or 443/i)).toBeVisible()
+  await expect(page.getByRole('log', { name: 'Output lines' })).toHaveCount(0)
+})

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
 import { DeploymentsPage } from './DeploymentsPage.tsx'
@@ -199,6 +199,32 @@ describe('DeploymentsPage', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Deploy shop' }))
     expect(await screen.findByRole('status')).toHaveTextContent('d-1')
+  })
+
+  it('drops the "started" notice after switching to another environment', async () => {
+    apiFetch.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === '/auth/me') return Promise.resolve(me('OPERATOR'))
+      if (init?.method === 'POST') return Promise.resolve({ runId: 'd-1', versionId: 'v1' })
+      if (path === '/hosts/h1/managed-deployments') return Promise.resolve([{ id: 'm1', name: 'shop', status: 'RUNNING', source: 'FILE', lastDeployedAt: null, createdAt: 'x' }])
+      return Promise.resolve([])
+    })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/environments/h1/deployments']}>
+          <Link to="/environments/h2/deployments">env two</Link>
+          <Routes>
+            <Route path="/environments/:id/deployments" element={<DeploymentsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy shop' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('d-1')
+
+    fireEvent.click(screen.getByRole('link', { name: 'env two' }))
+
+    expect(await screen.findByText('No deployments in this environment.')).toBeInTheDocument()
+    expect(screen.queryByText(/d-1/)).not.toBeInTheDocument()
   })
 
   it('creates a deployment and opens its detail page', async () => {

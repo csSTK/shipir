@@ -34,8 +34,13 @@ const isSystem = (r: Row) => !!(r.managed?.systemManaged || r.live?.systemManage
 
 /** `/environments/:id/deployments`: Compose projects of one environment, plus managed deployments. */
 export function DeploymentsPage() {
-  const { t } = useTranslation('deployments')
   const { id = '' } = useParams()
+  // Keyed by environment: notices and open dialogs never carry over to another one.
+  return <EnvironmentDeployments key={id} id={id} />
+}
+
+function EnvironmentDeployments({ id }: { id: string }) {
+  const { t } = useTranslation('deployments')
   const navigate = useNavigate()
   const { data: user } = useCurrentUser()
   const canWrite = user?.role === 'ADMIN' || user?.role === 'OPERATOR'

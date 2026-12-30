@@ -91,8 +91,13 @@ function Ready({ instance, hostId, isAdmin, canPublish }: { instance: ProxyInsta
 
 /** `/environments/:id/domains`: set up the managed reverse proxy and (later) publish containers on domains. */
 export function DomainsPage() {
-  const { t } = useTranslation('domains')
   const { id = '' } = useParams()
+  // Keyed by environment: the setup run, typed credentials and other view state never carry over to another one.
+  return <EnvironmentDomains key={id} id={id} />
+}
+
+function EnvironmentDomains({ id }: { id: string }) {
+  const { t } = useTranslation('domains')
   const { data: user } = useCurrentUser()
   const proxy = useManagedProxy(id)
   const { data, isPending, refetch } = proxy

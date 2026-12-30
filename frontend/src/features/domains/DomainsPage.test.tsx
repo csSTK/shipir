@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
 import { ENV_RESOURCES } from '../hosts/resources.ts'
@@ -311,6 +311,65 @@ describe('DomainsPage', () => {
       renderPage()
       await screen.findByText('Set up the reverse proxy')
       expect(screen.queryByRole('switch', { name: 'Advanced mode' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('switching the environment', () => {
+    /** Serves two environments and renders a link to each next to the page, as the environment switcher would. */
+    function renderTwo(proxies: Record<string, unknown>) {
+      apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+        if (path === '/auth/me') return Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false })
+        if (options?.method === 'POST') return Promise.resolve({ instance, runId: 'run-h1' })
+        const [, host, rest] = /^\/hosts\/(h\d)\/proxy\/(.+)$/.exec(path) ?? []
+        if (rest === 'managed') return Promise.resolve({ instance: proxies[host], setupBlockedReason: null })
+        if (rest === 'certificates' || rest === 'routes' || rest === 'routes/status') return Promise.resolve([])
+        return Promise.reject(new Error(`unexpected ${path}`))
+      })
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter initialEntries={['/environments/h1/domains']}>
+            <Link to="/environments/h1/domains">env one</Link>
+            <Link to="/environments/h2/domains">env two</Link>
+            <Routes>
+              <Route path="/environments/:id/domains" element={<DomainsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+    }
+
+    it('drops the setup run of the previous environment and shows the new setup card', async () => {
+      renderTwo({ h1: null, h2: null })
+      fireEvent.change(await screen.findByLabelText('E-mail for Let’s Encrypt'), { target: { value: 'ops@example.com' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
+      expect(await screen.findByText('output of run run-h1')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('link', { name: 'env two' }))
+
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+      expect(screen.queryByText('output of run run-h1')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('E-mail for Let’s Encrypt')).toHaveValue('')
+    })
+
+    it('empties typed certificate mode, DNS provider and credentials when both proxies are cached', async () => {
+      localStorage.setItem('shipir.domains.advanced.u', '1')
+      renderTwo({ h1: instance, h2: instance })
+      await screen.findByRole('heading', { name: 'Proxy settings' })
+      fireEvent.click(screen.getByRole('link', { name: 'env two' }))
+      await screen.findByRole('heading', { name: 'Proxy settings' })
+      fireEvent.click(screen.getByRole('link', { name: 'env one' }))
+
+      fireEvent.change(await screen.findByLabelText('Default certificate'), { target: { value: 'INTERNAL' } })
+      fireEvent.change(screen.getByLabelText('DNS provider'), { target: { value: 'cloudflare' } })
+      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'CF_DNS_API_TOKEN' } })
+      fireEvent.change(screen.getByLabelText('Variable value'), { target: { value: 'secret-of-h1' } })
+
+      fireEvent.click(screen.getByRole('link', { name: 'env two' }))
+
+      expect(screen.getByLabelText('Default certificate')).toHaveValue('ACME_HTTP')
+      expect(screen.getByLabelText('DNS provider')).toHaveValue('')
+      expect(screen.getByLabelText('Variable name')).toHaveValue('')
+      expect(screen.getByLabelText('Variable value')).toHaveValue('')
     })
   })
 })
