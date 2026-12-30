@@ -78,5 +78,11 @@
   "StoredBackupsDialog.restoredNameIntoVolume": "Restored {{name}} into {{volume}}.",
   "BackupSchedulesDialog.deleteScheduleForVolumenameQuestion": "Delete schedule for {{volumeName}}?",
   "BackupSchedulesDialog.theScheduleAndAllItsStoredBackups": "The schedule and all its stored backups are deleted. This cannot be undone.",
-  "BackupSchedulesDialog.delete": "Delete"
+  "BackupSchedulesDialog.delete": "Delete",
+  "BackupSchedulesDialog.editScheduleForVolumename": "Edit schedule for {{volumeName}}",
+  "BackupSchedulesDialog.save": "Save",
+  "BackupSchedulesDialog.cancel": "Cancel",
+  "BackupSchedulesDialog.aLowerNumberDeletesOlderBackups": "A lower number deletes older backups only at the next run.",
+  "BackupSchedulesDialog.scheduleForVolumenameUpdated": "Schedule for {{volumeName}} updated.",
+  "backup.onlyAnAdministratorMayDo": "Only an administrator may do this."
 }

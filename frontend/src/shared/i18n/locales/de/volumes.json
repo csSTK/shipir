@@ -78,5 +78,11 @@
   "StoredBackupsDialog.restoredNameIntoVolume": "{{name}} in {{volume}} wiederhergestellt.",
   "BackupSchedulesDialog.deleteScheduleForVolumenameQuestion": "Zeitplan für {{volumeName}} löschen?",
   "BackupSchedulesDialog.theScheduleAndAllItsStoredBackups": "Der Zeitplan und alle zugehörigen gespeicherten Backups werden gelöscht. Das lässt sich nicht rückgängig machen.",
-  "BackupSchedulesDialog.delete": "Löschen"
+  "BackupSchedulesDialog.delete": "Löschen",
+  "BackupSchedulesDialog.editScheduleForVolumename": "Zeitplan für {{volumeName}} bearbeiten",
+  "BackupSchedulesDialog.save": "Speichern",
+  "BackupSchedulesDialog.cancel": "Abbrechen",
+  "BackupSchedulesDialog.aLowerNumberDeletesOlderBackups": "Bei einer kleineren Zahl werden ältere Backups erst beim nächsten Lauf gelöscht.",
+  "BackupSchedulesDialog.scheduleForVolumenameUpdated": "Zeitplan für {{volumeName}} aktualisiert.",
+  "backup.onlyAnAdministratorMayDo": "Das darf nur ein Administrator."
 }

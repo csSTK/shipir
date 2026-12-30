@@ -18,17 +18,29 @@
 }
 .vbackup__item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background: var(--color-surface-sunken);
 }
+.vbackup__edit {
+  flex: 1;
+  min-width: 0;
+}
 .vbackup__item-text {
   display: flex;
-  flex: 1;
+  /* the basis is the room the name keeps before the badge and actions move to the next line */
+  flex: 1 1 calc(var(--space-8) * 2);
   flex-direction: column;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vbackup__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
 }
 .vbackup__badge {
   display: inline-flex;

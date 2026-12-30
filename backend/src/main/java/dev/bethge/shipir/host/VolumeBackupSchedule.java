@@ -67,6 +67,19 @@ public class VolumeBackupSchedule {
         this.nextRunAt = now.plus(Duration.ofHours(intervalHours));
     }
 
+    /**
+     * New interval and retention. The next run moves to one new interval after the last one, or to {@code now} if that
+     * has passed (one run is due then, missed ones are not caught up). A schedule that never ran keeps its next run.
+     */
+    void edit(int intervalHours, int keepCount, Instant now) {
+        this.intervalHours = intervalHours;
+        this.keepCount = keepCount;
+        if (lastRunAt != null) {
+            Instant next = lastRunAt.plus(Duration.ofHours(intervalHours));
+            this.nextRunAt = next.isBefore(now) ? now : next;
+        }
+    }
+
     public UUID getId() {
         return id;
     }

@@ -147,6 +147,55 @@ test('operator restores a stored scheduled backup into a volume in use only afte
   expect(calls.at(-1)).toContain('confirm=true')
 })
 
+test('operator edits a schedule in place, and sees a refused edit', async ({ page, api }) => {
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('GET', '/api/hosts/a/volume-backup-schedules', { body: [schedule] })
+  api.mock('PUT', '/api/hosts/a/volume-backup-schedules/s1', { body: { ...schedule, intervalHours: 12 } })
+  await page.goto('/environments/a/volumes')
+  await page.getByRole('button', { name: 'Backup schedules' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Backup schedules' })
+  const edit = dialog.getByRole('button', { name: 'Edit schedule for cache' })
+  await edit.click()
+  const form = dialog.getByRole('form', { name: 'Edit schedule for cache' })
+  await expect(form.getByLabel('Interval (hours)')).toBeFocused()
+  await expect(form).toContainText('only at the next run')
+  await form.getByLabel('Interval (hours)').fill('12')
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/volume-backup-schedules/s1'))
+  await form.getByRole('button', { name: 'Save' }).click()
+  expect((await request).postDataJSON()).toEqual({ intervalHours: 12, keepCount: 7 })
+  await expect(dialog.getByRole('status')).toHaveText('Schedule for cache updated.')
+  await expect(edit).toBeFocused()
+
+  api.mock('PUT', '/api/hosts/a/volume-backup-schedules/s1', { status: 403, body: { code: 'ADMIN_REQUIRED' } })
+  await edit.click()
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form.getByRole('alert')).toContainText('Only an administrator may do this.')
+})
+
+test('a schedule row wraps on a narrow screen instead of pushing its actions out', async ({ page, api }) => {
+  await page.setViewportSize({ width: 375, height: 700 })
+  const volumeName = 'postgres-data-production'
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('GET', '/api/hosts/a/volume-backup-schedules', { body: [{ ...schedule, volumeName }] })
+  await page.goto('/environments/a/volumes')
+  await page.getByRole('button', { name: 'Backup schedules' }).click()
+  const row = page.getByRole('dialog', { name: 'Backup schedules' }).getByRole('listitem')
+  const name = row.getByText(volumeName)
+  await expect(name).toBeVisible()
+  const actions = ['Edit schedule for', 'Stored backups of', 'Delete schedule for'].map((action) =>
+    row.getByRole('button', { name: `${action} ${volumeName}` }),
+  )
+  for (const action of actions) await expect(action).toBeInViewport({ ratio: 1 })
+  // the name keeps its own room: no action is drawn over it
+  await expect
+    .poll(async () => {
+      const text = (await name.boundingBox())!
+      const boxes = await Promise.all(actions.map(async (action) => (await action.boundingBox())!))
+      return boxes.filter((b) => b.x < text.x + text.width && text.x < b.x + b.width && b.y < text.y + text.height && text.y < b.y + b.height).length
+    })
+    .toBe(0)
+})
+
 test('viewer gets no backup actions', async ({ page, api }) => {
   api.mock('GET', '/api/auth/me', as('VIEWER'))
   await page.goto('/environments/a/volumes')

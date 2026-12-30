@@ -79,6 +79,7 @@ const ERRORS: Record<string, string> = {
   get INVALID_SCHEDULE() { return i18n.t('volumes:backup.theScheduleIsNotValid') },
   get SCHEDULE_NOT_FOUND() { return i18n.t('volumes:backup.thisScheduleNoLongerExists') },
   get FORBIDDEN() { return i18n.t('volumes:backup.youAreNotAllowedTo') },
+  get ADMIN_REQUIRED() { return i18n.t('volumes:backup.onlyAnAdministratorMayDo') },
   get UNREACHABLE() { return i18n.t('volumes:backup.couldNotReachTheDocker') },
   get TIMEOUT() { return i18n.t('volumes:backup.theConnectionToTheDocker') },
 }
@@ -108,6 +109,16 @@ export function useCreateSchedule(hostId: string) {
   return useMutation({
     mutationFn: (body: ScheduleRequest) => apiFetch<BackupSchedule>(schedulesPath(hostId), { method: 'POST', body }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['hosts', hostId, 'volume-backup-schedules'] }),
+  })
+}
+
+export function useUpdateSchedule(hostId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, ...body }: Omit<ScheduleRequest, 'volumeName'> & { id: string }) =>
+      apiFetch<BackupSchedule>(`${schedulesPath(hostId)}/${id}`, { method: 'PUT', body }),
+    // also after a failure: a schedule that is gone must leave the list
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['hosts', hostId, 'volume-backup-schedules'] }),
   })
 }
 

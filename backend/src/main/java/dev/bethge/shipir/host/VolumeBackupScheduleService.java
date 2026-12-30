@@ -4,6 +4,7 @@ import dev.bethge.shipir.audit.Auditable;
 import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.host.dto.VolumeBackupScheduleRequest;
 import dev.bethge.shipir.host.dto.VolumeBackupScheduleResponse;
+import dev.bethge.shipir.host.dto.VolumeBackupScheduleUpdateRequest;
 import dev.bethge.shipir.permission.CurrentAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,7 +13,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -20,7 +23,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** Create, list and delete volume backup schedules (host-level OPERATE); the scheduler records runs via {@link #recordRun}. */
+/** Create, list, edit and delete volume backup schedules (host-level OPERATE); the scheduler records runs via {@link #recordRun}. */
 @Service
 public class VolumeBackupScheduleService {
 
@@ -35,10 +38,12 @@ public class VolumeBackupScheduleService {
     private final Clock clock;
     private final VolumeBackupStore store;
     private final SystemManagedGuard systemManaged;
+    private final TransactionTemplate tx;
 
     VolumeBackupScheduleService(VolumeBackupScheduleRepository schedules, DockerHostRepository hosts, UserRepository users,
                                 CurrentAccess access, Clock clock, VolumeBackupStore store,
-                                SystemManagedGuard systemManaged) {
+                                SystemManagedGuard systemManaged, PlatformTransactionManager transactionManager) {
+        this.tx = new TransactionTemplate(transactionManager);
         this.systemManaged = systemManaged;
         this.schedules = schedules;
         this.hosts = hosts;
@@ -63,10 +68,7 @@ public class VolumeBackupScheduleService {
             details = "{'intervalHours': #request.intervalHours(), 'keepCount': #request.keepCount()}")
     public VolumeBackupScheduleResponse create(UUID hostId, VolumeBackupScheduleRequest request) {
         requireOperate(hostId);
-        List<String> violations = validate(request);
-        if (!violations.isEmpty()) {
-            throw new HostException(HttpStatus.BAD_REQUEST, "INVALID_SCHEDULE", "Invalid backup schedule", violations);
-        }
+        requireValid(validate(request));
         systemManaged.requireNotSystemManagedVolume(hostId, request.volumeName());
         systemManaged.requireNoHostAccessVolume(hostId, request.volumeName());
         if (schedules.existsByHostIdAndVolumeName(hostId, request.volumeName())) {
@@ -81,15 +83,38 @@ public class VolumeBackupScheduleService {
         }
     }
 
+    /**
+     * Changes interval and retention; id, volume and stored archives stay (a lower keep count prunes at the next run).
+     * Guarded like create and delete, on the stored volume. A run in progress finishes and records its result.
+     */
+    @Auditable(action = "VOLUME_BACKUP_SCHEDULE_UPDATE", targetType = "VOLUME_BACKUP_SCHEDULE", targetId = "#scheduleId",
+            details = "{'intervalHours': #request.intervalHours(), 'keepCount': #request.keepCount()}")
+    public VolumeBackupScheduleResponse update(UUID hostId, UUID scheduleId, VolumeBackupScheduleUpdateRequest request) {
+        requireOperate(hostId);
+        List<String> violations = new ArrayList<>();
+        validateTiming(request.intervalHours(), request.keepCount(), violations);
+        requireValid(violations);
+        String volume = schedules.findVolumeName(scheduleId, hostId)
+                .orElseThrow(VolumeBackupScheduleService::scheduleNotFound);
+        systemManaged.requireNotSystemManagedVolume(hostId, volume);
+        systemManaged.requireNoHostAccessVolume(hostId, volume);
+        requireNoAdminOnlyArchives(hostId, volume); // a lower keep count would delete them at the next run
+        // Own transaction after the checks, so that no row lock is held while Docker is asked.
+        return tx.execute(status -> {
+            VolumeBackupSchedule schedule = schedules.lockById(scheduleId)
+                    .orElseThrow(VolumeBackupScheduleService::scheduleNotFound);
+            schedule.edit(request.intervalHours(), request.keepCount(), clock.instant());
+            return toResponse(schedule);
+        });
+    }
+
     @Auditable(action = "VOLUME_BACKUP_SCHEDULE_DELETE", targetType = "VOLUME_BACKUP_SCHEDULE", targetId = "#scheduleId")
     public void delete(UUID hostId, UUID scheduleId) {
         requireOperate(hostId);
-        VolumeBackupSchedule schedule = schedules.findByIdAndHostId(scheduleId, hostId).orElseThrow(
-                () -> new HostException(HttpStatus.NOT_FOUND, "SCHEDULE_NOT_FOUND", "Backup schedule not found"));
+        VolumeBackupSchedule schedule = schedules.findByIdAndHostId(scheduleId, hostId)
+                .orElseThrow(VolumeBackupScheduleService::scheduleNotFound);
         systemManaged.requireNotSystemManagedVolume(hostId, schedule.getVolumeName());
-        if (!access.isAdmin()) {
-            requireNoAdminOnlyArchives(hostId, schedule.getVolumeName());
-        }
+        requireNoAdminOnlyArchives(hostId, schedule.getVolumeName());
         schedules.delete(schedule);
         // Row first, files after and best-effort: a failing file delete must not keep a schedule the user removed
         // (it would keep running). Leftover archives are logged. One schedule per (host, volume) is enforced by a
@@ -102,21 +127,34 @@ public class VolumeBackupScheduleService {
         }
     }
 
-    /** 403 when deleting the schedule would delete archives that are ADMIN only (older ones are marked first). */
+    /** 403 for a non-ADMIN when the volume has archives that are ADMIN only (older ones are marked first). */
     private void requireNoAdminOnlyArchives(UUID hostId, String volume) {
+        if (access.isAdmin()) {
+            return;
+        }
         if (!store.list(hostId, volume).isEmpty() && systemManaged.volumeReachesHost(hostId, volume)) {
             store.markAdminOnly(hostId, volume);
         }
         if (store.list(hostId, volume).stream().anyMatch(b -> VolumeBackupStore.isAdminOnly(b.name()))) {
             throw new HostException(HttpStatus.FORBIDDEN, "ADMIN_REQUIRED",
-                    "The schedule has backups of a volume that reaches the host; only the ADMIN role may delete it");
+                    "The schedule has backups of a volume that reaches the host; only the ADMIN role may change or delete it");
         }
     }
 
     /** Stores the outcome of a run and plans the next one; a schedule deleted meanwhile is ignored. */
     @Transactional
     public void recordRun(UUID scheduleId, boolean success) {
-        schedules.findById(scheduleId).ifPresent(s -> s.recordRun(success, clock.instant()));
+        schedules.lockById(scheduleId).ifPresent(s -> s.recordRun(success, clock.instant()));
+    }
+
+    private static HostException scheduleNotFound() {
+        return new HostException(HttpStatus.NOT_FOUND, "SCHEDULE_NOT_FOUND", "Backup schedule not found");
+    }
+
+    private static void requireValid(List<String> violations) {
+        if (!violations.isEmpty()) {
+            throw new HostException(HttpStatus.BAD_REQUEST, "INVALID_SCHEDULE", "Invalid backup schedule", violations);
+        }
     }
 
     private static List<String> validate(VolumeBackupScheduleRequest r) {
@@ -130,13 +168,17 @@ public class VolumeBackupScheduleService {
         } catch (HostException e) {
             violations.add("volumeName: not a valid volume name");
         }
-        if (r.intervalHours() == null || r.intervalHours() < 1 || r.intervalHours() > 8760) {
+        validateTiming(r.intervalHours(), r.keepCount(), violations);
+        return violations;
+    }
+
+    private static void validateTiming(Integer intervalHours, Integer keepCount, List<String> violations) {
+        if (intervalHours == null || intervalHours < 1 || intervalHours > 8760) {
             violations.add("intervalHours: must be between 1 and 8760");
         }
-        if (r.keepCount() == null || r.keepCount() < 1 || r.keepCount() > 100) {
+        if (keepCount == null || keepCount < 1 || keepCount > 100) {
             violations.add("keepCount: must be between 1 and 100");
         }
-        return violations;
     }
 
     private static String currentUsername() {

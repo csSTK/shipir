@@ -275,6 +275,116 @@ describe('BackupSchedulesDialog', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  async function startEditing() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit schedule for pgdata' }))
+    return screen.findByRole('form', { name: 'Edit schedule for pgdata' })
+  }
+  const putCalls = () => apiFetch.mock.calls.filter(([, init]) => init?.method === 'PUT')
+
+  it('edits a schedule in its row, prefilled and focused, and says when older backups go', async () => {
+    setup()
+    const form = await startEditing()
+    expect(within(form).getByLabelText('Interval (hours)')).toHaveValue(24)
+    expect(within(form).getByLabelText('Interval (hours)')).toHaveFocus()
+    expect(within(form).getByLabelText('Keep newest')).toHaveValue(7)
+    expect(within(form).getByLabelText('Keep newest')).toHaveAccessibleDescription(
+      'A lower number deletes older backups only at the next run.',
+    )
+  })
+
+  it('saves interval and keep count, announces it and returns focus to Edit', async () => {
+    setup()
+    const form = await startEditing()
+    fireEvent.change(within(form).getByLabelText('Interval (hours)'), { target: { value: '12' } })
+    fireEvent.change(within(form).getByLabelText('Keep newest'), { target: { value: '3' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Edit schedule for pgdata' })).toBeNull())
+    expect(putCalls()).toEqual([
+      ['/hosts/h1/volume-backup-schedules/s1', { method: 'PUT', body: { intervalHours: 12, keepCount: 3 } }],
+    ])
+    expect(screen.getByRole('status')).toHaveTextContent('Schedule for pgdata updated.')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit schedule for pgdata' })).toHaveFocus())
+  })
+
+  it('leaves the schedule alone when editing is cancelled and returns focus to Edit', async () => {
+    setup()
+    const form = await startEditing()
+    fireEvent.change(within(form).getByLabelText('Keep newest'), { target: { value: '1' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('form', { name: 'Edit schedule for pgdata' })).toBeNull()
+    expect(screen.getByRole('listitem')).toHaveTextContent('keep 7')
+    expect(putCalls()).toHaveLength(0)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit schedule for pgdata' })).toHaveFocus())
+  })
+
+  it('does not send out-of-range values when editing', async () => {
+    setup()
+    const form = await startEditing()
+    fireEvent.change(within(form).getByLabelText('Interval (hours)'), { target: { value: '0' } })
+    fireEvent.change(within(form).getByLabelText('Keep newest'), { target: { value: '101' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(within(form).getByText('Enter 1 to 8760 hours.')).toBeInTheDocument()
+    expect(within(form).getByText('Enter 1 to 100 backups.')).toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
+  })
+
+  it('shows a refused edit in the row and keeps the form open', async () => {
+    setup()
+    const form = await startEditing()
+    apiFetch.mockImplementation((_p: string, init?: { method?: string }) =>
+      init?.method === 'PUT' ? Promise.reject(new ApiError(403, '{}', 'ADMIN_REQUIRED')) : Promise.resolve([schedule()]),
+    )
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Only an administrator may do this.')
+    await waitFor(() => expect(within(form).getByLabelText('Interval (hours)')).toHaveFocus())
+  })
+
+  it('says so when the edited schedule no longer exists', async () => {
+    setup()
+    const form = await startEditing()
+    apiFetch.mockImplementation((_p: string, init?: { method?: string }) =>
+      init?.method === 'PUT' ? Promise.reject(new ApiError(404, '{}', 'SCHEDULE_NOT_FOUND')) : Promise.resolve([]),
+    )
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('No schedules yet.')).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('This schedule no longer exists.')
+    expect(alert).toHaveFocus()
+  })
+
+  it('keeps a pending save on screen until it is answered, so a refusal is not lost', async () => {
+    mockApi([schedule(), schedule({ id: 's2', volumeName: 'cache' })])
+    const onClose = vi.fn()
+    render(wrap(<BackupSchedulesDialog hostId="h1" volumes={volumes} initialVolume="cache" onClose={onClose} />))
+    const form = await startEditing()
+    let refuse: (error: Error) => void = () => {}
+    apiFetch.mockImplementation((_p: string, init?: { method?: string }) =>
+      init?.method === 'PUT'
+        ? new Promise((_resolve, reject) => (refuse = reject))
+        : Promise.resolve([schedule(), schedule({ id: 's2', volumeName: 'cache' })]),
+    )
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(putCalls()).toHaveLength(1))
+
+    const otherEdit = screen.getByRole('button', { name: 'Edit schedule for cache' })
+    expect(otherEdit).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(otherEdit)
+    expect(screen.queryByRole('form', { name: 'Edit schedule for cache' })).toBeNull()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    const dialog = screen.getByRole('dialog', { name: 'Backup schedules' })
+    for (const button of within(dialog).getAllByRole('button', { name: 'Close' })) {
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+    }
+    expect(onClose).not.toHaveBeenCalled()
+
+    refuse(new ApiError(403, '{}', 'FORBIDDEN'))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('You are not allowed to do this.')
+    expect(otherEdit).not.toHaveAttribute('aria-disabled')
+    fireEvent.keyDown(within(form).getByLabelText('Interval (hours)'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalled()
+  })
+
   const deleteCalls = () => apiFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')
 
   it('asks before deleting a schedule and says its stored backups go too', async () => {

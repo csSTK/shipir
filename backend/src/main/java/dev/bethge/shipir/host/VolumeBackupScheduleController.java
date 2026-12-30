@@ -2,11 +2,13 @@ package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.host.dto.VolumeBackupScheduleRequest;
 import dev.bethge.shipir.host.dto.VolumeBackupScheduleResponse;
+import dev.bethge.shipir.host.dto.VolumeBackupScheduleUpdateRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -35,6 +37,12 @@ class VolumeBackupScheduleController {
     @ResponseStatus(HttpStatus.CREATED)
     VolumeBackupScheduleResponse create(@PathVariable UUID hostId, @RequestBody VolumeBackupScheduleRequest request) {
         return service.create(hostId, request);
+    }
+
+    @PutMapping("/{scheduleId}")
+    VolumeBackupScheduleResponse update(@PathVariable UUID hostId, @PathVariable UUID scheduleId,
+                                        @RequestBody VolumeBackupScheduleUpdateRequest request) {
+        return service.update(hostId, scheduleId, request);
     }
 
     @DeleteMapping("/{scheduleId}")

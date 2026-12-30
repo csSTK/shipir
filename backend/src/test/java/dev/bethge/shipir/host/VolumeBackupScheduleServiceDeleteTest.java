@@ -4,6 +4,7 @@ import dev.bethge.shipir.auth.UserRepository;
 import dev.bethge.shipir.permission.CurrentAccess;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -39,7 +40,7 @@ class VolumeBackupScheduleServiceDeleteTest {
     @BeforeEach
     void setUp() {
         service = new VolumeBackupScheduleService(schedules, hosts, mock(UserRepository.class), access, Clock.systemUTC(), store,
-                mock(SystemManagedGuard.class));
+                mock(SystemManagedGuard.class), mock(PlatformTransactionManager.class));
         when(hosts.existsById(hostId)).thenReturn(true);
         when(access.canView(hostId)).thenReturn(true);
         when(access.canOperate(hostId)).thenReturn(true);
