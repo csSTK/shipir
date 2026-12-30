@@ -111,3 +111,83 @@ describe('LogView autoscroll at the buffer cap', () => {
     expect(log.scrollTop).toBe(1100)
   })
 })
+
+describe('LogView scrolling to the active match', () => {
+  const scrollIntoView = vi.fn()
+  beforeEach(() => {
+    scrollIntoView.mockClear()
+    Element.prototype.scrollIntoView = scrollIntoView
+  })
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  const line = (seq: number, text: string): LogLine => ({ seq, stream: 'STDOUT', text })
+  const errors = [line(0, 'error one'), line(1, 'ok'), line(2, 'error two')]
+
+  it('does not scroll back to the match when a new matching line arrives', () => {
+    const rerender = view(errors)
+    search('error')
+    scrollIntoView.mockClear()
+    rerender([...errors, line(3, 'error three')])
+    expect(screen.getByText('1 of 3')).toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('scrolls to the match when the query changes', () => {
+    view(errors)
+    search('error')
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    search('error two')
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
+  })
+
+  it('scrolls when the user presses next or previous', () => {
+    view(errors)
+    search('error')
+    scrollIntoView.mockClear()
+    fireEvent.click(screen.getByLabelText('Next match'))
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByLabelText('Previous match'))
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
+  })
+
+  it('scrolls back to the only match when the user presses next', () => {
+    view([line(0, 'error one')])
+    search('error')
+    scrollIntoView.mockClear()
+    fireEvent.click(screen.getByLabelText('Next match'))
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it('scrolls once to the first match that arrives after the query was typed', () => {
+    const lines = [line(0, 'ok')]
+    const rerender = view(lines)
+    search('error')
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    const first = [...lines, line(1, 'error one')]
+    rerender(first)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    rerender([...first, line(2, 'error two')])
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not jump to a late first match after the user chose to jump to the latest line', () => {
+    const lines = [line(0, 'ok')]
+    const rerender = view(lines)
+    search('error')
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }))
+    rerender([...lines, line(1, 'error one')])
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('does not scroll when old lines are trimmed while a match is active', () => {
+    const rerender = view(errors)
+    search('error')
+    fireEvent.click(screen.getByLabelText('Next match'))
+    scrollIntoView.mockClear()
+    rerender(errors.slice(1))
+    expect(screen.getByText('1 of 1')).toBeInTheDocument()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+})

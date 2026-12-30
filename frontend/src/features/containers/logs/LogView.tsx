@@ -82,15 +82,25 @@ export function LogView({ lines, label, emptyText, truncated = false, services, 
     return () => el.removeEventListener('scroll', onScroll)
   }, [])
 
+  // Scroll to the active match only on request (new query or stepping), never because lines arrive or are trimmed.
+  // A request without any match yet stays pending until the first one arrives.
+  const scrollPending = useRef(false)
+  const [stepCount, setStepCount] = useState(0) // a step must scroll even when `current` stays the same (single match)
   useEffect(() => {
-    if (total === 0) return
+    scrollPending.current = true
+  }, [query])
+  useEffect(() => {
+    if (!scrollPending.current || total === 0) return
+    scrollPending.current = false
     logRef.current?.querySelector('mark[data-active="true"]')?.scrollIntoView?.({ block: 'nearest' })
-  }, [current, total, query])
+  }, [query, stepCount, current, total])
 
   const step = (delta: number) => {
     if (total === 0) return
     setFollow(false)
     setActive((current + delta + total) % total)
+    scrollPending.current = true
+    setStepCount((n) => n + 1)
   }
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -105,6 +115,7 @@ export function LogView({ lines, label, emptyText, truncated = false, services, 
   const jumpToLatest = () => {
     const el = logRef.current
     if (el) el.scrollTop = el.scrollHeight
+    scrollPending.current = false
     setFollow(true)
   }
   const toggleService = (service: string) =>
