@@ -48,6 +48,11 @@ final class RawStompClient {
         send("SUBSCRIBE\nid:s\ndestination:" + destination + "\ntail:" + tail + "\n\n\0");
     }
 
+    /** A client SEND, e.g. keystrokes; writing does not need the server's frames to be read. */
+    void sendTo(String destination, String body) throws IOException {
+        send("SEND\ndestination:" + destination + "\n\n" + body + "\0");
+    }
+
     private static String header(InputStream in) throws IOException {
         StringBuilder header = new StringBuilder();
         while (!header.toString().endsWith("\r\n\r\n")) {

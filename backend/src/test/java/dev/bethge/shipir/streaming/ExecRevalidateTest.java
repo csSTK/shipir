@@ -44,7 +44,7 @@ class ExecRevalidateTest {
     private final ExecSessionHandler handler = new ExecSessionHandler(exec, hosts, mock(HostEndpointResolver.class),
             mock(UserRepository.class), access, mock(ContainerService.class),
             mock(ManagedDeploymentLookup.class), mock(StompFrameSender.class), mock(AuditService.class),
-            new ExecProperties(Duration.ofMinutes(15), 5, 1024, 1024, Duration.ofSeconds(10), false),
+            new ExecProperties(Duration.ofMinutes(15), 5, 1024, 1024, Duration.ofSeconds(10), false, 1024),
             JsonMapper.builder().build(), Clock.systemUTC(), sessionRegistry);
 
     @BeforeEach
@@ -149,7 +149,7 @@ class ExecRevalidateTest {
         return new ExecSessionHandler(exec, hosts, mock(HostEndpointResolver.class), mock(UserRepository.class),
                 access, containers, mock(ManagedDeploymentLookup.class), mock(StompFrameSender.class),
                 mock(AuditService.class),
-                new ExecProperties(Duration.ofMinutes(15), 5, 1024, 1024, Duration.ofSeconds(10), operatorEnabled),
+                new ExecProperties(Duration.ofMinutes(15), 5, 1024, 1024, Duration.ofSeconds(10), operatorEnabled, 1024),
                 JsonMapper.builder().build(), Clock.systemUTC(), sessionRegistry);
     }
 

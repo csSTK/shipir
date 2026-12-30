@@ -129,6 +129,40 @@ class ExecServiceIntegrationTest {
         handle.write(bytes("ignored\n")); // no exception after close
     }
 
+    /** A consumer that holds the output thread back (a slow browser) must not hold back the keystrokes. */
+    @Test
+    void ctrlCReachesTheProcessWhileTheOutputConsumerIsBlocked() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Output out = new Output();
+        try (ExecHandle handle = service.open(hostId, endpoint, id, List.of("sh"), 80, 24, chunk -> {
+            out.accept(chunk);
+            if (out.text().contains("y\r\ny\r\n")) {
+                blocked.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        })) {
+            handle.write(bytes("yes\n"));
+            assertThat(blocked.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(countProcesses("yes")).isEqualTo(1);
+
+            handle.write(new byte[]{0x03});
+
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (countProcesses("yes") > 0 && System.currentTimeMillis() < deadline) Thread.sleep(200);
+            assertThat(countProcesses("yes")).as("interrupted while nobody reads").isZero();
+            release.countDown();
+            handle.write(bytes("echo after-$((20+22))\n"));
+            assertThat(out.awaitContains("after-42", 20_000)).isTrue();
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test
     void processExitEndsTheSession() throws Exception {
         CountDownLatch ended = new CountDownLatch(1);

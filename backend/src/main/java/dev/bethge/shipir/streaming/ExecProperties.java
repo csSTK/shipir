@@ -19,7 +19,12 @@ public record ExecProperties(
         /** How often idle and abandoned consoles are looked for. */
         @DefaultValue("10s") Duration sweepInterval,
         /** Lets OPERATORs with an OPERATE grant (host or owning deployment) open consoles; ADMINs always may. */
-        @DefaultValue("false") boolean operatorEnabled) {
+        @DefaultValue("false") boolean operatorEnabled,
+        /**
+         * Output of one console that may be on its way to the client (encoded bytes not yet written to the socket).
+         * At the limit the container's terminal is not read any further until the client takes more.
+         */
+        @DefaultValue("1048576") int maxPendingBytes) {
 
     /** Room for the STOMP command and headers of an input frame (the body is sent as raw bytes). */
     private static final int FRAME_HEADER_BYTES = 1024;

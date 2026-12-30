@@ -20,15 +20,21 @@ import dev.bethge.shipir.host.ManagedDeploymentLookup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.web.session.HttpSessionIdChangedEvent;
 import org.springframework.stereotype.Service;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.WebSocketSessionDecorator;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -48,7 +54,9 @@ import java.util.regex.Pattern;
  * OPERATE on the host or the container's managed deployment). {@link #start} opens the exec and returns a session id; the
  * owner subscribes to {@code /topic/exec/{id}} (output frames, see {@link ExecMessage}) and SENDs keystrokes to
  * {@code /app/exec/{id}/input} and a size to {@code /app/exec/{id}/resize}. Output produced before the subscription
- * is buffered. The exec is closed on process exit, UNSUBSCRIBE, disconnect, logout or revocation of the HTTP session it
+ * is buffered. Output a client has not received yet is limited ({@link ExecProperties#maxPendingBytes()}): the
+ * thread that reads the container's terminal waits for it (see {@link ExecOutputWindow}), so an endless command neither
+ * fills the heap nor overruns the socket; the end of the console wakes it. The exec is closed on process exit, UNSUBSCRIBE, disconnect, logout or revocation of the HTTP session it
  * was started from, or when no input arrived for the idle timeout. Start and end are audited (EXEC_START / EXEC_END);
  * input bytes are never logged, stored or audited.
  */
@@ -60,12 +68,15 @@ public class ExecSessionHandler {
 
     static final String OUTPUT_PREFIX = "/topic/exec/";
     static final String APP_PREFIX = "/app/exec/";
+    private static final String DESTINATION_HEADER = "\ndestination:" + OUTPUT_PREFIX;
     static final List<String> ALLOWED_SHELLS = List.of("/bin/sh", "/bin/bash");
     private static final Pattern CONTAINER_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}");
     private static final int DEFAULT_COLS = 80;
     private static final int DEFAULT_ROWS = 24;
     private static final int MAX_COLS = 500;
     private static final int MAX_ROWS = 200;
+    /** Rough size of an output frame around its data (STOMP headers and JSON). */
+    private static final int FRAME_OVERHEAD_BYTES = 256;
 
     private static final class Session {
         final String id = UUID.randomUUID().toString();
@@ -78,6 +89,7 @@ public class ExecSessionHandler {
         /** Managed deployment owning the container (null = none); needed to re-check the OPERATE grant. */
         final UUID deploymentId;
         final Instant startedAt;
+        final ExecOutputWindow window;
         volatile String httpSessionId;
         // guarded by this
         Instant lastInput;
@@ -90,7 +102,8 @@ public class ExecSessionHandler {
         int bufferedBytes;
 
         Session(UUID hostId, String containerId, String shell, String username, UUID userId, Role role,
-                UUID deploymentId, String httpSessionId, Instant now) {
+                UUID deploymentId, String httpSessionId, Instant now, int maxPendingBytes) {
+            this.window = new ExecOutputWindow(maxPendingBytes);
             this.hostId = hostId;
             this.containerId = containerId;
             this.shell = shell;
@@ -184,7 +197,7 @@ public class ExecSessionHandler {
         }
         UUID userId = users.findByUsername(username).map(u -> u.getId()).orElse(null);
         Session session = new Session(hostId, containerId, chosenShell, username, userId, role, deploymentId,
-                httpSessionId, clock.instant());
+                httpSessionId, clock.instant(), properties.maxPendingBytes());
         synchronized (sessions) {
             long open = sessions.values().stream()
                     .filter(s -> s.username.equals(username) && !s.ended()).count();
@@ -310,6 +323,7 @@ public class ExecSessionHandler {
             s.stompSessionId = stompSessionId;
             s.subscriptionId = subscriptionId;
             for (ExecMessage m : s.buffer) {
+                s.window.add(frameSize(m));
                 send(s, m);
             }
             s.buffer.clear();
@@ -507,24 +521,84 @@ public class ExecSessionHandler {
         return (int) sessions.values().stream().filter(s -> !s.ended()).count();
     }
 
+    /** Called by the thread that reads the exec; may wait there for a client that is behind. */
     private void onOutput(Session s, byte[] bytes) {
-        ExecMessage message;
+        String data = Base64.getEncoder().encodeToString(bytes);
         synchronized (s) {
             if (s.ended()) {
                 return;
             }
-            message = new ExecMessage(s.nextSeq++, ExecMessage.Type.OUTPUT,
-                    Base64.getEncoder().encodeToString(bytes), null, null);
-            if (s.stompSessionId != null) {
-                send(s, message);
+            if (s.stompSessionId == null) {
+                s.buffer.addLast(output(s, data));
+                s.bufferedBytes += bytes.length;
+                while (s.bufferedBytes > properties.maxBufferBytes() && s.buffer.size() > 1) {
+                    s.bufferedBytes -= Base64.getDecoder().decode(s.buffer.removeFirst().data()).length;
+                }
                 return;
             }
-            s.buffer.addLast(message);
-            s.bufferedBytes += bytes.length;
-            while (s.bufferedBytes > properties.maxBufferBytes() && s.buffer.size() > 1) {
-                s.bufferedBytes -= Base64.getDecoder().decode(s.buffer.removeFirst().data()).length;
+        }
+        // not under the session lock: input, resize and everything that ends the console need it
+        if (!s.window.reserve(data.length() + FRAME_OVERHEAD_BYTES)) {
+            return;
+        }
+        synchronized (s) {
+            if (!s.ended()) {
+                send(s, output(s, data));
             }
         }
+    }
+
+    /** Caller holds the session lock. */
+    private static ExecMessage output(Session s, String data) {
+        return new ExecMessage(s.nextSeq++, ExecMessage.Type.OUTPUT, data, null, null);
+    }
+
+    private static int frameSize(ExecMessage m) {
+        return FRAME_OVERHEAD_BYTES + (m.data() == null ? 0 : m.data().length());
+    }
+
+    /**
+     * The same socket, reporting each written console frame to the window of its console. Spring's send buffer sits
+     * above it, so a frame counts as pending until it has left that buffer.
+     */
+    WebSocketSession observeWrites(WebSocketSession session) {
+        return new WebSocketSessionDecorator(session) {
+            @Override
+            public void sendMessage(WebSocketMessage<?> message) throws IOException {
+                super.sendMessage(message);
+                if (message instanceof TextMessage text) {
+                    frameWritten(getId(), text.getPayload());
+                }
+            }
+        };
+    }
+
+    private void frameWritten(String stompSessionId, String frame) {
+        if (!frame.startsWith("MESSAGE\n")) {
+            return;
+        }
+        int headersEnd = frame.indexOf("\n\n");
+        int at = frame.indexOf(DESTINATION_HEADER);
+        if (at < 0 || at > headersEnd) {
+            return;
+        }
+        int from = at + DESTINATION_HEADER.length();
+        Session s = sessions.get(frame.substring(from, frame.indexOf('\n', from)));
+        if (s == null) {
+            return;
+        }
+        synchronized (s) {
+            if (!stompSessionId.equals(s.stompSessionId)) {
+                return;
+            }
+        }
+        s.window.written();
+    }
+
+    /** Shutting down: no producer stays behind, whatever its client does. */
+    @EventListener(ContextClosedEvent.class)
+    public void releaseProducers() {
+        sessions.values().forEach(s -> s.window.close());
     }
 
     private void onEnd(Session s, Throwable failure) {
@@ -550,6 +624,8 @@ public class ExecSessionHandler {
                 return;
             }
             s.endedAt = clock.instant();
+            // before the handle is closed, which waits for the thread that may be held back here
+            s.window.close();
             handle = s.handle;
             ExecMessage last = new ExecMessage(s.nextSeq++, ExecMessage.Type.STATUS, null, status, frameReason);
             if (s.stompSessionId != null) {

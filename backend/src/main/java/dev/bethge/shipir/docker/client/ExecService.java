@@ -14,8 +14,9 @@ public interface ExecService {
 
     /**
      * Starts {@code cmd} in a running container with a TTY and stdin attached. Terminal output (stdout and
-     * stderr are merged by the TTY) goes to {@code output} from a Docker I/O thread, which must not block for
-     * long. Returns once the session is open. Throws {@code DockerConnectionException}: NOT_FOUND for an
+     * stderr are merged by the TTY) goes to {@code output} from a Docker I/O thread of this session alone. A
+     * consumer may block it to hold the process back (input and resize still work); it has to return before
+     * {@link ExecHandle#close} is called. Returns once the session is open. Throws {@code DockerConnectionException}: NOT_FOUND for an
      * unknown container, INVALID_STATE when it is not running, otherwise the connection codes.
      */
     ExecHandle open(UUID hostId, DockerEndpoint endpoint, String containerId, List<String> cmd, int cols, int rows,

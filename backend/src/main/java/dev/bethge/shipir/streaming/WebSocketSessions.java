@@ -104,7 +104,7 @@ public class WebSocketSessions implements WebSocketHandlerDecoratorFactory, Exec
                     session.close(CloseStatus.POLICY_VIOLATION);
                     return;
                 }
-                super.afterConnectionEstablished(session);
+                super.afterConnectionEstablished(execSessions.observeWrites(session));
                 // registered first, checked second: a revocation either finds the socket or is seen here
                 if (!alive(socket.httpSessionId)) {
                     revoke(socket);
