@@ -307,4 +307,120 @@ class RelativePathDetectorTest {
                 """;
         assertThat(RelativePathDetector.find(yaml)).isEmpty();
     }
+
+    @Test
+    void flagsRelativePathsOfPreStartHooks() {
+        String yaml = """
+                services:
+                  web:
+                    image: nginx
+                    pre_start:
+                      - image: alpine
+                        volumes:
+                          - ./short:/s
+                          - data:/named
+                          - /abs:/abs
+                          - {type: bind, source: long, target: /l}
+                        env_file: hook.env
+                      - image: alpine
+                        env_file:
+                          - path: ./second.env
+                """;
+        assertThat(RelativePathDetector.find(yaml)).containsExactly(
+                "web.pre_start bind mount: ./short", "web.pre_start bind mount: long",
+                "web.pre_start env_file: hook.env", "web.pre_start env_file: ./second.env");
+    }
+
+    @Test
+    void flagsRelativePathsOfJobs() {
+        String yaml = """
+                jobs:
+                  seed:
+                    image: alpine
+                    triggers: {manual: true}
+                    volumes:
+                      - ./short:/s
+                      - data:/named
+                      - {type: bind, source: long, target: /l}
+                    env_file: [job.env, /etc/abs.env]
+                  made:
+                    triggers: {manual: true}
+                    build:
+                      context: ./app
+                      additional_contexts:
+                        lib: ../lib
+                """;
+        assertThat(RelativePathDetector.find(yaml)).containsExactly(
+                "jobs.seed bind mount: ./short", "jobs.seed bind mount: long", "jobs.seed env_file: job.env",
+                "jobs.made build context: ./app", "jobs.made build additional context: ../lib");
+    }
+
+    @Test
+    void refusesAliasesInPathKeysOfPreStartHooksAndJobs() {
+        String yaml = """
+                x-v: &v ./a:/a
+                x-e: &e .env
+                x-b: &b ./app
+                services:
+                  web:
+                    image: nginx
+                    pre_start:
+                      - image: alpine
+                        volumes: [*v]
+                      - image: alpine
+                        env_file: *e
+                jobs:
+                  seed:
+                    volumes: [*v]
+                  other:
+                    env_file: *e
+                  made:
+                    build: *b
+                """;
+        assertThat(RelativePathDetector.find(yaml)).containsExactly(
+                "web.pre_start uses a YAML alias for volumes; expand it first",
+                "web.pre_start uses a YAML alias for env_file; expand it first",
+                "jobs.seed uses a YAML alias for volumes; expand it first",
+                "jobs.other uses a YAML alias for env_file; expand it first",
+                "jobs.made uses a YAML alias for build; expand it first");
+    }
+
+    @Test
+    void findsPreStartHooksSharedThroughAnExtensionBlock() {
+        String yaml = """
+                x-hooks: &h
+                  - image: alpine
+                    volumes: [./a:/a]
+                services:
+                  web:
+                    image: nginx
+                    pre_start: *h
+                """;
+        assertThat(RelativePathDetector.find(yaml)).containsExactly("x-hooks bind mount: ./a");
+    }
+
+    @Test
+    void selfContainedHooksAndJobsAreNotFlagged() {
+        String yaml = """
+                services:
+                  web:
+                    image: nginx
+                    pre_start:
+                      - image: alpine
+                        volumes: [data:/d, /srv/x:/x]
+                        environment:
+                          env_file: ./not-a-path
+                    post_start:
+                      - command: ["true"]
+                jobs:
+                  seed:
+                    image: alpine
+                    volumes: [data:/d]
+                    environment:
+                      build: ./not-a-path
+                    labels:
+                      volumes: ./not-a-path
+                """;
+        assertThat(RelativePathDetector.find(yaml)).isEmpty();
+    }
 }

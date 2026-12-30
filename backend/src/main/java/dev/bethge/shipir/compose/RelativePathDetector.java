@@ -34,7 +34,9 @@ import java.util.regex.Pattern;
  *       slash-less {@code data} is a relative directory, not a named volume).</li>
  *   <li>{@code build}: a string, or {@code context} (a map without {@code context} defaults to {@code .}), plus local
  *       {@code additional_contexts}; remote contexts (URL, {@code git@}, {@code github.com/}, {@code service:}) are skipped.</li>
- *   <li>Path keys count on services and in {@code x-*} blocks (scanned where defined, since merge keys pull them into
+ *   <li>Jobs and the {@code pre_start} init containers of services take the same keys and rules as services
+ *       ({@code post_start}/{@code pre_stop} run inside the container and cannot mount anything).</li>
+ *   <li>Path keys count there and in {@code x-*} blocks (scanned where defined, since merge keys pull them into
  *       services), never inside {@code environment}/{@code labels}/{@code annotations}. Jackson does not expand aliases, so a second pass over the SnakeYAML node graph refuses an alias at any depth
  *       inside {@code volumes}, {@code env_file}, {@code build} or top-level {@code secrets}/{@code configs}: its target cannot be read from the
  *       tree, so adoption fails closed ("expand it first").</li>
@@ -67,7 +69,13 @@ final class RelativePathDetector {
         }
         root.properties().forEach(entry -> {
             if ("services".equals(entry.getKey()) && entry.getValue().isObject()) {
-                entry.getValue().properties().forEach(svc -> checkKeys(svc.getKey(), svc.getValue(), found));
+                entry.getValue().properties().forEach(svc -> {
+                    checkKeys(svc.getKey(), svc.getValue(), found);
+                    svc.getValue().path("pre_start")
+                            .forEach(hook -> checkKeys(svc.getKey() + ".pre_start", hook, found));
+                });
+            } else if ("jobs".equals(entry.getKey()) && entry.getValue().isObject()) {
+                entry.getValue().properties().forEach(job -> checkKeys("jobs." + job.getKey(), job.getValue(), found));
             } else if (entry.getKey().startsWith("x-")) {
                 scan(entry.getKey(), entry.getValue(), found);
             }
@@ -186,8 +194,8 @@ final class RelativePathDetector {
 
     /**
      * Second pass on the parser events, where aliases are still visible (Jackson reads an alias as its anchor name).
-     * An alias at any depth inside a path subtree is refused: {@code volumes}/{@code env_file}/{@code build} of a service
-     * or extension block, and the top-level {@code secrets}/{@code configs}.
+     * An alias at any depth inside a path subtree is refused: {@code volumes}/{@code env_file}/{@code build} of a
+     * service, {@code pre_start} hook, job or extension block, and the top-level {@code secrets}/{@code configs}.
      */
     private static void aliases(String yaml, List<String> found) {
         List<Frame> stack = new ArrayList<>();
@@ -229,17 +237,22 @@ final class RelativePathDetector {
             if (FREE_FORM_KEYS.contains(key)) {
                 return;
             }
-            // depth 0 holds the top-level sections. Below them only services.<name>.* (depth 2) and x-* blocks carry
-            // path keys; at depth 1 elsewhere the key is a service/network/volume NAME, not a Compose key.
-            boolean serviceKey = depth == 2 && "services".equals(section);
+            // depth 0 holds the top-level sections. Below them only services.<name>.* and jobs.<name>.* (depth 2),
+            // services.<name>.pre_start[].* (depth 4) and x-* blocks carry path keys; at depth 1 elsewhere the key is a
+            // service/network/volume NAME, not a Compose key.
+            boolean jobKey = depth == 2 && "jobs".equals(section);
+            boolean hookKey = depth == 4 && "services".equals(section) && "pre_start".equals(stack.get(2).key);
+            boolean containerKey = depth == 2 && "services".equals(section) || jobKey || hookKey;
             boolean extensionKey = depth >= 1 && section != null && section.startsWith("x-");
             boolean path = switch (key) {
-                case "env_file", "build", "volumes" -> serviceKey || extensionKey;
+                case "env_file", "build", "volumes" -> containerKey || extensionKey;
                 case "secrets", "configs" -> depth == 0;
                 default -> false;
             };
             if (path) {
-                String label = depth == 0 || stack.get(depth - 1).key == null ? "document" : stack.get(depth - 1).key;
+                String label = hookKey ? stack.get(1).key + ".pre_start"
+                        : jobKey ? "jobs." + stack.get(1).key
+                        : depth == 0 || stack.get(depth - 1).key == null ? "document" : stack.get(depth - 1).key;
                 found.add(label + " uses a YAML alias for " + key + "; expand it first");
                 return;
             }
