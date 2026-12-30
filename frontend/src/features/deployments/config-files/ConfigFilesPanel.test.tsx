@@ -125,6 +125,80 @@ describe('ConfigFilesPanel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!)
     await waitFor(() => expect(del).toHaveBeenCalled())
   })
+
+  describe('creating a file while the open one has unsaved edits', () => {
+    const NEW = `${BASE}?path=new.conf`
+    const created = { path: 'new.conf', content: '', size: 0, modifiedAt: '2026-10-01T11:00:00Z', readOnly: false }
+
+    function serveCreate(put: () => unknown = () => created) {
+      let done = false
+      serve({
+        [`GET ${BASE}`]: () => (done ? [...tree, { ...created, directory: false }] : tree),
+        [`PUT ${NEW}`]: () => {
+          done = true
+          return put()
+        },
+        [`GET ${NEW}`]: () => created,
+      })
+    }
+
+    const edit = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'app.conf' }))
+      fireEvent.change(await screen.findByLabelText('Contents of conf/app.conf'), { target: { value: 'a=2\n' } })
+    }
+
+    const createNewConf = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'New file' }))
+      fireEvent.change(screen.getByLabelText('File path'), { target: { value: 'new.conf' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    }
+
+    it('asks before discarding and keeps the edits when cancelled', async () => {
+      serveCreate()
+      renderPanel(true)
+      await edit()
+      createNewConf()
+      expect(await screen.findByRole('dialog')).toHaveTextContent(
+        'new.conf was created. conf/app.conf has unsaved changes. Discard them and open new.conf?',
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.getByLabelText('Contents of conf/app.conf')).toHaveValue('a=2\n')
+      expect(await screen.findByRole('button', { name: 'new.conf' })).toBeInTheDocument()
+    })
+
+    it('does not claim a creation when another existing file is chosen', async () => {
+      serveCreate()
+      renderPanel(true)
+      await edit()
+      fireEvent.click(screen.getByRole('button', { name: /ro\.txt/ }))
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog).toHaveTextContent('conf/app.conf has unsaved changes. Discard them and open another file?')
+      expect(dialog).not.toHaveTextContent('was created')
+    })
+
+    it('opens the new file after the discard is confirmed', async () => {
+      serveCreate()
+      renderPanel(true)
+      await edit()
+      createNewConf()
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+      expect(await screen.findByLabelText('Contents of new.conf')).toHaveValue('')
+    })
+
+    it('also asks for edits typed while the file is being created', async () => {
+      let finish: (value: unknown) => void = () => {}
+      serveCreate(() => new Promise((resolve) => (finish = resolve)))
+      renderPanel(true)
+      fireEvent.click(await screen.findByRole('button', { name: 'app.conf' }))
+      const editor = await screen.findByLabelText('Contents of conf/app.conf')
+      createNewConf()
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(NEW, expect.anything()))
+      fireEvent.change(editor, { target: { value: 'a=2\n' } })
+      finish(created)
+      expect(await screen.findByRole('dialog')).toBeInTheDocument()
+      expect(editor).toHaveValue('a=2\n')
+    })
+  })
 })
 
 describe('languageFor', () => {

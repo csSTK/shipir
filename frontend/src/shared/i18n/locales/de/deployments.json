@@ -198,6 +198,7 @@
   "ConfigFilesPanel.discardChanges": "Änderungen verwerfen",
   "ConfigFilesPanel.discard": "Verwerfen",
   "ConfigFilesPanel.selectedHasUnsavedChangesDiscard": "<strong>{{selected}}</strong> hat nicht gespeicherte Änderungen. Verwerfen und eine andere Datei öffnen?",
+  "ConfigFilesPanel.createdSelectedHasUnsavedChangesDiscard": "<strong>{{created}}</strong> wurde angelegt. <strong>{{selected}}</strong> hat nicht gespeicherte Änderungen. Verwerfen und <strong>{{created}}</strong> öffnen?",
   "ConfigFilesPanel.loadingFile": "Datei wird geladen…",
   "ConfigFilesPanel.readOnlyGitCheckout": "· schreibgeschützt (Git-Checkout)",
   "ConfigFilesPanel.unsavedChanges": "· Nicht gespeicherte Änderungen",

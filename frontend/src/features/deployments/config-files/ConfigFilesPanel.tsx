@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useId, useRef, useState, type CSSProperties } from 'react'
 import '../editor/editor.css'
 import {
   describeConfigError,
@@ -37,17 +37,18 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
   const tree = useConfigTree(hostId, deploymentId)
   const save = useSaveConfigFile(hostId, deploymentId)
   const [selected, setSelected] = useState<string | null>(null)
-  const [dirty, setDirty] = useState(false)
-  const [pending, setPending] = useState<string | null>(null)
+  // A ref, not state: nothing renders from it, and the create request's callback must see edits typed while it ran.
+  const dirty = useRef(false)
+  const [pending, setPending] = useState<{ path: string; created: boolean } | null>(null)
   const [creating, setCreating] = useState(false)
   const [newPath, setNewPath] = useState('')
   const [createError, setCreateError] = useState<string | null>(null)
   const pathId = useId()
   const errorId = useId()
 
-  function choose(path: string) {
+  function choose(path: string, created = false) {
     if (path === selected) return
-    if (dirty) setPending(path)
+    if (dirty.current) setPending({ path, created })
     else setSelected(path)
   }
 
@@ -64,8 +65,9 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
         onSuccess: () => {
           setCreating(false)
           setNewPath('')
-          setDirty(false)
-          setSelected(path)
+          // Overwriting the open file reloads its editor, so the draft is gone already.
+          if (path === selected) dirty.current = false
+          else choose(path, true)
         },
         onError: (err) => setCreateError(describeConfigError(err, t('ConfigFilesPanel.couldNotCreateTheFile'))),
       },
@@ -167,9 +169,11 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
                 deploymentId={deploymentId}
                 path={selected}
                 canWrite={canWrite}
-                onDirty={setDirty}
+                onDirty={(value) => {
+                  dirty.current = value
+                }}
                 onDeleted={() => {
-                  setDirty(false)
+                  dirty.current = false
                   setSelected(null)
                 }}
               />
@@ -186,13 +190,17 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
           confirmLabel={t('ConfigFilesPanel.discard')}
           danger
           onConfirm={() => {
-            setDirty(false)
-            setSelected(pending)
+            dirty.current = false
+            setSelected(pending.path)
             setPending(null)
           }}
           open onOpenChange={(open) => { if (!open) setPending(null) }}
         >
-          <Trans t={t} i18nKey="ConfigFilesPanel.selectedHasUnsavedChangesDiscard" values={{ selected }} components={{ strong: <strong /> }} />
+          {pending.created ? (
+            <Trans t={t} i18nKey="ConfigFilesPanel.createdSelectedHasUnsavedChangesDiscard" values={{ selected, created: pending.path }} components={{ strong: <strong /> }} />
+          ) : (
+            <Trans t={t} i18nKey="ConfigFilesPanel.selectedHasUnsavedChangesDiscard" values={{ selected }} components={{ strong: <strong /> }} />
+          )}
         </ConfirmDialog>
       )}
     </Card>

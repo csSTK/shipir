@@ -40,7 +40,7 @@ function mockCommon(api: import('./fixtures/api.ts').ApiMock, role: string) {
 
 /** The files endpoints share one path (tree vs. file by query), which the shared mock cannot tell apart: a small stateful stub. */
 async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unknown; envFile?: boolean } = {}) {
-  const state = { content: 'a=1\n', backups: [] as { id: string; createdAt: string; size: number }[], restored: [] as unknown[] }
+  const state = { content: 'a=1\n', created: [] as string[], backups: [] as { id: string; createdAt: string; size: number }[], restored: [] as unknown[] }
   await page.route(
     (url) => url.pathname.startsWith(`${BASE}/s1/files`),
     async (route) => {
@@ -49,7 +49,7 @@ async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unkno
       const sub = url.pathname.slice(`${BASE}/s1/files`.length)
       const m = req.method()
       if (sub === '' && m === 'GET' && !url.searchParams.has('path')) {
-        const tree = [{ ...entry, path: 'app.conf' }]
+        const tree = ['app.conf', ...state.created].map((path) => ({ ...entry, path }))
         if (opts.envFile) tree.push({ ...entry, path: 'db.env' })
         return route.fulfill({ json: tree })
       }
@@ -59,6 +59,11 @@ async function stubFiles(page: Page, opts: { putStatus?: number; putBody?: unkno
       if (sub === '' && m === 'GET') return route.fulfill({ json: { ...file, content: state.content, modifiedAt: String(state.backups.length) } })
       if (sub === '' && m === 'PUT') {
         if (opts.putStatus) return route.fulfill({ status: opts.putStatus, json: opts.putBody })
+        const path = url.searchParams.get('path') ?? ''
+        if (path !== 'app.conf') {
+          state.created.push(path)
+          return route.fulfill({ json: { ...file, path, content: '', size: 0 } })
+        }
         state.backups = [{ id: 'b1', createdAt: '2026-10-02T10:00:00Z', size: 4 }]
         state.content = JSON.parse(req.postData() ?? '{}').content
         return route.fulfill({ json: { ...file, content: state.content } })
@@ -98,6 +103,27 @@ test('operator edits a file, sees the backup and restores it', async ({ page, ap
   await page.getByRole('dialog').getByRole('button', { name: 'Restore' }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
   expect(state.restored).toEqual([{ backupId: 'b1' }])
+})
+
+test('creating a file asks before discarding unsaved edits', async ({ page, api }) => {
+  mockCommon(api, 'OPERATOR')
+  await stubFiles(page)
+
+  await page.goto('/environments/a/deployments/s1')
+  await page.getByRole('button', { name: 'app.conf' }).click()
+  await page.locator('.cf-editor .monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type('b=3')
+  await expect(page.getByText('Unsaved changes')).toBeVisible()
+
+  await page.getByRole('button', { name: 'New file' }).click()
+  await page.getByLabel('File path').fill('new.conf')
+  await page.getByRole('button', { name: 'Create' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+
+  await expect(page.getByRole('button', { name: 'new.conf' })).toBeVisible()
+  await expect(page.getByText('Unsaved changes')).toBeVisible()
+  await expect(page.locator('.cf-editor')).toContainText('b=3')
 })
 
 test('server path error is shown inline when creating a file', async ({ page, api }) => {

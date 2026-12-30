@@ -198,6 +198,7 @@
   "ConfigFilesPanel.discardChanges": "Discard changes",
   "ConfigFilesPanel.discard": "Discard",
   "ConfigFilesPanel.selectedHasUnsavedChangesDiscard": "<strong>{{selected}}</strong> has unsaved changes. Discard them and open another file?",
+  "ConfigFilesPanel.createdSelectedHasUnsavedChangesDiscard": "<strong>{{created}}</strong> was created. <strong>{{selected}}</strong> has unsaved changes. Discard them and open <strong>{{created}}</strong>?",
   "ConfigFilesPanel.loadingFile": "Loading file…",
   "ConfigFilesPanel.readOnlyGitCheckout": "· read-only (Git checkout)",
   "ConfigFilesPanel.unsavedChanges": "· Unsaved changes",
