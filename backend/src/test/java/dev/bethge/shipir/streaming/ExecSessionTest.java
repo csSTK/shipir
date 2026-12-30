@@ -40,6 +40,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,7 +51,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -689,6 +694,105 @@ class ExecSessionTest {
         onOutput.accept("live".getBytes(StandardCharsets.UTF_8));
         assertThat(q.poll(5, TimeUnit.SECONDS)).contains("\"seq\":2").contains(b64("live"));
         s.disconnect();
+    }
+
+    /**
+     * A plain WebSocket, so each SEND is exactly one WebSocket message, as the browser sends it (Spring's STOMP client
+     * would split a large frame itself).
+     */
+    private final class RawStomp implements WebSocket.Listener, AutoCloseable {
+        final CompletableFuture<Integer> closed = new CompletableFuture<>();
+        final CompletableFuture<Void> connected = new CompletableFuture<>();
+        final WebSocket socket;
+
+        RawStomp(Client c) throws Exception {
+            socket = c.http.newWebSocketBuilder()
+                    .header("Cookie", "JSESSIONID=" + c.jar.get("JSESSIONID") + "; XSRF-TOKEN=" + c.jar.get("XSRF-TOKEN"))
+                    .buildAsync(URI.create("ws://127.0.0.1:" + port + "/ws"), this).get(5, TimeUnit.SECONDS);
+            socket.sendText("CONNECT\naccept-version:1.2\nX-XSRF-TOKEN:" + c.csrf + "\n\n\0", true)
+                    .get(5, TimeUnit.SECONDS);
+            connected.get(5, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+            if (data.toString().startsWith("CONNECTED")) {
+                connected.complete(null);
+            }
+            ws.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
+            closed.complete(statusCode);
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket ws, Throwable error) {
+            closed.completeExceptionally(error);
+        }
+
+        void subscribe(String destination) throws Exception {
+            socket.sendText("SUBSCRIBE\nid:0\ndestination:" + destination + "\n\n\0", true).get(5, TimeUnit.SECONDS);
+        }
+
+        void send(String destination, byte[] body) throws Exception {
+            byte[] head = ("SEND\ndestination:" + destination + "\ncontent-type:application/octet-stream\ncontent-length:"
+                    + body.length + "\n\n").getBytes(StandardCharsets.UTF_8);
+            ByteBuffer frame = ByteBuffer.allocate(head.length + body.length + 1).put(head).put(body).put((byte) 0);
+            socket.sendBinary(frame.flip(), true).get(5, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public void close() {
+            socket.abort();
+        }
+    }
+
+    private static byte[] payload(int size) {
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) {
+            bytes[i] = (byte) ('a' + i % 26);
+        }
+        return bytes;
+    }
+
+    @Test
+    void aLargeInputFrameUpToTheLimitReachesTheExecAndTheSessionStaysOpen() throws Exception {
+        Client admin = admin();
+        String id = admin.create("web");
+        try (RawStomp s = new RawStomp(admin)) {
+            s.subscribe("/topic/exec/" + id);
+            for (int size : new int[]{32 * 1024, 64 * 1024}) {
+                s.send("/app/exec/" + id + "/input", payload(size));
+                verify(handle, org.mockito.Mockito.timeout(5000)).write(payload(size));
+            }
+            s.send("/app/exec/" + id + "/input", "ls\n".getBytes(StandardCharsets.UTF_8));
+            verify(handle, org.mockito.Mockito.timeout(5000)).write("ls\n".getBytes(StandardCharsets.UTF_8));
+            assertThat(s.closed).isNotDone();
+            verify(handle, never()).close();
+        }
+    }
+
+    @Test
+    void anInputFrameOverTheLimitIsStillRefused() throws Exception {
+        Client admin = admin();
+        // one byte over the input limit (refused by the exec), and far over the socket buffer (refused by the server)
+        for (int size : new int[]{64 * 1024 + 1, 256 * 1024}) {
+            String id = admin.create("web");
+            try (RawStomp s = new RawStomp(admin)) {
+                s.subscribe("/topic/exec/" + id);
+                try {
+                    s.send("/app/exec/" + id + "/input", payload(size));
+                } catch (ExecutionException e) {
+                    // the server may cut the socket while the frame is still being written
+                }
+                await().atMost(10, TimeUnit.SECONDS).until(s.closed::isDone);
+            }
+        }
+        verify(handle, never()).write(any());
     }
 
     @Test

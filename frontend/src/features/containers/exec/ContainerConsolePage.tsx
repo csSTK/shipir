@@ -23,6 +23,23 @@ interface Frame {
 
 const SHELLS: Shell[] = ['/bin/sh', '/bin/bash']
 const encoder = new TextEncoder()
+/** Input is sent in frames of at most this many bytes, well below what the server takes (a paste arrives whole). */
+const INPUT_FRAME_BYTES = 4096
+
+/** Cuts UTF-8 bytes into ordered frames without splitting a character. */
+function inputFrames(bytes: Uint8Array): Uint8Array[] {
+  const frames: Uint8Array[] = []
+  let start = 0
+  while (bytes.length - start > INPUT_FRAME_BYTES) {
+    let end = start + INPUT_FRAME_BYTES
+    // 10xxxxxx is a continuation byte: move back to the start of its character.
+    while ((bytes[end] & 0xc0) === 0x80) end--
+    frames.push(bytes.subarray(start, end))
+    start = end
+  }
+  frames.push(bytes.subarray(start))
+  return frames
+}
 
 function parseFrame(body: string): Frame | null {
   try {
@@ -81,7 +98,8 @@ export function ContainerConsolePage() {
 
     const dataSub = term.onData((data) => {
       const s = sessionRef.current
-      if (s) channelRef.current?.publish(s.input, encoder.encode(data))
+      if (!s) return
+      for (const frame of inputFrames(encoder.encode(data))) channelRef.current?.publish(s.input, frame)
     })
     const resizeSub = term.onResize(({ cols, rows }) => {
       const s = sessionRef.current

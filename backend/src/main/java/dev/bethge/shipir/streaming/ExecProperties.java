@@ -20,4 +20,12 @@ public record ExecProperties(
         @DefaultValue("10s") Duration sweepInterval,
         /** Lets OPERATORs with an OPERATE grant (host or owning deployment) open consoles; ADMINs always may. */
         @DefaultValue("false") boolean operatorEnabled) {
+
+    /** Room for the STOMP command and headers of an input frame (the body is sent as raw bytes). */
+    private static final int FRAME_HEADER_BYTES = 1024;
+
+    /** Largest WebSocket message that carries an input frame: what the socket buffers must be able to take. */
+    public int maxFrameBytes() {
+        return Math.addExact(maxInputBytes, FRAME_HEADER_BYTES);
+    }
 }

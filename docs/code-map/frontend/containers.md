@@ -11,4 +11,4 @@
 - frontend/src/features/containers/logs/{LogView.tsx,LogView.css,LogView.test.tsx,Highlighted.tsx,LogOptions.tsx}: shared log viewer with search, stderr filter and options bar
 - frontend/src/features/containers/logs/{logSearch.ts,logSearch.test.ts,logDownload.ts,logDownload.test.ts,ansi.ts,ansi.test.ts}: log search matching, log download and ANSI colour parsing
 - frontend/src/features/containers/files/{ContainerFilesPanel.tsx,ContainerFilesPanel.css,ContainerFilesPanel.test.tsx,api.ts}: ADMIN container file browser with download and upload
-- frontend/src/features/containers/exec/{ContainerConsolePage.tsx,ContainerConsolePage.css,ContainerConsolePage.test.tsx,api.ts}: container console (exec terminal) for ADMIN and permitted OPERATOR
+- frontend/src/features/containers/exec/{ContainerConsolePage.tsx,ContainerConsolePage.css,ContainerConsolePage.test.tsx,api.ts}: container console (exec terminal) for ADMIN and permitted OPERATOR; input sent in bounded frames

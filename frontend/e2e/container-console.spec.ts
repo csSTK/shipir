@@ -75,6 +75,25 @@ test('admin opens a console from a running container, sees output, typing and re
   await expect(page.getByRole('status')).toHaveText('Disconnected')
 })
 
+test('a large paste is sent in several small frames that add up to the pasted text', async ({ page, api }) => {
+  asRole(api, 'ADMIN')
+  api.mock('POST', '/api/hosts/a/containers/c1/exec', { status: 201, body: session })
+  const sends = await mockBroker(page)
+  await page.goto('/environments/a/containers/c1/console')
+  await page.getByRole('button', { name: 'Connect' }).click()
+  await expect(page.getByRole('status')).toHaveText('Connected')
+  const paste = 'echo grüße-€ '.repeat(1600)
+  await page.locator('.xterm-helper-textarea').evaluate((el, text) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }))
+  }, paste)
+  const frames = () => sends.filter((s) => s.destination === session.input)
+  await expect.poll(() => frames().map((s) => s.body).join('')).toBe(paste)
+  expect(frames().length).toBeGreaterThan(1)
+  for (const f of frames()) expect(Buffer.byteLength(f.body)).toBeLessThanOrEqual(4096)
+})
+
 test('shows the server error when the container is not running', async ({ page, api }) => {
   asRole(api, 'ADMIN')
   api.mock('POST', '/api/hosts/a/containers/c1/exec', { status: 409, body: { code: 'INVALID_CONTAINER_STATE', message: 'x' } })

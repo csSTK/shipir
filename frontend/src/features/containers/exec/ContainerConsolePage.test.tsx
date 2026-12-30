@@ -97,6 +97,33 @@ describe('ContainerConsolePage', () => {
     expect(publish).toHaveBeenCalledWith('/app/exec/s1/input', new TextEncoder().encode('ls\r'))
   })
 
+  const sentInput = () => publish.mock.calls.filter(([d]) => d === session.input).map(([, body]) => body as Uint8Array)
+  const joined = (frames: Uint8Array[]) => frames.flatMap((f) => [...f])
+
+  it('sends a 20 KB paste as several ordered frames below the server limit', async () => {
+    renderPage()
+    await connect()
+    const paste = Array.from({ length: 2048 }, (_, i) => `line ${i}`.padEnd(9, '.') + '\r').join('')
+    term.dataCb?.(paste)
+    term.dataCb?.('x')
+    const frames = sentInput()
+    expect(frames.length).toBeGreaterThan(2)
+    for (const f of frames) expect(f.length).toBeLessThanOrEqual(4096)
+    expect(joined(frames)).toEqual([...new TextEncoder().encode(paste + 'x')])
+  })
+
+  it('never cuts a multi-byte character when splitting a paste', async () => {
+    renderPage()
+    await connect()
+    const paste = 'a' + '€😀ü'.repeat(3000)
+    term.dataCb?.(paste)
+    const frames = sentInput()
+    expect(frames.length).toBeGreaterThan(1)
+    const strict = new TextDecoder('utf-8', { fatal: true })
+    expect(frames.map((f) => strict.decode(f)).join('')).toBe(paste)
+    for (const f of frames) expect(f.length).toBeLessThanOrEqual(4096)
+  })
+
   it('renders output frames once (deduplicated by seq) and sends the new size on resize', async () => {
     renderPage()
     await connect()
