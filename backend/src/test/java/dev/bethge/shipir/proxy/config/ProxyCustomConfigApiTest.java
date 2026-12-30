@@ -181,6 +181,22 @@ class ProxyCustomConfigApiTest {
     }
 
     @Test
+    void aConfigTraefikCannotLoadIsRefusedAndNeitherStoredNorWrittenToTheConfigDirectory() throws Exception {
+        addProxy("TRAEFIK", "");
+        container("traefik", "running");
+        execExit = 3;
+        execOutput = "field not found, node: rules\n";
+
+        putCustom("http:\n  routers:\n    blog:\n      rules: x\n").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_PROXY_CONFIG"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("field not found, node: rules")));
+
+        assertThat(customOf()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM proxy_custom_config_versions", Integer.class)).isZero();
+        verify(fileService, never()).writeFiles(any(), any(), any(), eq("/etc/shipir-proxy"), any(), anyLong());
+    }
+
+    @Test
     void validTraefikConfigIsStoredWrittenIntoTheContainerAndBackedUp() throws Exception {
         addProxy("TRAEFIK", "http: {}\n");
         container("traefik", "running");
