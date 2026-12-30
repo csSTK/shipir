@@ -1,0 +1,45 @@
+# Managed by Shipir - changes are overwritten; use the custom file (custom.yml)
+http:
+  routers:
+    "wildcard-example-com":
+      rule: "HostRegexp(`^[a-z0-9-]+\\.example\\.com$`)"
+      priority: 20
+      entryPoints: ["websecure"]
+      service: "wildcard-example-com"
+      tls:
+        certResolver: "letsencrypt-dns"
+        domains:
+          - main: "*.example.com"
+    "wildcard-example-com--http":
+      rule: "HostRegexp(`^[a-z0-9-]+\\.example\\.com$`)"
+      priority: 20
+      entryPoints: ["web"]
+      middlewares: ["redirect-https"]
+      service: "noop@internal"
+    "app-example-com":
+      rule: "Host(`app.example.com`)"
+      priority: 23
+      entryPoints: ["websecure"]
+      service: "app-example-com"
+      tls:
+        certResolver: "letsencrypt-http"
+    "app-example-com--http":
+      rule: "Host(`app.example.com`)"
+      priority: 23
+      entryPoints: ["web"]
+      middlewares: ["redirect-https"]
+      service: "noop@internal"
+  services:
+    "wildcard-example-com":
+      loadBalancer:
+        servers:
+          - url: "http://wild:80"
+    "app-example-com":
+      loadBalancer:
+        servers:
+          - url: "http://app:80"
+  middlewares:
+    "redirect-https":
+      redirectScheme:
+        scheme: "https"
+        permanent: true

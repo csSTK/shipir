@@ -3,11 +3,13 @@ http:
   routers:
     "app-example-com":
       rule: "Host(`app.example.com`)"
+      priority: 23
       entryPoints: ["websecure"]
       service: "app-example-com"
       tls: {}
     "app-example-com--http":
       rule: "Host(`app.example.com`)"
+      priority: 23
       entryPoints: ["web"]
       middlewares: ["redirect-https"]
       service: "noop@internal"

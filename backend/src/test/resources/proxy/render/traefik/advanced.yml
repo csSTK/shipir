@@ -3,6 +3,7 @@ http:
   routers:
     "api-example-com":
       rule: "(Host(`api.example.com`) || Host(`www.example.com`)) && PathPrefix(`/v1`)"
+      priority: 73
       entryPoints: ["custom"]
       middlewares: ["api-example-com--auth", "api-example-com--headers"]
       service: "api-example-com"
@@ -10,6 +11,7 @@ http:
         certResolver: "letsencrypt-http"
     "api-example-com--http":
       rule: "(Host(`api.example.com`) || Host(`www.example.com`)) && PathPrefix(`/v1`)"
+      priority: 73
       entryPoints: ["web"]
       middlewares: ["api-example-com--auth", "api-example-com--headers"]
       service: "api-example-com"

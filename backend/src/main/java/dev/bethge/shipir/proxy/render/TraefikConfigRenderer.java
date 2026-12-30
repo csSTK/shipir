@@ -20,6 +20,12 @@ import java.util.stream.Collectors;
  * never produced here. Every string is written as a double-quoted YAML scalar built by {@link #q}, so a value cannot
  * leave its scalar. Traefik runs Go templates over dynamic files, so an opening brace is written as the YAML escape
  * {@code \x7B}: a template action can never appear in the file.
+ * <p>
+ * Every router has a priority, so a specific name beats a wildcard covering it. Traefik's default is the rule length,
+ * by which the long regexp of a wildcard would win. Exact-name routers keep exactly that default (so they rank against
+ * each other and against {@code custom.yml} as before, a longer path prefix first); wildcard routers get one less than
+ * the shortest {@code Host} rule they can cover, whatever their path. Route names are unique per host, so two wildcard
+ * routers never overlap. A route with both kinds of names gets one router per kind.
  */
 @Component
 public class TraefikConfigRenderer implements ProxyConfigRenderer {
@@ -44,7 +50,7 @@ public class TraefikConfigRenderer implements ProxyConfigRenderer {
         for (ProxyRoute route : RenderValues.sorted(routes)) {
             String id = RenderValues.routeId(route, usedIds);
             List<String> names = names(route);
-            String rule = rule(names, RenderValues.pathPrefix(route.getPathPrefix()));
+            String path = RenderValues.pathPrefix(route.getPathPrefix());
             String entrypoint = route.getEntrypoint() == null ? "websecure" : RenderValues.entrypoint(route.getEntrypoint());
             Map<String, String> users = RenderValues.sorted(route.getBasicAuthUsers());
             Map<String, String> headers = RenderValues.sorted(route.getResponseHeaders());
@@ -55,24 +61,32 @@ public class TraefikConfigRenderer implements ProxyConfigRenderer {
             if (!headers.isEmpty()) {
                 chain.add(id + "--headers");
             }
+            redirect |= route.isRedirectHttps();
 
-            routers.append("    ").append(q(id)).append(":\n");
-            routers.append("      rule: ").append(q(rule)).append('\n');
-            routers.append("      entryPoints: [").append(q(entrypoint)).append("]\n");
-            appendChain(routers, chain);
-            routers.append("      service: ").append(q(id)).append('\n');
-            tls(routers, route, names, certificates, customCertificates);
+            List<String> exact = names.stream().filter(n -> !isWildcard(n)).toList();
+            List<String> wildcards = names.stream().filter(TraefikConfigRenderer::isWildcard).toList();
+            for (List<String> group : List.of(exact, wildcards)) {
+                if (group.isEmpty()) {
+                    continue;
+                }
+                // a route id never contains "--", so the suffixes cannot collide with another route
+                String routerId = group == wildcards && !exact.isEmpty() ? id + "--wildcard" : id;
+                String rule = rule(group, path);
+                int priority = group == wildcards ? wildcardPriority(group) : rule.length();
 
-            routers.append("    ").append(q(id + "--http")).append(":\n");
-            routers.append("      rule: ").append(q(rule)).append('\n');
-            routers.append("      entryPoints: [\"web\"]\n");
-            if (route.isRedirectHttps()) {
-                redirect = true;
-                routers.append("      middlewares: [").append(q(REDIRECT)).append("]\n");
-                routers.append("      service: \"noop@internal\"\n");
-            } else {
+                router(routers, routerId, rule, priority, entrypoint);
                 appendChain(routers, chain);
                 routers.append("      service: ").append(q(id)).append('\n');
+                tls(routers, route, names, certificates, customCertificates);
+
+                router(routers, routerId + "--http", rule, priority, "web");
+                if (route.isRedirectHttps()) {
+                    routers.append("      middlewares: [").append(q(REDIRECT)).append("]\n");
+                    routers.append("      service: \"noop@internal\"\n");
+                } else {
+                    appendChain(routers, chain);
+                    routers.append("      service: ").append(q(id)).append('\n');
+                }
             }
 
             services.append("    ").append(q(id)).append(":\n");
@@ -120,6 +134,25 @@ public class TraefikConfigRenderer implements ProxyConfigRenderer {
         return List.of(new RenderedFile(FILE, out.toString()));
     }
 
+    private static void router(StringBuilder out, String id, String rule, int priority, String entrypoint) {
+        out.append("    ").append(q(id)).append(":\n");
+        out.append("      rule: ").append(q(rule)).append('\n');
+        out.append("      priority: ").append(priority).append('\n');
+        out.append("      entryPoints: [").append(q(entrypoint)).append("]\n");
+    }
+
+    private static boolean isWildcard(String name) {
+        return name.startsWith("*.");
+    }
+
+    /**
+     * One below the length of {@code Host(`*.suffix`)}. The shortest covered name ({@code a.suffix}) is as long as
+     * {@code *.suffix}, so every covered {@code Host} rule ranks higher.
+     */
+    private static int wildcardPriority(List<String> wildcards) {
+        return wildcards.stream().mapToInt(n -> ("Host(`" + n + "`)").length() - 1).min().orElseThrow();
+    }
+
     private static void appendChain(StringBuilder out, List<String> chain) {
         if (!chain.isEmpty()) {
             out.append("      middlewares: [")
@@ -143,7 +176,7 @@ public class TraefikConfigRenderer implements ProxyConfigRenderer {
             case ACME_HTTP -> out.append("      tls:\n        certResolver: \"letsencrypt-http\"\n");
             case ACME_DNS -> {
                 out.append("      tls:\n        certResolver: \"letsencrypt-dns\"\n");
-                if (names.stream().anyMatch(n -> n.startsWith("*."))) {
+                if (names.stream().anyMatch(TraefikConfigRenderer::isWildcard)) {
                     out.append("        domains:\n          - main: ").append(q(names.get(0))).append('\n');
                     if (names.size() > 1) {
                         out.append("            sans: [")
@@ -165,7 +198,7 @@ public class TraefikConfigRenderer implements ProxyConfigRenderer {
     private static String rule(List<String> names, String pathPrefix) {
         List<String> hosts = new ArrayList<>();
         for (String n : names) {
-            if (n.startsWith("*.")) {
+            if (isWildcard(n)) {
                 hosts.add("HostRegexp(`^[a-z0-9-]+" + n.substring(1).replace(".", "\\.") + "$`)");
             } else {
                 hosts.add("Host(`" + n + "`)");

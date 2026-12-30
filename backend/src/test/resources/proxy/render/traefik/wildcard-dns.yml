@@ -3,6 +3,7 @@ http:
   routers:
     "wildcard-example-com":
       rule: "HostRegexp(`^[a-z0-9-]+\\.example\\.com$`)"
+      priority: 20
       entryPoints: ["websecure"]
       service: "wildcard-example-com"
       tls:
@@ -11,6 +12,7 @@ http:
           - main: "*.example.com"
     "wildcard-example-com--http":
       rule: "HostRegexp(`^[a-z0-9-]+\\.example\\.com$`)"
+      priority: 20
       entryPoints: ["web"]
       middlewares: ["redirect-https"]
       service: "noop@internal"

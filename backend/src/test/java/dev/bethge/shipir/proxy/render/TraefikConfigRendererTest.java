@@ -56,13 +56,80 @@ class TraefikConfigRendererTest {
     }
 
     @Test
+    void specificRoutersOutrankTheWildcardRoutersOnBothEntrypoints() throws Exception {
+        String out = render(List.of(route("*.example.com", "wild", 80, CertMode.ACME_DNS),
+                route("app.example.com", "app", 80, CertMode.ACME_HTTP)));
+
+        assertThat(out).isEqualTo(golden("traefik/overlap.yml"));
+        JsonNode routers = yaml.readTree(out).at("/http/routers");
+        assertThat(priority(routers, "app-example-com")).isGreaterThan(priority(routers, "wildcard-example-com"));
+        assertThat(priority(routers, "app-example-com--http"))
+                .isGreaterThan(priority(routers, "wildcard-example-com--http"));
+    }
+
+    @Test
+    void aLongWildcardPathNeverOutranksTheShortestHostItCovers() throws Exception {
+        ProxyRoute wild = full("*.example.com", List.of(), "wild", 80, BackendScheme.HTTP,
+                "/a/very/long/path/prefix/that/makes/the/rule/long", null, CertMode.ACME_DNS, null, false, null, null);
+
+        JsonNode routers = yaml.readTree(render(List.of(wild, route("a.example.com", "a", 80, CertMode.ACME_HTTP))))
+                .at("/http/routers");
+
+        assertThat(priority(routers, "a-example-com")).isGreaterThan(priority(routers, "wildcard-example-com"));
+        assertThat(priority(routers, "a-example-com--http"))
+                .isGreaterThan(priority(routers, "wildcard-example-com--http"));
+    }
+
+    @Test
+    void theLongerPathPrefixOnAHostHasTheHigherPriority() throws Exception {
+        ProxyRoute shortPath = full("app.example.com", List.of(), "a", 80, BackendScheme.HTTP, "/api", null,
+                CertMode.ACME_HTTP, null, true, null, null);
+        ProxyRoute longPath = full("app.example.com", List.of(), "b", 80, BackendScheme.HTTP, "/api/v1", null,
+                CertMode.ACME_HTTP, null, true, null, null);
+
+        JsonNode routers = yaml.readTree(render(List.of(shortPath, longPath))).at("/http/routers");
+
+        assertThat(priority(routers, "app-example-com-2")).isGreaterThan(priority(routers, "app-example-com"));
+    }
+
+    @Test
+    void aRouteMixingExactAndWildcardNamesRendersOneRouterPerKind() throws Exception {
+        ProxyRoute mixed = full("*.example.com", List.of("example.com"), "app", 80, BackendScheme.HTTP, "/v1",
+                null, CertMode.ACME_DNS, null, false, Map.of("alice", HASH), null);
+
+        JsonNode http = yaml.readTree(render(List.of(mixed))).at("/http");
+        JsonNode routers = http.get("routers");
+
+        assertThat(routers.size()).isEqualTo(4);
+        assertThat(http.get("services").size()).isEqualTo(1);
+        for (String suffix : List.of("", "--http")) {
+            JsonNode exact = routers.get("wildcard-example-com" + suffix);
+            JsonNode wild = routers.get("wildcard-example-com--wildcard" + suffix);
+            assertThat(exact.get("rule").asString()).isEqualTo("Host(`example.com`) && PathPrefix(`/v1`)");
+            assertThat(wild.get("rule").asString())
+                    .isEqualTo("HostRegexp(`^[a-z0-9-]+\\.example\\.com$`) && PathPrefix(`/v1`)");
+            assertThat(exact.get("priority").asInt()).isGreaterThan(wild.get("priority").asInt());
+            assertThat(wild.get("service")).isEqualTo(exact.get("service"));
+            assertThat(wild.get("middlewares")).isEqualTo(exact.get("middlewares"));
+        }
+    }
+
+    private static int priority(JsonNode routers, String id) {
+        assertThat(routers.get(id).has("priority")).as("priority of %s", id).isTrue();
+        return routers.get(id).get("priority").asInt();
+    }
+
+    @Test
     void wildcardWithApexAliasListsTheApexAsSan() throws Exception {
         ProxyRoute r = full("*.example.com", List.of("example.com"), "app", 80, BackendScheme.HTTP, null, null,
                 CertMode.ACME_DNS, null, true, null, null);
-        JsonNode domains = yaml.readTree(render(List.of(r))).at("/http/routers/wildcard-example-com/tls/domains");
-        assertThat(domains.size()).isEqualTo(1);
-        assertThat(domains.get(0).get("main").asString()).isEqualTo("*.example.com");
-        assertThat(domains.get(0).get("sans").get(0).asString()).isEqualTo("example.com");
+        JsonNode routers = yaml.readTree(render(List.of(r))).at("/http/routers");
+        for (String id : List.of("wildcard-example-com", "wildcard-example-com--wildcard")) {
+            JsonNode domains = routers.get(id).at("/tls/domains");
+            assertThat(domains.size()).isEqualTo(1);
+            assertThat(domains.get(0).get("main").asString()).isEqualTo("*.example.com");
+            assertThat(domains.get(0).get("sans").get(0).asString()).isEqualTo("example.com");
+        }
     }
 
     @Test

@@ -3,23 +3,27 @@ http:
   routers:
     "a-example-com":
       rule: "Host(`a.example.com`)"
+      priority: 21
       entryPoints: ["websecure"]
       service: "a-example-com"
       tls:
         certResolver: "letsencrypt-http"
     "a-example-com--http":
       rule: "Host(`a.example.com`)"
+      priority: 21
       entryPoints: ["web"]
       middlewares: ["redirect-https"]
       service: "noop@internal"
     "b-example-com":
       rule: "Host(`b.example.com`)"
+      priority: 21
       entryPoints: ["websecure"]
       service: "b-example-com"
       tls:
         certResolver: "letsencrypt-http"
     "b-example-com--http":
       rule: "Host(`b.example.com`)"
+      priority: 21
       entryPoints: ["web"]
       middlewares: ["redirect-https"]
       service: "noop@internal"
