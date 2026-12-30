@@ -57,6 +57,8 @@
   gap: var(--space-2);
 }
 .sd-keys li {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--color-surface-sunken);

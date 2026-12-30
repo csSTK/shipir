@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 
 import { expect, test } from './fixtures/api.ts'
-import { mockCommon, mockContainerDetails, mockUsers } from './fixtures/visual-data.ts'
+import { deploymentDetail, mockCommon, mockContainerDetails, mockUsers } from './fixtures/visual-data.ts'
 
 // Phone layout (375px): tables keep their actions clear of the data, the container detail page fits the screen
 // and the floating assistant button never covers a control.
@@ -119,4 +119,15 @@ test('Save on /settings/ai is clickable at 375px', async ({ page }) => {
     [box.x + box.width / 2, box.y + box.height / 2],
   )
   expect(hit).toContain('Save')
+})
+
+test('a long environment variable name wraps on the deployment page at 375px', async ({ page, api }) => {
+  // 67 characters: wider than a phone card, so an unbreakable code chip would push the page sideways
+  const longKey = `SHIPR_${'A'.repeat(61)}`
+  api.mock('GET', '/api/hosts/a/managed-deployments/s1', { body: { ...deploymentDetail, envKeys: [longKey] } })
+  await page.goto('/environments/a/deployments/s1')
+  const keys = page.getByRole('list', { name: 'Environment variable names' })
+  await expect(keys.getByText(longKey)).toBeVisible()
+  const width = page.viewportSize()!.width
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
 })
