@@ -4,14 +4,39 @@
 # client Host (with port) and X-Forwarded-Host to a stub upstream that echoes them. Then posts 5 MB and 12 MB uploads to
 # each upload endpoint through /api to a stub upstream and checks that they arrive (no 413), while the same bodies (and
 # 12 MB, past the 8m default) to /api/auth/login and to look-alike paths get 413. Runs check-upload-limit.sh (no Docker) first. Needs Docker; run from anywhere.
+# The image is the one the Dockerfile's last FROM names, so the checks test the image that ships. --print-image prints it and exits.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-IMAGE=nginxinc/nginx-unprivileged:1.30.6-alpine
+DOCKERFILE=${CHECK_DOCKERFILE:-../Dockerfile}
+
+# Prints the image of the last FROM line (flags such as --platform and an AS name are skipped; a digest stays part of it).
+# Fails with a message when the file has no FROM line.
+last_stage_image() {
+  local line from="" word
+  local -a words
+  [ -r "$1" ] || { echo "cannot read $1" >&2; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    if [[ $line =~ ^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]+(.*)$ ]]; then from=${BASH_REMATCH[1]}; fi
+  done <"$1"
+  if [ -z "$from" ]; then echo "no FROM line in $1: cannot tell which nginx image to check" >&2; return 1; fi
+  read -ra words <<<"$from"
+  for word in "${words[@]}"; do
+    case $word in --*) continue ;; esac
+    printf '%s\n' "$word"
+    return 0
+  done
+  echo "FROM line without an image in $1" >&2
+  return 1
+}
+
+IMAGE=$(last_stage_image "$DOCKERFILE") || exit 1
+if [ "${1:-}" = --print-image ]; then echo "$IMAGE"; exit 0; fi
 PORT=${CHECK_PORT:-18089}
 UPSTREAM_PORT=${CHECK_UPSTREAM_PORT:-18090}
 # The test container gets the Dockerfile's default, as the real image does
-MAX_UPLOAD=$(sed -n 's/^ENV SHIPIR_MAX_UPLOAD_SIZE=//p' ../Dockerfile)
+MAX_UPLOAD=$(sed -n 's/^ENV SHIPIR_MAX_UPLOAD_SIZE=//p' "$DOCKERFILE")
 name=shipir-nginx-headers-$$
 stub=shipir-nginx-upstream-$$
 echostub=shipir-nginx-echo-$$

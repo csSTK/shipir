@@ -8,7 +8,7 @@
 - frontend/Dockerfile: multi-stage image: pnpm build, then nginx-unprivileged on :8080
 - frontend/nginx/{default.conf.template,security-headers.inc.template}: nginx config: SPA fallback, `/api` (8m; 3 upload locations get SHIPIR_MAX_UPLOAD_SIZE), `/ws`, headers
 - frontend/nginx/api-proxy.inc.template: proxy_pass and forwarded headers shared by every /api location
-- frontend/nginx/{check-headers.sh,check-upload-limit.sh,upload-stub.conf}: checks: headers, Host, upload and 413 limits (Docker); upload list vs backend (no Docker); stub
+- frontend/nginx/{check-headers.sh,check-headers.test.sh,check-upload-limit.sh,upload-stub.conf}: header, Host, upload and 413 checks (Docker, image from Dockerfile), their test, upload list (no Docker), stub
 - frontend/{playwright.config.ts,playwright.visual.config.ts,playwright.csp.config.ts}: Playwright configs: e2e, pixel regression, CSP run; each takes its own free port
 - frontend/e2e-config/{port.ts,port.test.ts,system-probe.ts,warm-up.ts}: free-port resolution per Playwright run and warm-up of the dev server
 - frontend/e2e-csp/csp.spec.ts: browser check that the production CSP blocks inline script and allows the app
