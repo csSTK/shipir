@@ -3,8 +3,8 @@
 - backend/src/main/java/dev/bethge/shipir/notification/{Notification,NotificationPreference,NotificationPreferenceRepository,NotificationRepository}.java: notification and per-user preference entities (missing preference row = enabled), visibility-filtered queries
 - backend/src/main/java/dev/bethge/shipir/notification/{NotificationType,NotificationDraft}.java: notification types and the draft carrying target ids, names and the adminOnly flag
 - backend/src/main/java/dev/bethge/shipir/notification/NotificationService.java: listens to host and deployment, container and uptime events; recipients may view the target; system-managed ones ADMIN-only (also on read)
-- backend/src/main/java/dev/bethge/shipir/notification/VulnerabilityTargets.java: new-CVE event to one draft per affected deployment; proxy and unsure fallback are ADMIN-only
-- backend/src/main/java/dev/bethge/shipir/notification/VulnerabilityNotificationListener.java: AFTER_COMMIT listener for NewVulnerabilitiesFoundEvent; webhooks first, then in-app rows
+- backend/src/main/java/dev/bethge/shipir/notification/VulnerabilityTargets.java: new CVEs to drafts per deployment on every scan-enabled host; proxy, unsure fallback ADMIN-only
+- backend/src/main/java/dev/bethge/shipir/notification/VulnerabilityNotificationListener.java: AFTER_COMMIT hand-off, one async queue per host; webhooks first, then rows
 - backend/src/main/java/dev/bethge/shipir/notification/NotificationController.java, backend/src/main/java/dev/bethge/shipir/notification/dto/{NotificationPageResponse,NotificationPreferenceDto,NotificationResponse,UnreadCountResponse}.java: /api/notifications list, unread-count, read, read-all, preferences
 - backend/src/main/java/dev/bethge/shipir/notification/{NotificationWebhook,NotificationWebhookRepository}.java, backend/src/main/java/dev/bethge/shipir/notification/dto/Webhook{Request,Response,TestResponse}.java: webhook entity (URL encrypted, hint only) and bodies (request toString hides the URL)
 - backend/src/main/java/dev/bethge/shipir/notification/{WebhookController,WebhookService,WebhookException}.java: ADMIN /api/notifications/webhooks CRUD and test, audited
