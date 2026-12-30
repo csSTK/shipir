@@ -145,6 +145,31 @@ class ProxyCustomConfigRealTraefikTest {
         }
     }
 
+    /** What the user is shown is this output, so no message of the shell or its tools may be part of it. */
+    @Test
+    void theValidationScriptPrintsNothingButTraefiksOwnError() throws Exception {
+        String image = pinnedImage();
+        assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "No Docker daemon available");
+        assumeTrue(available(image), "image not available locally");
+
+        String container = "shipir-custom-traefik-script-" + UUID.randomUUID().toString().substring(0, 8);
+        try {
+            run("docker", "run", "-d", "--pull=never", "--network", "none", "--name", container, "--entrypoint", "sleep",
+                    image, "300");
+            run("docker", "exec", container, "sh", "-c",
+                    "mkdir -p /tmp/v/conf && printf 'http:\\n  routerz: {}\\n' > /tmp/v/conf/custom.yml");
+
+            // the log cannot be written: no verdict, neither loaded (0) nor refused (3)
+            assertThat(run("docker", "exec", container, "sh", "-c",
+                    "sh -c \"$1\" sh /nonexistent; code=$?; [ $code != 0 ] && [ $code != 3 ] && echo no-verdict", "sh",
+                    TraefikCustomConfigValidator.PROBE)).isEqualTo("no-verdict\n");
+            assertThat(run("docker", "exec", container, "sh", "-c", TraefikCustomConfigValidator.PROBE, "sh", "/tmp/v"))
+                    .isEqualTo("/tmp/v/conf/custom.yml: field not found, node: routerz\n");
+        } finally {
+            run("docker", "rm", "-f", "-v", container);
+        }
+    }
+
     /** Only the proxy itself: a validation Traefik that is still running or left as a zombie would show up too. */
     private static void assertNoExtraTraefik(String container) throws Exception {
         String processes = run("docker", "exec", container, "ps", "-o", "stat,comm");

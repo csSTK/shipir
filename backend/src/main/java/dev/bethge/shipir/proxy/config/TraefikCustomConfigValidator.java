@@ -59,8 +59,13 @@ class TraefikCustomConfigValidator implements CustomConfigValidator {
      * Exit 0: loaded; {@link #REFUSED}: not loadable, Traefik's error is printed; anything else: no verdict within
      * 10 seconds. Ends as soon as Traefik has judged (well under a second).
      */
-    private static final String PROBE = """
+    static final String PROBE = """
+            # the output is shown to the user: only Traefik's error line below, no message of the shell or its tools
+            exec 2>/dev/null
             d="$1"
+            # the log must exist before the first grep: the redirection of the background child may come later;
+            # if it cannot be written there is no verdict
+            true >"$d/log" || exit 4
             traefik --log.level=DEBUG --log.noColor=true --global.checknewversion=false \
               --global.sendanonymoususage=false --entrypoints.validate.address=127.0.0.1:0 \
               --providers.file.directory="$d/conf" --providers.file.watch=true >"$d/log" 2>&1 &
