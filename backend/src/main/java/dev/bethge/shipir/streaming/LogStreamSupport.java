@@ -1,10 +1,19 @@
 package dev.bethge.shipir.streaming;
 
 import dev.bethge.shipir.docker.dto.LogLine;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Logic shared by {@link LogStreamHandler} (one container) and {@link DeploymentLogStreamService} (one Compose
@@ -12,6 +21,8 @@ import java.time.Instant;
  * stay in the two services, because their stream shapes differ (one follow vs. a worker with many followers).
  */
 final class LogStreamSupport {
+
+    private static final Logger log = LoggerFactory.getLogger(LogStreamSupport.class);
 
     private LogStreamSupport() {
     }
@@ -57,6 +68,10 @@ final class LogStreamSupport {
         return "[" + dropped + " lines skipped: rate limit]";
     }
 
+    static String backlogMarker(int dropped) {
+        return "[" + dropped + " older lines skipped: view limit]";
+    }
+
     static void closeQuietly(Closeable c) {
         if (c == null) {
             return;
@@ -96,6 +111,13 @@ final class LogStreamSupport {
             return d;
         }
 
+        /** Returns the dropped count not yet reported and resets it (for the end of a stream). */
+        int takeDropped() {
+            int d = dropped;
+            dropped = 0;
+            return d;
+        }
+
         boolean isFull(int maxLines) {
             return lines >= maxLines;
         }
@@ -106,6 +128,106 @@ final class LogStreamSupport {
 
         void drop() {
             dropped++;
+        }
+    }
+
+    /** How long after a follow opens its lines count as the replay of the requested tail. */
+    static final Duration BACKLOG_WINDOW = Duration.ofSeconds(5);
+    /** A held replay is over once no line arrived for this long. */
+    static final Duration BACKLOG_IDLE = Duration.ofMillis(500);
+    /** How often the services look for held replays and unreported skip counts. */
+    private static final long FLUSH_DELAY_MILLIS = 250;
+
+    /**
+     * Runs {@code flush} on a daemon thread of its own: the application's task scheduler has one thread, which a long
+     * job (backup, update check) would block for minutes. A failed run is logged and the later ones still happen.
+     * The caller shuts the executor down.
+     */
+    static ScheduledExecutorService startFlusher(String threadName, Runnable flush) {
+        ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name(threadName).factory());
+        flusher.scheduleWithFixedDelay(() -> {
+            try {
+                flush.run();
+            } catch (RuntimeException e) {
+                log.warn("Flushing held log lines failed: {}", e.getClass().getSimpleName());
+            }
+        }, FLUSH_DELAY_MILLIS, FLUSH_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        return flusher;
+    }
+
+    /** A line of a held replay, already capped. */
+    record HeldLine(String stream, String text, String timestamp) {
+    }
+
+    /**
+     * The lines Docker replays when a follow opens. They arrive at once, so the live rate limit would cut their newest
+     * end; they are exempt from it, once per follow and only within {@link #BACKLOG_WINDOW}.
+     *
+     * <p>With a numeric tail the first {@code tail} lines pass unlimited. With tail all the size is unknown: the lines
+     * are held in a ring that keeps the newest ones (bounded in lines and characters) until the replay goes quiet, the
+     * window is over or the stream ends. Not thread safe; callers hold the stream lock.
+     */
+    static final class Backlog {
+        private final long deadline;
+        private final int maxLines;
+        private final int maxChars;
+        private int exempt;
+        private Deque<HeldLine> held;
+        private int chars;
+        private int dropped;
+        private long lastLineAt;
+
+        Backlog(int tail, long nowMillis, int maxLines, int maxChars) {
+            this.deadline = nowMillis + BACKLOG_WINDOW.toMillis();
+            this.maxLines = maxLines;
+            this.maxChars = maxChars;
+            this.exempt = Math.max(0, tail);
+            this.held = tail < 0 ? new ArrayDeque<>() : null;
+        }
+
+        /** True while lines have to be given to {@link #hold} instead of being published. */
+        boolean isHolding() {
+            return held != null;
+        }
+
+        void hold(HeldLine line, long nowMillis) {
+            held.addLast(line);
+            chars += line.text().length();
+            lastLineAt = nowMillis;
+            while (held.size() > 1 && (held.size() > maxLines || chars > maxChars)) {
+                chars -= held.removeFirst().text().length();
+                dropped++;
+            }
+        }
+
+        /** Whether the held lines should be released now. */
+        boolean isDue(long nowMillis) {
+            return held != null && (nowMillis >= deadline
+                    || !held.isEmpty() && nowMillis - lastLineAt >= BACKLOG_IDLE.toMillis());
+        }
+
+        /** Ends holding; returns the kept lines, preceded by a marker line if older ones were dropped. */
+        List<HeldLine> release() {
+            if (held == null) {
+                return List.of();
+            }
+            List<HeldLine> lines = new ArrayList<>(held.size() + 1);
+            if (dropped > 0) {
+                lines.add(new HeldLine("STDERR", backlogMarker(dropped), null));
+            }
+            lines.addAll(held);
+            held = null;
+            return lines;
+        }
+
+        /** Whether a line arriving now is part of a numeric tail and therefore not rate limited. */
+        boolean takeExempt(long nowMillis) {
+            if (exempt > 0 && nowMillis < deadline) {
+                exempt--;
+                return true;
+            }
+            return false;
         }
     }
 }

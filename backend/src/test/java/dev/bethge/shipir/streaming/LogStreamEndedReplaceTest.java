@@ -91,6 +91,7 @@ class LogStreamEndedReplaceTest {
 
         assertThat(handler.subscriberCount(target)).isEqualTo(2); // alice moved along
         lineSinks.get(1).accept(new LogLine(LogLine.Stream.STDOUT, "after restart", null));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(linesTo("s1", "a")).contains("after restart"));
         ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
         verify(sender, atLeastOnce()).send(eq("s1"), eq("a"), any(), payload.capture());
         List<LogStreamMessage> got = new ArrayList<>();
@@ -156,7 +157,8 @@ class LogStreamEndedReplaceTest {
         // lines logged after the old stream ended (e.g. restart output) come with the since-follow
         lineSinks.get(1).accept(new LogLine(LogLine.Stream.STDOUT, "restart", null));
 
-        assertThat(linesTo("s1", "a")).containsExactly("old1", "old2", "restart"); // each exactly once
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
+                assertThat(linesTo("s1", "a")).containsExactly("old1", "old2", "restart")); // each exactly once
         assertThat(linesTo("s2", "b")).containsExactly("old1", "old2", "restart");
     }
 
@@ -218,6 +220,7 @@ class LogStreamEndedReplaceTest {
         endSinks.get(0).accept(null);
         skewed.subscribe(target, options, "bob", "s2", "b");
         await().atMost(5, TimeUnit.SECONDS).until(() -> lineSinks.size() == 2);
+        endSinks.get(1).accept(null);
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(
                 () -> assertThat(linesTo("s1", "a")).contains("after end"));

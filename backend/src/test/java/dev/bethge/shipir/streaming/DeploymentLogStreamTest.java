@@ -591,11 +591,108 @@ class DeploymentLogStreamTest {
         s.disconnect();
     }
 
+    /** Longer than the time in which the lines Docker replays at follow start are not rate limited. */
+    private static final Duration AFTER_BACKLOG = Duration.ofSeconds(6);
+
+    private static List<String> linesOf(List<String> frames) {
+        return frames.stream().map(f -> f.replaceAll(".*\"line\":\"([^\"]*)\".*", "$1")).toList();
+    }
+
+    private void send(String container, String prefix, int count) {
+        for (int i = 0; i < count; i++) {
+            lineSinks.get(container).accept(line(prefix + i));
+        }
+    }
+
+    @Test
+    void burstOfTheRequestedTailIsDeliveredCompletely() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"), "tail", "1000");
+        awaitFollowing("c-web", "c-db");
+        send("c-web", "w", 1000);
+        send("c-db", "d", 1000);
+        List<String> lines = linesOf(drain(q, 700));
+        assertThat(lines).hasSize(2000).contains("w0", "w999", "d0", "d999");
+        s.disconnect();
+    }
+
+    @Test
+    void linesBeyondTheRequestedTailAreRateLimitedAgain() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"), "tail", "100");
+        awaitFollowing("c-web");
+        send("c-web", "w", 200);
+        assertThat(linesOf(drain(q, 500))).hasSize(105).contains("w99", "w104").doesNotContain("w105");
+        s.disconnect();
+    }
+
+    @Test
+    void pendingSkipMarkerIsSentWithoutFurtherLines() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"));
+        awaitFollowing("c-web");
+        clock.advance(AFTER_BACKLOG);
+        send("c-web", "spam", 20);
+        assertThat(drain(q, 500)).hasSize(5);
+        clock.advance(Duration.ofMillis(1000));
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("15 lines skipped").contains("\"service\":\"web\"");
+        s.disconnect();
+    }
+
+    @Test
+    void containerEndingRightAfterDroppingSendsTheMarkerBeforeStatus() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"));
+        awaitFollowing("c-web");
+        clock.advance(AFTER_BACKLOG);
+        send("c-web", "spam", 20);
+        endSinks.get("c-web").accept(null);
+        List<String> frames = drain(q, 500);
+        assertThat(frames).hasSize(7);
+        assertThat(frames.get(5)).contains("15 lines skipped");
+        assertThat(frames.get(6)).contains("\"status\":\"ENDED\"");
+        s.disconnect();
+    }
+
+    @Test
+    void allAboveTheCapDeliversTheNewestLinesWithAMarker() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"), "tail", "all");
+        awaitFollowing("c-web", "c-db");
+        send("c-web", "w", 3000);
+        clock.advance(Duration.ofSeconds(1)); // the replay went quiet
+        List<String> lines = linesOf(drain(q, 700));
+        // two containers share the 5000 line backlog of the project
+        assertThat(lines).hasSize(2501);
+        assertThat(lines.get(0)).contains("500 older lines skipped");
+        assertThat(lines.get(1)).isEqualTo("w500");
+        assertThat(lines.get(2500)).isEqualTo("w2999");
+        s.disconnect();
+    }
+
+    @Test
+    void allIsAlsoBoundedInCharacters() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shop"), "tail", "all");
+        awaitFollowing("c-web", "c-db");
+        String filler = "x".repeat(990);
+        for (int i = 0; i < 2400; i++) {
+            lineSinks.get("c-web").accept(line(i + "-" + filler));
+        }
+        clock.advance(Duration.ofSeconds(1));
+        List<String> lines = linesOf(drain(q, 700));
+        assertThat(lines.get(0)).contains("older lines skipped");
+        assertThat(lines.size()).isBetween(1000, 2100);
+        assertThat(lines.get(lines.size() - 1)).startsWith("2399-");
+        s.disconnect();
+    }
+
     @Test
     void perContainerRateCapDropsExcessLinesAndSummarizes() throws Exception {
         StompSession s = connect();
         BlockingQueue<String> q = subscribe(s, topic("shop"));
         awaitFollowing("c-web");
+        clock.advance(AFTER_BACKLOG);
         for (int i = 0; i < 20; i++) {
             lineSinks.get("c-web").accept(line("spam" + i));
         }
@@ -614,6 +711,7 @@ class DeploymentLogStreamTest {
         StompSession s = connect();
         BlockingQueue<String> q = subscribe(s, topic("shop"));
         awaitFollowing("c-web", "c-db");
+        clock.advance(AFTER_BACKLOG);
         for (int i = 0; i < 5; i++) {
             lineSinks.get("c-web").accept(line("w" + i));
             lineSinks.get("c-db").accept(line("d" + i));
@@ -687,6 +785,36 @@ class DeploymentLogStreamTest {
         await().atMost(5, TimeUnit.SECONDS).until(() -> service.subscriberCount(
                 new DeploymentLogStreamService.Target(hostId, "shop")) == 0);
         s.disconnect();
+    }
+
+    /** No Spring here: nothing but the service itself can release the held lines. */
+    @Test
+    void heldReplayIsReleasedWithoutTheApplicationScheduler() throws Exception {
+        ContainerService listing = mock(ContainerService.class);
+        ContainerLogService follower = mock(ContainerLogService.class);
+        DockerHostRepository hostRepository = mock(DockerHostRepository.class);
+        StompFrameSender sender = mock(StompFrameSender.class);
+        MutableClock own = new MutableClock(Instant.ofEpochMilli(1_000_000_000L));
+        DeploymentLogStreamService direct = new DeploymentLogStreamService(listing, follower, hostRepository,
+                mock(dev.bethge.shipir.host.HostEndpointResolver.class), sender,
+                new DeploymentLogProperties(100, 1000, 8192, 20, 500, 2000, Duration.ofHours(1)), own,
+                mock(StreamViewers.class));
+        AtomicReference<Consumer<LogLine>> sink = new AtomicReference<>();
+        when(hostRepository.findById(any())).thenReturn(java.util.Optional.of(mock(DockerHost.class)));
+        when(listing.listContainers(any(), any()))
+                .thenReturn(List.of(container("c-web", "web", "shop", "running")));
+        when(follower.follow(any(), any(), any(), anyInt(), anyBoolean(), any(), any())).thenAnswer(inv -> {
+            sink.set(inv.getArgument(5));
+            return mock(Closeable.class);
+        });
+
+        direct.subscribe(new DeploymentLogStreamService.Target(UUID.randomUUID(), "shop"),
+                new DeploymentLogStreamService.Options(-1, false), "viewer", "s", "a");
+        await().atMost(5, TimeUnit.SECONDS).until(() -> sink.get() != null);
+        sink.get().accept(line("held"));
+        own.advance(Duration.ofSeconds(1));
+        verify(sender, org.mockito.Mockito.timeout(5000)).send(eq("s"), eq("a"), any(), any());
+        direct.unsubscribe("s", null);
     }
 
     /** Accepts any content type so the test sees the raw JSON bytes the server sent. */

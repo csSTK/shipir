@@ -6,6 +6,7 @@ import dev.bethge.shipir.docker.client.ContainerLogService;
 import dev.bethge.shipir.docker.dto.LogLine;
 import dev.bethge.shipir.host.DockerHostRepository;
 import dev.bethge.shipir.host.HostEndpointResolver;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.function.Predicate;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.regex.Pattern;
 
 /**
@@ -31,7 +33,8 @@ import java.util.regex.Pattern;
  * (on a virtual thread, so the STOMP thread never waits for Docker), later subscribers share it and get a
  * bounded replay of recent lines, the last UNSUBSCRIBE or disconnect closes it. Frames go directly to each
  * subscription under the stream lock, so replay and live delivery stay ordered. When the container stops, a
- * STATUS ENDED frame is sent. Lines are capped in length and in rate.
+ * STATUS ENDED frame is sent. Lines are capped in length and in rate;
+ * the replay of the requested tail at follow start is not rate limited ({@link LogStreamSupport.Backlog}).
  */
 @Service
 @EnableConfigurationProperties(LogStreamProperties.class)
@@ -40,6 +43,9 @@ public class LogStreamHandler {
     private static final Logger log = LoggerFactory.getLogger(LogStreamHandler.class);
 
     static final String TOPIC_PREFIX = "/topic/hosts/";
+    /** Newest lines and characters kept of a tail=all replay; the lines match what the UI keeps. */
+    private static final int ALL_BACKLOG_LINES = 5000;
+    private static final int ALL_BACKLOG_CHARS = 4_000_000;
     private static final Pattern TOPIC = Pattern.compile(
             "^" + Pattern.quote(TOPIC_PREFIX) + "([0-9a-fA-F-]{36})/containers/([A-Za-z0-9][A-Za-z0-9_.-]{0,127})/logs$");
 
@@ -78,6 +84,8 @@ public class LogStreamHandler {
         Instant lastDaemonTimestamp;
         Closeable follow;
         final LogStreamSupport.RateWindow rate = new LogStreamSupport.RateWindow();
+        /** Set when the Docker follow is opened. */
+        LogStreamSupport.Backlog backlog;
 
         Stream(Key key) {
             this.key = key;
@@ -93,6 +101,7 @@ public class LogStreamHandler {
     private final StompFrameSender sender;
     private final LogStreamProperties properties;
     private final Clock clock;
+    private final ScheduledExecutorService flusher;
     private final StreamViewers viewers;
 
     LogStreamHandler(ContainerLogService logs, DockerHostRepository hosts, HostEndpointResolver endpoints,
@@ -104,6 +113,12 @@ public class LogStreamHandler {
         this.sender = sender;
         this.properties = properties;
         this.clock = clock;
+        this.flusher = LogStreamSupport.startFlusher("container-log-flush", this::flushDue);
+    }
+
+    @PreDestroy
+    void shutdown() {
+        flusher.shutdownNow();
     }
 
     /** Parses a destination; null if it is not a log topic. */
@@ -120,7 +135,7 @@ public class LogStreamHandler {
     }
 
     /**
-     * Reads the {@code tail} (100, 500, 1000, all; default from properties) and {@code timestamps} (true, false;
+     * Reads the {@code tail} (100, 200, 500, 1000, all; default from properties) and {@code timestamps} (true, false;
      * default false) SUBSCRIBE headers. Throws {@link IllegalArgumentException} for any other value.
      */
     Options parseOptions(String tailHeader, String timestampsHeader) {
@@ -374,6 +389,11 @@ public class LogStreamHandler {
                     .orElseThrow(() -> new DockerConnectionException(
                             dev.bethge.shipir.docker.DockerErrorCode.NOT_FOUND, "Host not found", null));
             var endpoint = endpoints.endpointOf(host);
+            synchronized (stream) {
+                // before follow(): the replay may arrive while it is still running
+                stream.backlog = new LogStreamSupport.Backlog(stream.followTail, clock.millis(),
+                        ALL_BACKLOG_LINES, ALL_BACKLOG_CHARS);
+            }
             Closeable follow = stream.followSince == null
                     ? logs.follow(target.hostId(), endpoint, target.containerId(), stream.followTail,
                             stream.key.options().timestamps(), line -> onLine(stream, line), failure -> onEnd(stream, failure))
@@ -404,21 +424,63 @@ public class LogStreamHandler {
             if (stream.ended || stream.closed) {
                 return;
             }
-            int skipped = stream.rate.roll(clock.millis() / 1000);
-            if (skipped > 0) {
-                publish(stream, LogStreamMessage.Type.LINE, "STDERR", LogStreamSupport.skippedMarker(skipped), null, null);
+            long now = clock.millis();
+            if (stream.backlog.isDue(now)) {
+                releaseBacklog(stream);
             }
-            if (stream.rate.isFull(properties.maxLinesPerSecond())) {
-                stream.rate.drop();
-                return;
+            boolean replayed = stream.backlog.isHolding() || stream.backlog.takeExempt(now);
+            if (!replayed) {
+                publishSkipped(stream, stream.rate.roll(now / 1000));
+                if (stream.rate.isFull(properties.maxLinesPerSecond())) {
+                    stream.rate.drop();
+                    return;
+                }
+                stream.rate.take();
             }
-            stream.rate.take();
             if (line.timestamp() != null) {
                 stream.lastDaemonTimestamp = line.timestamp();
             }
             String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
             String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
-            publish(stream, LogStreamMessage.Type.LINE, line.stream().name(), text, null, timestamp);
+            if (stream.backlog.isHolding()) {
+                stream.backlog.hold(new LogStreamSupport.HeldLine(line.stream().name(), text, timestamp), now);
+            } else {
+                publish(stream, LogStreamMessage.Type.LINE, line.stream().name(), text, null, timestamp);
+            }
+        }
+    }
+
+    /** Releases replays that are over and reports skip counts no later line would bring out. */
+    void flushDue() {
+        List<Stream> all;
+        synchronized (streams) {
+            all = new ArrayList<>(streams.values());
+        }
+        for (Stream stream : all) {
+            synchronized (stream) {
+                if (stream.ended || stream.closed) {
+                    continue;
+                }
+                long now = clock.millis();
+                if (stream.backlog != null && stream.backlog.isDue(now)) {
+                    releaseBacklog(stream);
+                }
+                publishSkipped(stream, stream.rate.roll(now / 1000));
+            }
+        }
+    }
+
+    /** Caller holds the stream lock. */
+    private void releaseBacklog(Stream stream) {
+        for (var held : stream.backlog.release()) {
+            publish(stream, LogStreamMessage.Type.LINE, held.stream(), held.text(), null, held.timestamp());
+        }
+    }
+
+    /** Caller holds the stream lock. */
+    private void publishSkipped(Stream stream, int skipped) {
+        if (skipped > 0) {
+            publish(stream, LogStreamMessage.Type.LINE, "STDERR", LogStreamSupport.skippedMarker(skipped), null, null);
         }
     }
 
@@ -444,6 +506,10 @@ public class LogStreamHandler {
         if (stream.ended || stream.closed) {
             return;
         }
+        if (stream.backlog != null) {
+            releaseBacklog(stream);
+        }
+        publishSkipped(stream, stream.rate.takeDropped());
         stream.ended = true;
         stream.endedAt = clock.instant();
         publish(stream, LogStreamMessage.Type.STATUS, null, code, status, null);

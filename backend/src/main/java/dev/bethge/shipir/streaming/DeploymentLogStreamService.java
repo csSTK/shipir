@@ -11,6 +11,7 @@ import dev.bethge.shipir.docker.dto.LogLine;
 import dev.bethge.shipir.host.DockerHost;
 import dev.bethge.shipir.host.DockerHostRepository;
 import dev.bethge.shipir.host.HostEndpointResolver;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +50,8 @@ import java.util.regex.Pattern;
  *
  * <p>Bounds: at most {@code max-containers} followed per project (the rest is reported once as project-level
  * CONTAINER_LIMIT), line length, lines per second per container and for the whole project (excess dropped and
- * summarized in one marker line), and the replay buffer. Known limit: a container whose follow could not be started
+ * summarized in one marker line), and the replay buffer. The replay of the requested tail at the start of a follow is
+ * not rate limited ({@link LogStreamSupport.Backlog}); with tail all, the newest lines of it are kept within bounds. Known limit: a container whose follow could not be started
  * (e.g. the daemon refused the log call) is reported once and retried by the worker at most {@link #MAX_START_RETRIES}
  * times with backoff; after that it stays failed until the container is seen stopped and running again (restart), which starts over, or
  * until the last subscriber left and a new SUBSCRIBE starts over.
@@ -67,6 +70,14 @@ public class DeploymentLogStreamService {
      * not hit the daemon for as long as somebody watches; the error is published only for the first failure.
      */
     static final int MAX_START_RETRIES = 3;
+
+    /**
+     * Bounds of a tail=all replay, shared by the project's containers; each keeps at least the largest numeric tail.
+     */
+    private static final int ALL_BACKLOG_LINES = 5000;
+    private static final int MIN_BACKLOG_LINES = 1000;
+    private static final int ALL_BACKLOG_CHARS = 4_000_000;
+    private static final int MIN_BACKLOG_CHARS = 200_000;
 
     static final String TOPIC_PREFIX = "/topic/hosts/";
     private static final Pattern TOPIC = Pattern.compile(
@@ -105,6 +116,8 @@ public class DeploymentLogStreamService {
         /** Set while retries are exhausted and the container was seen not running; a later running state resets them. */
         boolean sawStopped;
         final LogStreamSupport.RateWindow rate = new LogStreamSupport.RateWindow();
+        /** Replaced for every follow. */
+        LogStreamSupport.Backlog backlog;
 
         Follower(ContainerDto c) {
             this.containerId = c.id();
@@ -139,6 +152,7 @@ public class DeploymentLogStreamService {
     private final StompFrameSender sender;
     private final DeploymentLogProperties properties;
     private final Clock clock;
+    private final ScheduledExecutorService flusher;
     private final StreamViewers viewers;
 
     DeploymentLogStreamService(ContainerService containers, ContainerLogService logs, DockerHostRepository hosts,
@@ -152,6 +166,12 @@ public class DeploymentLogStreamService {
         this.sender = sender;
         this.properties = properties;
         this.clock = clock;
+        this.flusher = LogStreamSupport.startFlusher("deployment-log-flush", this::flushDue);
+    }
+
+    @PreDestroy
+    void shutdown() {
+        flusher.shutdownNow();
     }
 
     /** Parses a destination; null if it is not a deployment log topic (the project must be a valid Compose project name). */
@@ -168,7 +188,7 @@ public class DeploymentLogStreamService {
     }
 
     /**
-     * Reads the {@code tail} (100, 500, 1000, all; default from properties) and {@code timestamps} (true, false;
+     * Reads the {@code tail} (100, 200, 500, 1000, all; default from properties) and {@code timestamps} (true, false;
      * default false) SUBSCRIBE headers. Throws {@link IllegalArgumentException} for any other value.
      */
     Options parseOptions(String tailHeader, String timestampsHeader) {
@@ -492,6 +512,13 @@ public class DeploymentLogStreamService {
     }
 
     private void startFollow(Stream stream, DockerEndpoint endpoint, Follower f, int tail, int generation) {
+        synchronized (stream) {
+            // before follow(): the replay may arrive while it is still running
+            int sharing = Math.max(1, stream.followers.size());
+            f.backlog = new LogStreamSupport.Backlog(tail, clock.millis(),
+                    Math.max(MIN_BACKLOG_LINES, ALL_BACKLOG_LINES / sharing),
+                    Math.max(MIN_BACKLOG_CHARS, ALL_BACKLOG_CHARS / sharing));
+        }
         try {
             Closeable follow = logs.follow(stream.key.target().hostId(), endpoint, f.containerId, tail,
                     stream.key.options().timestamps(), line -> onLine(stream, f, generation, line),
@@ -521,6 +548,7 @@ public class DeploymentLogStreamService {
             if (stream.closed) {
                 return;
             }
+            flushFollower(stream, f);
             f.ended = true;
             f.failed = true;
             f.failures++;
@@ -548,31 +576,88 @@ public class DeploymentLogStreamService {
             if (stream.closed || f.ended || f.generation != generation) {
                 return;
             }
-            long second = clock.millis() / 1000;
-            int skipped = stream.rate.roll(second);
-            if (skipped > 0) {
-                publish(stream, DeploymentLogMessage.Type.LINE, null, "STDERR", LogStreamSupport.skippedMarker(skipped),
-                        null, null);
+            long now = clock.millis();
+            if (f.backlog.isDue(now)) {
+                releaseBacklog(stream, f);
             }
-            int skippedOfContainer = f.rate.roll(second);
-            if (skippedOfContainer > 0) {
-                publish(stream, DeploymentLogMessage.Type.LINE, f, "STDERR",
-                        LogStreamSupport.skippedMarker(skippedOfContainer), null, null);
+            boolean replayed = f.backlog.isHolding() || f.backlog.takeExempt(now);
+            if (!replayed) {
+                publishSkipped(stream, null, stream.rate.roll(now / 1000));
+                publishSkipped(stream, f, f.rate.roll(now / 1000));
+                if (f.rate.isFull(properties.maxLinesPerSecondPerContainer())) {
+                    f.rate.drop();
+                    return;
+                }
+                if (stream.rate.isFull(properties.maxLinesPerSecond())) {
+                    stream.rate.drop();
+                    return;
+                }
+                f.rate.take();
+                stream.rate.take();
             }
-            if (f.rate.isFull(properties.maxLinesPerSecondPerContainer())) {
-                f.rate.drop();
-                return;
-            }
-            if (stream.rate.isFull(properties.maxLinesPerSecond())) {
-                stream.rate.drop();
-                return;
-            }
-            f.rate.take();
-            stream.rate.take();
             String text = LogStreamSupport.capLength(line.text(), properties.maxLineLength());
             String timestamp = LogStreamSupport.timestampOf(line, stream.key.options().timestamps());
-            publish(stream, DeploymentLogMessage.Type.LINE, f, line.stream().name(), text, null, timestamp);
-            f.delivered = true;
+            if (f.backlog.isHolding()) {
+                f.backlog.hold(new LogStreamSupport.HeldLine(line.stream().name(), text, timestamp), now);
+            } else {
+                publishLine(stream, f, line.stream().name(), text, timestamp);
+            }
+        }
+    }
+
+    /** Releases replays that are over and reports skip counts no later line would bring out. */
+    void flushDue() {
+        List<Stream> all;
+        synchronized (streams) {
+            all = new ArrayList<>(streams.values());
+        }
+        for (Stream stream : all) {
+            synchronized (stream) {
+                if (stream.closed) {
+                    continue;
+                }
+                long now = clock.millis();
+                for (Follower f : stream.followers.values()) {
+                    if (f.ended) {
+                        continue;
+                    }
+                    if (f.backlog != null && f.backlog.isDue(now)) {
+                        releaseBacklog(stream, f);
+                    }
+                    publishSkipped(stream, f, f.rate.roll(now / 1000));
+                }
+                publishSkipped(stream, null, stream.rate.roll(now / 1000));
+            }
+        }
+    }
+
+    /** Publishes everything still pending of a follow that ends. Caller holds the stream lock. */
+    private void flushFollower(Stream stream, Follower f) {
+        if (f.backlog != null) {
+            releaseBacklog(stream, f);
+        }
+        publishSkipped(stream, f, f.rate.takeDropped());
+        publishSkipped(stream, null, stream.rate.takeDropped());
+    }
+
+    /** Caller holds the stream lock. */
+    private void releaseBacklog(Stream stream, Follower f) {
+        for (var held : f.backlog.release()) {
+            publishLine(stream, f, held.stream(), held.text(), held.timestamp());
+        }
+    }
+
+    /** Caller holds the stream lock. */
+    private void publishLine(Stream stream, Follower f, String streamName, String text, String timestamp) {
+        publish(stream, DeploymentLogMessage.Type.LINE, f, streamName, text, null, timestamp);
+        f.delivered = true;
+    }
+
+    /** {@code f} null = lines dropped by the project-wide limit. Caller holds the stream lock. */
+    private void publishSkipped(Stream stream, Follower f, int skipped) {
+        if (skipped > 0) {
+            publish(stream, DeploymentLogMessage.Type.LINE, f, "STDERR", LogStreamSupport.skippedMarker(skipped),
+                    null, null);
         }
     }
 
@@ -581,6 +666,7 @@ public class DeploymentLogStreamService {
             if (stream.closed || f.ended || f.generation != generation) {
                 return;
             }
+            flushFollower(stream, f);
             f.ended = true;
             f.follow = null;
             if (failure == null) {

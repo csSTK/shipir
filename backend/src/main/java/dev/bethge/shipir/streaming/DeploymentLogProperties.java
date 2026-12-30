@@ -16,7 +16,7 @@ public record DeploymentLogProperties(
         @DefaultValue("8192") int maxLineLength,
         /** Containers followed per project; further ones are reported once and ignored. */
         @DefaultValue("20") int maxContainers,
-        /** Lines above this rate per container are dropped and summarized in one marker line. */
+        /** Live lines above this rate per container are dropped and summarized; the replayed tail is exempt. */
         @DefaultValue("500") int maxLinesPerSecondPerContainer,
         /** Lines above this rate for the whole project are dropped and summarized in one marker line. */
         @DefaultValue("2000") int maxLinesPerSecond,

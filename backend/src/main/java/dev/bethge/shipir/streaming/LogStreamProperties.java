@@ -14,7 +14,7 @@ public record LogStreamProperties(
         @DefaultValue("500") int bufferLines,
         /** Longer lines are cut and marked. */
         @DefaultValue("8192") int maxLineLength,
-        /** Lines above this rate per container are dropped and summarized in one marker line. */
+        /** Live lines above this rate per container are dropped and summarized; the replayed tail is exempt. */
         @DefaultValue("1000") int maxLinesPerSecond,
         /**
          * Docker evaluates {@code since} against the daemon clock, not Shipir's. When a re-follow after an ended

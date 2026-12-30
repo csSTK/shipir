@@ -1,5 +1,6 @@
 package dev.bethge.shipir.streaming;
 
+import dev.bethge.shipir.MutableClock;
 import dev.bethge.shipir.PostgresTestConfiguration;
 import dev.bethge.shipir.auth.Role;
 import dev.bethge.shipir.auth.User;
@@ -11,11 +12,13 @@ import dev.bethge.shipir.docker.client.ContainerLogService;
 import dev.bethge.shipir.docker.dto.LogLine;
 import dev.bethge.shipir.host.DockerHost;
 import dev.bethge.shipir.host.DockerHostRepository;
+import dev.bethge.shipir.host.HostEndpointResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -34,9 +37,13 @@ import java.io.Closeable;
 import java.lang.reflect.Type;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -396,6 +403,143 @@ class LogStreamTest {
         c.disconnect();
         await().atMost(5, TimeUnit.SECONDS).until(() -> handler.activeStreams() == 0);
         verify(closeable, timeout(5000).times(2)).close();
+    }
+
+    private static List<String> drain(BlockingQueue<String> q) throws InterruptedException {
+        List<String> out = new ArrayList<>();
+        String f;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline && (f = q.poll(1500, TimeUnit.MILLISECONDS)) != null) {
+            out.add(f);
+        }
+        return out;
+    }
+
+    @Test
+    void allAboveTheCapDeliversTheNewestLinesWithAMarker() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("bigall"), "tail", "all");
+        awaitFollowing("bigall", 1);
+        for (int i = 0; i < 6000; i++) {
+            onLine.accept(line("l" + i));
+        }
+        List<String> frames = drain(q);
+        assertThat(frames).hasSize(5001);
+        assertThat(frames.get(0)).contains("1000 older lines skipped");
+        assertThat(frames.get(1)).contains("\"line\":\"l1000\"");
+        assertThat(frames.get(5000)).contains("\"line\":\"l5999\"");
+        s.disconnect();
+    }
+
+    @Test
+    void allThatEndsDuringTheReplaySendsTheLinesBeforeStatus() throws Exception {
+        StompSession s = connect();
+        BlockingQueue<String> q = subscribe(s, topic("shortall"), "tail", "all");
+        awaitFollowing("shortall", 1);
+        onLine.accept(line("only"));
+        onEnd.accept(null);
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("only");
+        assertThat(q.poll(5, TimeUnit.SECONDS)).contains("\"status\":\"ENDED\"");
+        s.disconnect();
+    }
+
+    @Test
+    void followOfARestartedContainerDeliversTheNewestLinesOfItsReplay() throws Exception {
+        List<String> frames = linesOfDirectStream(d -> {
+            d.lines().accept(line("old"));
+            d.end().accept(null);
+            DirectStream next = d.rejoin().get();
+            for (int i = 0; i < 300; i++) { // more than the tail of 100 plus the rate limit of 5
+                next.lines().accept(line("new" + i));
+            }
+            next.end().accept(null);
+        });
+        assertThat(frames).contains("new0", "new150", "new299").doesNotContain("[195 lines skipped: rate limit]");
+    }
+
+    /** No Spring here: nothing but the handler itself can release the held lines. */
+    @Test
+    void heldReplayIsReleasedWithoutTheApplicationScheduler() throws Exception {
+        ContainerLogService logs = mock(ContainerLogService.class);
+        DockerHostRepository hostRepository = mock(DockerHostRepository.class);
+        StompFrameSender sender = mock(StompFrameSender.class);
+        MutableClock clock = new MutableClock(Instant.ofEpochMilli(1_000_000_000L));
+        LogStreamHandler direct = new LogStreamHandler(logs, hostRepository, mock(HostEndpointResolver.class), sender,
+                new LogStreamProperties(200, 500, 8192, 5, Duration.ofSeconds(5)), clock, mock(StreamViewers.class));
+        Map<String, Consumer<LogLine>> sinks = new java.util.concurrent.ConcurrentHashMap<>();
+        when(hostRepository.findById(any())).thenReturn(Optional.of(mock(DockerHost.class)));
+        when(logs.follow(any(), any(), any(), anyInt(), anyBoolean(), any(), any())).thenAnswer(inv -> {
+            sinks.put(inv.getArgument(2), inv.getArgument(5));
+            return mock(Closeable.class);
+        });
+        // a failing run must not end the later ones
+        org.mockito.Mockito.doThrow(new IllegalStateException("broker gone")).when(sender)
+                .send(eq("s"), eq("broken"), any(), any());
+        var all = new LogStreamHandler.Options(-1, false);
+        UUID host = UUID.randomUUID();
+        for (String cid : new String[]{"broken", "quiet"}) {
+            direct.subscribe(new LogStreamHandler.Target(host, cid), all, "viewer", "s", cid);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> sinks.containsKey(cid));
+            sinks.get(cid).accept(line("held " + cid));
+            clock.advance(Duration.ofSeconds(1));
+            verify(sender, timeout(5000)).send(eq("s"), eq(cid), any(), any());
+        }
+    }
+
+    /** A handler of its own with a tiny rate limit and a clock that only moves when the test says so. */
+    private static List<String> linesOfDirectStream(Consumer<DirectStream> script) throws Exception {
+        ContainerLogService logs = mock(ContainerLogService.class);
+        DockerHostRepository hostRepository = mock(DockerHostRepository.class);
+        StompFrameSender sender = mock(StompFrameSender.class);
+        MutableClock clock = new MutableClock(Instant.ofEpochMilli(1_000_000_000L));
+        LogStreamHandler direct = new LogStreamHandler(logs, hostRepository, mock(HostEndpointResolver.class), sender,
+                new LogStreamProperties(200, 500, 8192, 5, Duration.ofSeconds(5)), clock, mock(StreamViewers.class));
+        BlockingQueue<DirectStream> opened = new LinkedBlockingQueue<>();
+        var target = new LogStreamHandler.Target(UUID.randomUUID(), "web");
+        var options = new LogStreamHandler.Options(100, false);
+        AtomicInteger viewers = new AtomicInteger();
+        java.util.function.Supplier<DirectStream> rejoin = () -> {
+            int n = viewers.incrementAndGet();
+            direct.subscribe(target, options, "viewer", "s" + n, "a");
+            try {
+                return opened.poll(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        when(hostRepository.findById(any())).thenReturn(Optional.of(mock(DockerHost.class)));
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<DirectStream>> again =
+                new java.util.concurrent.atomic.AtomicReference<>(rejoin);
+        when(logs.follow(any(), any(), any(), anyInt(), anyBoolean(), any(), any())).thenAnswer(inv -> {
+            opened.add(new DirectStream(inv.getArgument(5), inv.getArgument(6), clock, again.get()));
+            return mock(Closeable.class);
+        });
+        when(logs.follow(any(), any(), any(), anyInt(), any(Instant.class), anyBoolean(), any(), any())).thenAnswer(inv -> {
+            opened.add(new DirectStream(inv.getArgument(6), inv.getArgument(7), clock, again.get()));
+            return mock(Closeable.class);
+        });
+        script.accept(rejoin.get());
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+        verify(sender, atLeastOnce()).send(eq("s1"), eq("a"), any(), payload.capture());
+        return payload.getAllValues().stream().map(p -> (LogStreamMessage) p)
+                .map(m -> m.type() == LogStreamMessage.Type.STATUS ? "STATUS " + m.status() : m.line()).toList();
+    }
+
+    private record DirectStream(Consumer<LogLine> lines, Consumer<Throwable> end, MutableClock clock,
+                                java.util.function.Supplier<DirectStream> rejoin) {
+    }
+
+    @Test
+    void streamEndingRightAfterDroppingSendsTheMarkerBeforeStatus() throws Exception {
+        List<String> frames = linesOfDirectStream(d -> {
+            d.clock().advance(Duration.ofSeconds(6)); // past the replayed backlog
+            for (int i = 0; i < 20; i++) {
+                d.lines().accept(line("spam" + i));
+            }
+            d.end().accept(null);
+        });
+        assertThat(frames).containsExactly("spam0", "spam1", "spam2", "spam3", "spam4",
+                "[15 lines skipped: rate limit]", "STATUS ENDED");
     }
 
     /** Accepts any content type so the test sees the raw JSON bytes the server sent. */

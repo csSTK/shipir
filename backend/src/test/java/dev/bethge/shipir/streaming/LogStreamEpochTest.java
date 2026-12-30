@@ -114,8 +114,10 @@ class LogStreamEpochTest {
         await().atMost(5, TimeUnit.SECONDS).until(() -> lineSinks.size() == 2);
         lineSinks.get(1).accept(out("after restart"));
 
+        // the replay of the replacement follow is held until it goes quiet
+        await().atMost(5, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertThat(framesTo("s1", "a")).hasSizeGreaterThanOrEqualTo(3));
         List<LogStreamMessage> alice = framesTo("s1", "a");
-        assertThat(alice).hasSizeGreaterThanOrEqualTo(3);
         assertThat(alice).extracting(LogStreamMessage::epoch).containsOnly(alice.get(0).epoch());
         assertThat(alice.get(alice.size() - 1).seq()).isGreaterThan(alice.get(0).seq());
     }
