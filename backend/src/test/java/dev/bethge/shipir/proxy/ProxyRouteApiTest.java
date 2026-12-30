@@ -500,20 +500,34 @@ class ProxyRouteApiTest {
         verify(sync, times(2)).sync(hostId);
     }
 
+    String storedRoute() {
+        return jdbc.queryForObject("SELECT row_to_json(r)::text FROM proxy_routes r", String.class);
+    }
+
     @Test
-    void aSyncFailureOnUpdateRepairsWithASecondSyncAndKeepsTheOriginalError() throws Exception {
+    void anUpdateRejectedTwiceRestoresThePreviousRouteAndSyncsTheOldState() throws Exception {
         Login admin = login("admin");
-        UUID id = routeFor(admin);
+        publish(admin, body("shop.example.com", "shop-web-1", ",\"basicAuth\":{\"ann\":\"a-secret-pw\"}"));
+        UUID id = routeId("shop.example.com");
+        String before = storedRoute();
         org.mockito.Mockito.clearInvocations(sync);
-        doThrow(syncFailure()).doNothing().when(sync).sync(any());
+        List<String> syncedStates = new java.util.ArrayList<>();
+        org.mockito.Mockito.doAnswer(call -> {
+            syncedStates.add(storedRoute());
+            throw syncFailure();
+        }).when(sync).sync(any());
 
         mvc.perform(admin.write(put(url() + "/" + id)).contentType(APPLICATION_JSON)
-                        .content(body("shop.example.com", "shop-web-1", ",\"port\":81")))
+                        .content(body("taken.example.com", "shop-web-1",
+                                ",\"port\":81,\"aliases\":[\"www.example.com\"],\"basicAuth\":{}")))
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.code").value("PROXY_SYNC_FAILED"));
 
-        verify(sync, times(2)).sync(hostId);
-        assertThat(jdbc.queryForObject("SELECT target_port FROM proxy_routes", Integer.class)).isEqualTo(81);
+        assertThat(storedRoute()).isEqualTo(before);
+        assertThat(syncedStates).hasSize(2);
+        assertThat(syncedStates.get(1)).isEqualTo(before);
+        doNothing().when(sync).sync(any());
+        publish(admin, body("db.example.com", "shop-db-1", ",\"port\":5432"));
     }
 
     @Test
@@ -558,9 +572,10 @@ class ProxyRouteApiTest {
     }
 
     @Test
-    void aSyncFailureOnAMovingUpdateStillDetachesTheOldContainerAndKeepsTheOriginalError() throws Exception {
+    void aSyncFailureOnAMovingUpdateKeepsTheOldContainerBoundAndDetachesTheNewOne() throws Exception {
         Login admin = login("admin");
         UUID id = routeFor(admin);
+        String before = storedRoute();
         org.mockito.Mockito.clearInvocations(sync, networks);
         doThrow(syncFailure()).doNothing().when(sync).sync(any());
 
@@ -569,7 +584,9 @@ class ProxyRouteApiTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.code").value("PROXY_SYNC_FAILED"));
 
-        verify(networks).disconnectContainer(any(), any(), eq(ProxySyncService.PROXY_NETWORK), eq("web1"));
+        assertThat(storedRoute()).isEqualTo(before);
+        verify(networks).disconnectContainer(any(), any(), eq(ProxySyncService.PROXY_NETWORK), eq("other1"));
+        verify(networks, never()).disconnectContainer(any(), any(), any(), eq("web1"));
     }
 
     @Test

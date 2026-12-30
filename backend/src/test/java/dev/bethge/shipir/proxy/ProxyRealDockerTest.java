@@ -43,6 +43,7 @@ import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -62,6 +63,7 @@ class ProxyRealDockerTest {
     static final String PASSWORD = "A-test-Passw0rd-for-proxies!";
     static final String IMAGE = "caddy:2.10.2-alpine";
     static final Path BASE_DIR = baseDir();
+    static final String PINNED_IMAGE = "caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d";
 
     private static Path baseDir() {
         try {
@@ -168,6 +170,88 @@ class ProxyRealDockerTest {
         assertThat(run("docker", "volume", "inspect", "shipir-proxy_shipir-proxy-config")).as("config volume removed").isNotZero();
         assertThat(containers.listContainers(hostId, endpoint).stream()
                 .filter(c -> ProxySyncService.PROXY_DEPLOYMENT.equals(c.composeProject())).toList()).isEmpty();
+    }
+
+    /**
+     * Needs no host ports: the proxy container is created here (same image, command and labels as the managed
+     * template, no published ports), so the sync finds it like a deployed one.
+     */
+    @Test
+    void renamingARouteToACustomCaddySiteKeepsTheLiveCaddyfileLoadable() throws Exception {
+        assumeTrue(Boolean.getBoolean("shipir.test.real-proxy"), "opt-in: -Dshipir.test.real-proxy=true");
+        assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "No Docker daemon available");
+        assumeTrue(run("docker", "image", "inspect", PINNED_IMAGE) == 0, PINNED_IMAGE + " not available locally");
+        String volume = "shipir-proxy_shipir-proxy-config";
+        assumeTrue(run("docker", "network", "inspect", "shipir-proxy") != 0
+                && run("docker", "volume", "inspect", volume) != 0, "shipir-proxy network or volume already exists");
+
+        String suffix = UUID.randomUUID().toString();
+        String proxyName = "shipir-test-proxy-" + suffix;
+        String target = "shipir-test-target-" + suffix;
+        String caddyfile = "/etc/shipir-proxy/Caddyfile";
+        try {
+            assertThat(run("docker", "network", "create", "shipir-proxy")).isZero();
+            assertThat(run("docker", "volume", "create", "--label", "com.docker.compose.project=shipir-proxy", volume)).isZero();
+            assertThat(run("docker", "run", "-d", "--name", proxyName, "--network", "shipir-proxy",
+                    "--label", "com.docker.compose.project=shipir-proxy", "--label", "com.docker.compose.service=caddy",
+                    "-v", volume + ":/etc/shipir-proxy", PINNED_IMAGE, "sh", "-c",
+                    "printf '{\\n\\tadmin localhost:2019\\n}\\n' > " + caddyfile + "; exec caddy run --config "
+                            + caddyfile + " --adapter caddyfile")).isZero();
+            assertThat(run("docker", "run", "-d", "--name", target, PINNED_IMAGE)).isZero();
+
+            UUID hostId = localHost();
+            jdbc.update("INSERT INTO proxy_instances (host_id, type, acme_email, default_cert_mode, custom_config) "
+                    + "VALUES (?, 'CADDY', 'ops@example.com', 'INTERNAL', ?)", hostId,
+                    "custom.example.com {\n\trespond \"custom\"\n}\n");
+            Login login = login();
+            String routesUrl = "/api/hosts/" + hostId + "/proxy/routes";
+            String body = "{\"hostname\":\"%s\",\"containerName\":\"" + target + "\",\"port\":80}";
+            // the first sync may arrive before Caddy's admin API listens
+            await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(1)).ignoreExceptions()
+                    .untilAsserted(() -> sync.sync(hostId));
+            mvc.perform(post(routesUrl).session(login.session()).cookie(login.csrf())
+                    .header("X-XSRF-TOKEN", login.csrf().getValue())
+                    .contentType(APPLICATION_JSON).content(body.formatted("app.example.com")))
+                    .andExpect(status().isCreated());
+            UUID routeId = jdbc.queryForObject("SELECT id FROM proxy_routes", UUID.class);
+
+            mvc.perform(put(routesUrl + "/" + routeId).session(login.session()).cookie(login.csrf())
+                            .header("X-XSRF-TOKEN", login.csrf().getValue())
+                            .contentType(APPLICATION_JSON).content(body.formatted("custom.example.com")))
+                    .andExpect(status().isBadGateway());
+
+            assertThat(jdbc.queryForObject("SELECT hostname FROM proxy_routes", String.class)).isEqualTo("app.example.com");
+            assertThat(run("docker", "exec", proxyName, "grep", "-q", "app.example.com", caddyfile)).isZero();
+            assertThat(run("docker", "exec", proxyName, "caddy", "validate", "--config", caddyfile,
+                    "--adapter", "caddyfile")).isZero();
+        } finally {
+            run("docker", "rm", "-f", "-v", proxyName, target);
+            run("docker", "volume", "rm", volume);
+            run("docker", "network", "rm", "shipir-proxy");
+        }
+    }
+
+    record Login(MockHttpSession session, Cookie csrf) {
+    }
+
+    private Login login() throws Exception {
+        User admin = users.findByUsername("admin").orElseThrow();
+        admin.changePasswordHash(encoder.encode(PASSWORD), Instant.now());
+        users.save(admin);
+        Cookie csrf = mvc.perform(get("/api/auth/me")).andReturn().getResponse().getCookie("XSRF-TOKEN");
+        MvcResult login = mvc.perform(post("/api/auth/login").cookie(csrf).header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(APPLICATION_JSON)
+                .content("{\"username\":\"admin\",\"password\":\"%s\"}".formatted(PASSWORD))).andReturn();
+        return new Login((MockHttpSession) login.getRequest().getSession(false), csrf);
+    }
+
+    private UUID localHost() {
+        jdbc.update("DELETE FROM proxy_routes");
+        jdbc.update("DELETE FROM proxy_instances");
+        jdbc.update("DELETE FROM docker_hosts");
+        jdbc.update("INSERT INTO docker_hosts (name, connection_type, owner_user_id) "
+                + "SELECT 'Real', 'LOCAL', id FROM users WHERE username = 'admin'");
+        return jdbc.queryForObject("SELECT id FROM docker_hosts", UUID.class);
     }
 
     private ContainerDto proxyContainer(UUID hostId, DockerEndpoint endpoint) {

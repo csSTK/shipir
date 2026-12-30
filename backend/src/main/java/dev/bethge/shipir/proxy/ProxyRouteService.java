@@ -183,6 +183,28 @@ public class ProxyRouteService {
     }
 
     /**
+     * A rejected update must not stay stored: the new values could make every later sync of the host fail (e.g. a
+     * name that the custom file already defines). Restores every column of the previous route, syncs that state again
+     * and only then detaches the container the update attached ({@code attached}, null if none). Best effort.
+     */
+    private void rollbackUpdate(UUID hostId, DockerEndpoint endpoint, ProxyRoute previous, ContainerDto attached) {
+        try {
+            routes.saveAndFlush(previous);
+        } catch (RuntimeException again) {
+            log.warn("Could not restore a proxy route on host {} after a failed sync: {}", hostId,
+                    again.getClass().getSimpleName());
+        }
+        repairSync(hostId);
+        if (attached != null) {
+            try {
+                detachIfUnused(hostId, endpoint, attached.name(), attached);
+            } catch (RuntimeException ignored) {
+                // the sync failure is the error to report
+            }
+        }
+    }
+
+    /**
      * After a failed sync the stored state is already committed; sync once more from it so the proxy does not keep
      * a stale or rejected configuration. Best effort: the caller rethrows the original error, a failing repair is
      * only logged (exception type only, never the message).
@@ -220,6 +242,8 @@ public class ProxyRouteService {
         Map<String, ContainerDto> byName = containersByName(hostId, endpoint);
         ContainerDto oldBound = bound(route, byName);
         requireRouteOperable(hostId, route, oldBound);
+        // a second, independent copy of the stored row: what a rejected update is put back to
+        ProxyRoute previous = requireRoute(hostId, routeId);
 
         String name = r.containerName() == null ? oldContainer : r.containerName();
         boolean moved = !name.equals(oldContainer);
@@ -242,16 +266,9 @@ public class ProxyRouteService {
                 r.certificateId(), redirect(r), hashes, r.responseHeaders());
         route = save(route);
         try {
-            syncWithRepair(hostId);
+            sync.sync(hostId);
         } catch (RuntimeException e) {
-            if (moved) {
-                // the move is committed, so the old container is likely unused now; best effort, keep the sync error
-                try {
-                    detachIfUnused(hostId, endpoint, oldContainer, oldBound);
-                } catch (RuntimeException ignored) {
-                    // the sync failure is the error to report
-                }
-            }
+            rollbackUpdate(hostId, endpoint, previous, moved ? container : null);
             throw e;
         }
         if (moved) {
