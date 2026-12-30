@@ -64,8 +64,16 @@ public record ContainerDetailsDto(
     public record Network(String name, String ipAddress, String gateway, String macAddress, List<String> aliases) {
     }
 
-    /** {@code hostPort}/{@code hostIp} null for ports that are exposed but not published. */
-    public record Port(int containerPort, String protocol, String hostIp, Integer hostPort) {
+    /**
+     * {@code hostPort}/{@code hostIp} null for ports that are exposed but not published. {@code dynamic} marks a
+     * published port without a fixed host port: Docker picks one at each start, so {@code hostPort} is the current one
+     * while the container runs and null otherwise. {@code hostIp} is also null for a stopped binding on every address.
+     */
+    public record Port(int containerPort, String protocol, String hostIp, Integer hostPort, boolean dynamic) {
+
+        public Port(int containerPort, String protocol, String hostIp, Integer hostPort) {
+            this(containerPort, protocol, hostIp, hostPort, false);
+        }
     }
 
     /** {@code recentLogs}: newest last, at most five. */

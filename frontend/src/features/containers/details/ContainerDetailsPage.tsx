@@ -13,6 +13,7 @@ import { PublishDialog } from '../../domains/index.ts'
 import { ContainerFilesPanel } from '../files/ContainerFilesPanel.tsx'
 import { describeDetailsError, isNotFound, useContainerDetails, type ContainerDetails, type ContainerPort } from './api.ts'
 import { useCanOpenConsole } from '../exec/api.ts'
+import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useMediaQuery } from '../../../shared/lib/useMediaQuery.ts'
 import { dateTimeFormat, formatNumber, ONE_DECIMAL } from '../../../shared/i18n/format.ts'
@@ -34,7 +35,8 @@ function healthTone(status: string): 'ok' | 'warn' | 'bad' {
 }
 
 function formatPort(p: ContainerPort): string {
-  return p.hostPort == null ? `${p.containerPort}/${p.protocol}` : `${p.hostPort} → ${p.containerPort}/${p.protocol}`
+  const host = p.hostPort ?? (p.dynamic ? i18n.t('containers:ContainerDetailsPage.randomPort') : null)
+  return host == null ? `${p.containerPort}/${p.protocol}` : `${host} → ${p.containerPort}/${p.protocol}`
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -81,8 +83,8 @@ function Overview({ c }: { c: ContainerDetails }) {
       </dl>
       {c.ports.length > 0 && (
         <ul className="cdetails__chips" aria-label={t('ContainerDetailsPage.ports')}>
-          {c.ports.map((p) => (
-            <li key={`${p.protocol}${p.containerPort}${p.hostIp}${p.hostPort}`}>{formatPort(p)}</li>
+          {c.ports.map((p, i) => (
+            <li key={`${p.protocol}${p.containerPort}${p.hostIp}${p.hostPort}${i}`}>{formatPort(p)}</li>
           ))}
         </ul>
       )}

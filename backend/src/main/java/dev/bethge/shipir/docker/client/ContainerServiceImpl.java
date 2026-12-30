@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.InternetProtocol;
+import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Volume;
 import dev.bethge.shipir.docker.dto.ContainerCreateSpec;
 import dev.bethge.shipir.docker.dto.ContainerResourcesSpec;
@@ -46,6 +47,7 @@ import java.util.Comparator;
 import java.util.Collections;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -177,7 +179,7 @@ public class ContainerServiceImpl implements ContainerService {
                 r.getRestartCount() == null ? 0 : r.getRestartCount(),
                 new ContainerDetailsDto.RestartPolicy(policy == null || policy.getName() == null || policy.getName().isEmpty()
                         ? "no" : policy.getName(), policy == null || policy.getMaximumRetryCount() == null ? 0 : policy.getMaximumRetryCount()),
-                command, cmd, privileged, hostNetwork, env, imageEnv, mounts, labels, networks, ports(settings == null ? null : settings.getPorts()),
+                command, cmd, privileged, hostNetwork, env, imageEnv, mounts, labels, networks, ports(r.getHostConfig(), settings),
                 state == null ? null : health(state.getHealth()),
                 project == null || project.isBlank() ? null : project, service == null || service.isBlank() ? null : service,
                 memoryBytes, cpus);
@@ -194,30 +196,69 @@ public class ContainerServiceImpl implements ContainerService {
                 blankToNull(n.getMacAddress()), aliases);
     }
 
-    private static List<ContainerDetailsDto.Port> ports(Ports ports) {
-        if (ports == null || ports.getBindings() == null) return List.of();
+    /**
+     * The published and exposed ports from the configured bindings (all a stopped container has) and the runtime ones,
+     * per container port: once it runs, the runtime entries replace the configured ones and carry the host port Docker
+     * chose. A running port is {@code dynamic} when its host port is neither a configured one nor within a configured
+     * range; a stopped one when its binding names no single port (empty, 0 or a range, none is assigned yet).
+     */
+    private static List<ContainerDetailsDto.Port> ports(HostConfig host, NetworkSettings settings) {
+        Map<ExposedPort, Ports.Binding[]> configured = bindings(host == null ? null : host.getPortBindings());
+        Map<ExposedPort, Ports.Binding[]> runtime = bindings(settings == null ? null : settings.getPorts());
+        boolean publishAll = host != null && Boolean.TRUE.equals(host.getPublishAllPorts());
+        Set<ExposedPort> exposedPorts = new LinkedHashSet<>(runtime.keySet());
+        exposedPorts.addAll(configured.keySet());
         List<ContainerDetailsDto.Port> result = new ArrayList<>();
-        for (Map.Entry<ExposedPort, Ports.Binding[]> e : ports.getBindings().entrySet()) {
-            ExposedPort exposed = e.getKey();
+        for (ExposedPort exposed : exposedPorts) {
             String protocol = exposed.getProtocol().toString();
-            Ports.Binding[] bindings = e.getValue();
-            if (bindings == null || bindings.length == 0) {
+            Ports.Binding[] wanted = configured.getOrDefault(exposed, new Ports.Binding[0]);
+            Ports.Binding[] actual = runtime.get(exposed);
+            boolean running = actual != null && actual.length > 0;
+            Set<Integer> fixed = Arrays.stream(wanted).map(ContainerServiceImpl::hostPort)
+                    .filter(Objects::nonNull).collect(Collectors.toSet());
+            Ports.Binding[] shown = running ? actual : wanted;
+            if (shown.length == 0) {
                 result.add(new ContainerDetailsDto.Port(exposed.getPort(), protocol, null, null));
                 continue;
             }
-            for (Ports.Binding b : bindings) {
-                Integer hostPort = null;
-                try {
-                    hostPort = b.getHostPortSpec() == null ? null : Integer.valueOf(b.getHostPortSpec());
-                } catch (NumberFormatException ignored) {
-                    // leave unpublished-looking rather than fail the whole inspect
-                }
-                result.add(new ContainerDetailsDto.Port(exposed.getPort(), protocol, blankToNull(b.getHostIp()), hostPort));
+            for (Ports.Binding b : shown) {
+                Integer hostPort = hostPort(b);
+                boolean dynamic = !running ? hostPort == null
+                        : wanted.length == 0 ? publishAll
+                        : !fixed.contains(hostPort) && !inRange(wanted, hostPort);
+                result.add(new ContainerDetailsDto.Port(exposed.getPort(), protocol, blankToNull(b.getHostIp()),
+                        hostPort, dynamic));
             }
         }
         result.sort(Comparator.comparingInt(ContainerDetailsDto.Port::containerPort)
                 .thenComparing(ContainerDetailsDto.Port::protocol));
         return result;
+    }
+
+    private static Map<ExposedPort, Ports.Binding[]> bindings(Ports ports) {
+        Map<ExposedPort, Ports.Binding[]> result = new LinkedHashMap<>();
+        if (ports != null && ports.getBindings() != null) {
+            ports.getBindings().forEach((port, list) -> result.put(port, list == null ? new Ports.Binding[0] : list));
+        }
+        return result;
+    }
+
+    private static boolean inRange(Ports.Binding[] bindings, Integer port) {
+        return port != null && Arrays.stream(bindings).map(Ports.Binding::getHostPortSpec).filter(Objects::nonNull)
+                .map(HOST_PORT_RANGE::matcher).filter(Matcher::matches)
+                .anyMatch(m -> port >= Integer.parseInt(m.group(1)) && port <= Integer.parseInt(m.group(2)));
+    }
+
+    private static final Pattern HOST_PORT_RANGE = Pattern.compile("(\\d{1,5})-(\\d{1,5})");
+
+    /** Null for no single port: empty, 0 and ranges. */
+    private static Integer hostPort(Ports.Binding binding) {
+        try {
+            int port = binding.getHostPortSpec() == null ? 0 : Integer.parseInt(binding.getHostPortSpec());
+            return port == 0 ? null : port;
+        } catch (NumberFormatException ignored) {
+            return null; // leave it without a number rather than fail the whole inspect
+        }
     }
 
     private static ContainerDetailsDto.Health health(HealthState h) {

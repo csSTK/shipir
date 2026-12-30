@@ -181,3 +181,32 @@ describe('host address of a published port', () => {
     expect(problems(ip).port0ip).toBeTruthy()
   })
 })
+
+describe('published ports of a stopped container', () => {
+  const stopped = {
+    ...sample,
+    state: 'exited',
+    ports: [
+      { containerPort: 80, protocol: 'tcp', hostIp: null, hostPort: 8080 },
+      { containerPort: 80, protocol: 'tcp', hostIp: '127.0.0.1', hostPort: 8081 },
+      { containerPort: 81, protocol: 'udp', hostIp: null, hostPort: null, dynamic: true },
+      { containerPort: 443, protocol: 'tcp', hostIp: null, hostPort: null },
+    ],
+  }
+
+  it('lists them in the edit form, a dynamic one without a host port', () => {
+    expect(formFromDetails(stopped, 'edit').ports).toEqual([
+      { hostPort: '8080', containerPort: '80', protocol: 'tcp', hostIp: '' },
+      { hostPort: '8081', containerPort: '80', protocol: 'tcp', hostIp: '127.0.0.1' },
+      { hostPort: '', containerPort: '81', protocol: 'udp', hostIp: '' },
+    ])
+  })
+
+  it('does not pin the port Docker chose for a running container', () => {
+    const running = {
+      ...sample,
+      ports: ['0.0.0.0', '::'].map((hostIp) => ({ containerPort: 80, protocol: 'tcp', hostIp, hostPort: 32768, dynamic: true })),
+    }
+    expect(formFromDetails(running, 'edit').ports).toEqual([{ hostPort: '', containerPort: '80', protocol: 'tcp', hostIp: '' }])
+  })
+})

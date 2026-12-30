@@ -252,3 +252,18 @@ describe('ContainerDetailsPage files panel', () => {
     expect(screen.queryByRole('tab', { name: 'Files' })).not.toBeInTheDocument()
   })
 })
+
+describe('published ports without a fixed host port', () => {
+  it('shows them as published on a random port, not as unpublished', async () => {
+    renderPage(() => ({
+      ...details,
+      state: 'exited',
+      ports: [
+        { containerPort: 81, protocol: 'tcp', hostIp: null, hostPort: null, dynamic: true },
+        { containerPort: 443, protocol: 'tcp', hostIp: null, hostPort: null },
+      ],
+    }))
+    const list = await screen.findByRole('list', { name: 'Ports' })
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['random → 81/tcp', '443/tcp'])
+  })
+})

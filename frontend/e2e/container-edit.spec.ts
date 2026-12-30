@@ -75,6 +75,33 @@ test('operator edits a container: prefilled, confirms the recreate and lands on 
   await expect(page).toHaveURL(/\/environments\/a\/containers\/c2$/)
 })
 
+test('editing a stopped container keeps its published ports', async ({ page, api }) => {
+  const stopped = {
+    ...details,
+    state: 'exited',
+    ports: [
+      { containerPort: 80, protocol: 'tcp', hostIp: null, hostPort: 8080 },
+      { containerPort: 81, protocol: 'tcp', hostIp: '127.0.0.1', hostPort: null, dynamic: true },
+    ],
+  }
+  api.mock('GET', '/api/auth/me', as('OPERATOR'))
+  api.mock('GET', '/api/hosts/a/containers/c1', { body: stopped })
+  api.mock('POST', '/api/hosts/a/containers/c1/recreate', { body: { id: 'c2', name: 'web' } })
+  await page.goto('/environments/a/containers/c1')
+  await expect(page.getByRole('list', { name: 'Ports' }).getByRole('listitem')).toHaveText(['8080 → 80/tcp', 'random → 81/tcp'])
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit container' })
+  await expect(dialog.getByLabel('Port 1 host port')).toHaveValue('8080')
+  await expect(dialog.getByLabel('Port 2 host port')).toHaveValue('')
+  await dialog.getByRole('button', { name: 'Review changes' }).click()
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/containers/c1/recreate'))
+  await dialog.getByRole('button', { name: 'Recreate container' }).click()
+  expect((await request).postDataJSON().ports).toEqual([
+    { hostPort: 8080, containerPort: 80, protocol: 'tcp', hostIp: '' },
+    { hostPort: null, containerPort: 81, protocol: 'tcp', hostIp: '127.0.0.1' },
+  ])
+})
+
 test('duplicate needs a new name and has no fixed host port', async ({ page, api }) => {
   api.mock('GET', '/api/auth/me', as('OPERATOR'))
   api.mock('POST', '/api/hosts/a/containers/c1/duplicate', { status: 201, body: { id: 'c2', name: 'web-2' } })

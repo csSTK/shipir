@@ -212,4 +212,111 @@ class ContainerInspectTest {
         assertThatThrownBy(() -> service.inspect(hostId, ENDPOINT, "gone")).isInstanceOfSatisfying(
                 DockerConnectionException.class, e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.NOT_FOUND));
     }
+
+    /** JSON with the given HostConfig.PortBindings and NetworkSettings.Ports. */
+    private ContainerDetailsDto inspectPorts(String configured, String runtime) throws Exception {
+        String json = JSON.replace("\"Privileged\":true,", "\"Privileged\":true,\"PortBindings\":" + configured + ",")
+                .replace("{\"80/tcp\":[{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"8080\"}],\"443/tcp\":null}", runtime);
+        InspectContainerResponse response = readJson(json);
+        when(client.inspectContainerCmd("ports").exec()).thenReturn(response);
+        return service.inspect(hostId, ENDPOINT, "ports");
+    }
+
+    @Test
+    void stoppedContainerReportsItsConfiguredBindings() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"8080"},{"HostIp":"127.0.0.1","HostPort":"8081"}],
+                 "53/udp":[{"HostIp":"::1","HostPort":"5353"}],"9/sctp":[{"HostIp":"","HostPort":"9009"}]}""", "{}");
+
+        assertThat(d.ports()).containsExactlyInAnyOrder(
+                new ContainerDetailsDto.Port(9, "sctp", null, 9009),
+                new ContainerDetailsDto.Port(53, "udp", "::1", 5353),
+                new ContainerDetailsDto.Port(80, "tcp", null, 8080),
+                new ContainerDetailsDto.Port(80, "tcp", "127.0.0.1", 8081));
+    }
+
+    @Test
+    void stoppedBindingWithoutFixedHostPortIsPublishedAsDynamic() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":""}],"81/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}""", "{}");
+
+        assertThat(d.ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", null, null, true),
+                new ContainerDetailsDto.Port(81, "tcp", "127.0.0.1", null, true));
+    }
+
+    @Test
+    void runningFixedBindingIsNotListedASecondTimeFromTheConfiguration() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"8080"}]}""", """
+                {"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}]}""");
+
+        assertThat(d.ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 8080),
+                new ContainerDetailsDto.Port(80, "tcp", "::", 8080));
+    }
+
+    @Test
+    void runningPortChosenByDockerShowsTheRuntimeValueAsDynamic() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"8080"},{"HostIp":"127.0.0.1","HostPort":""}]}""", """
+                {"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"},{"HostIp":"127.0.0.1","HostPort":"32768"}]}""");
+
+        assertThat(d.ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 8080),
+                new ContainerDetailsDto.Port(80, "tcp", "127.0.0.1", 32768, true));
+    }
+
+    @Test
+    void portsPublishedByPublishAllAreDynamic() throws Exception {
+        InspectContainerResponse all = readJson(JSON.replace("\"Privileged\":true,",
+                "\"Privileged\":true,\"PublishAllPorts\":true,"));
+        when(client.inspectContainerCmd("all").exec()).thenReturn(all);
+
+        assertThat(service.inspect(hostId, ENDPOINT, "all").ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 8080, true),
+                new ContainerDetailsDto.Port(443, "tcp", null, null));
+    }
+
+    @Test
+    void exposedPortWithoutBindingStaysUnpublished() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"443/tcp":[],"80/tcp":[{"HostIp":"","HostPort":"8080"}]}""", """
+                {"443/tcp":null}""");
+
+        assertThat(d.ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", null, 8080),
+                new ContainerDetailsDto.Port(443, "tcp", null, null));
+    }
+
+    @Test
+    void runningRangeBindingKeepsTheAssignedPort() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"8000-8010"}]}""", """
+                {"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8003"}]}""");
+
+        assertThat(d.ports()).containsExactly(new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 8003));
+    }
+
+    @Test
+    void runningFixedAndRangeBindingsStayFixedNextToADynamicOne() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"9000"},{"HostIp":"","HostPort":"8000-8010"},
+                           {"HostIp":"127.0.0.1","HostPort":""}]}""", """
+                {"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"9000"},{"HostIp":"0.0.0.0","HostPort":"8010"},
+                           {"HostIp":"127.0.0.1","HostPort":"32768"}]}""");
+
+        assertThat(d.ports()).containsExactly(
+                new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 9000),
+                new ContainerDetailsDto.Port(80, "tcp", "0.0.0.0", 8010),
+                new ContainerDetailsDto.Port(80, "tcp", "127.0.0.1", 32768, true));
+    }
+
+    @Test
+    void stoppedRangeBindingHasNoAssignedPortAndIsDynamic() throws Exception {
+        ContainerDetailsDto d = inspectPorts("""
+                {"80/tcp":[{"HostIp":"","HostPort":"8000-8010"}]}""", "{}");
+
+        assertThat(d.ports()).containsExactly(new ContainerDetailsDto.Port(80, "tcp", null, null, true));
+    }
 }

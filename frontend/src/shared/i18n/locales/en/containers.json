@@ -129,6 +129,7 @@
   "containerForm.onlyAdministratorsMayUseThe": "Only administrators may use the host network.",
   "ContainerDetailsPage.overview": "Overview",
   "ContainerDetailsPage.ports": "Ports",
+  "ContainerDetailsPage.randomPort": "random",
   "ContainerDetailsPage.nameHistory": "{{name}} history",
   "ContainerDetailsPage.resourceUsage": "Resource usage",
   "ContainerDetailsPage.liveStatsAreCurrentlyUnavailable": "Live stats are currently unavailable.",

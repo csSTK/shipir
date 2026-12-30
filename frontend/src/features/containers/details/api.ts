@@ -23,6 +23,8 @@ export interface ContainerPort {
   protocol: string
   hostIp: string | null
   hostPort: number | null
+  /** Published without a fixed host port: `hostPort` is the current one while running, else null. */
+  dynamic?: boolean
 }
 
 export interface HealthLogEntry {

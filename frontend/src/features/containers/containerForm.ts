@@ -168,8 +168,8 @@ function overridesOfImageEnv(d: ContainerDetails): EnvEntry[] {
 function publishedPorts(d: ContainerDetails): PortRow[] {
   const bindings = new Map<string, { port: ContainerDetails['ports'][number]; addresses: Set<string> }>()
   for (const port of d.ports) {
-    if (port.hostPort == null) continue
-    const key = `${port.protocol}/${port.containerPort}/${port.hostPort}`
+    if (port.hostPort == null && !port.dynamic) continue
+    const key = `${port.protocol}/${port.containerPort}/${port.dynamic ? 'random' : port.hostPort}`
     const binding = bindings.get(key) ?? { port, addresses: new Set<string>() }
     binding.addresses.add(port.hostIp ?? '')
     bindings.set(key, binding)
@@ -177,7 +177,8 @@ function publishedPorts(d: ContainerDetails): PortRow[] {
   return [...bindings.values()].flatMap(({ port, addresses }) => {
     const everywhere = addresses.has('') || (addresses.has('0.0.0.0') && addresses.has('::'))
     return (everywhere ? [''] : [...addresses]).map((hostIp) => ({
-      hostPort: String(port.hostPort),
+      // a port Docker chooses stays empty (= random), so saving does not pin the current one
+      hostPort: port.dynamic ? '' : String(port.hostPort),
       containerPort: String(port.containerPort),
       protocol: port.protocol === 'udp' || port.protocol === 'sctp' ? port.protocol : 'tcp',
       hostIp,
