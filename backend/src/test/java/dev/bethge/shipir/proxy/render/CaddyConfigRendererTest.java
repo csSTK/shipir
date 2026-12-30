@@ -98,8 +98,8 @@ class CaddyConfigRendererTest {
         String out = render(null, List.of(r));
 
         assertThat(out).isEqualTo(golden("caddy/hostile.caddy"));
-        // one line per directive: the hostile value added no line, no brace opens or closes inside it
-        assertThat(out.lines().filter(l -> l.contains("X-Hostile"))).hasSize(1);
+        // one line per directive (immediate and deferred): the hostile value added no line of its own
+        assertThat(out.lines().filter(l -> l.contains("X-Hostile"))).hasSize(2);
         assertThat(out.lines().count()).isEqualTo(golden("caddy/hostile.caddy").lines().count());
     }
 

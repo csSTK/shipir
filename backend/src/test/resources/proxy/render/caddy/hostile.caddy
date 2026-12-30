@@ -5,6 +5,7 @@
 
 app.example.com {
 	header "X-Hostile" "x\" ' # ; : % \{} \{env.SECRET} } `tick` <b> end"
+	header ">X-Hostile" "x\" ' # ; : % \{} \{env.SECRET} } `tick` <b> end"
 	reverse_proxy app:80
 }
 

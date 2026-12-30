@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /** Runs the pinned Caddy image's {@code caddy adapt} over every golden Caddyfile. Skipped without Docker or the image. */
 class CaddyAdaptIntegrationTest {
 
-    private static final String IMAGE = "caddy:2.10.2-alpine";
+    private static final String IMAGE = CaddyRoutingIntegrationTest.IMAGE;
 
     @Test
     void caddyAcceptsEveryGoldenCaddyfile() throws Exception {

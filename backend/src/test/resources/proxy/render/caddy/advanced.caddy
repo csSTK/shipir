@@ -6,7 +6,9 @@
 
 http://api.example.com, https://api.example.com, http://www.example.com, https://www.example.com {
 	header "X-Frame-Options" "DENY"
+	header ">X-Frame-Options" "DENY"
 	header "X-Test" "a;b # c: 'd' %"
+	header ">X-Test" "a;b # c: 'd' %"
 	basic_auth {
 		"alice" "@HASH@"
 	}

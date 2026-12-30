@@ -76,8 +76,7 @@ public class CaddyConfigRenderer implements ProxyConfigRenderer {
             }
         }
         for (Map.Entry<String, String> h : RenderValues.sorted(route.getResponseHeaders()).entrySet()) {
-            out.append("\theader ").append(q(RenderValues.headerName(h.getKey()))).append(' ')
-                    .append(q(h.getValue())).append('\n');
+            responseHeader(out, RenderValues.headerName(h.getKey()), h.getValue());
         }
         Map<String, String> users = RenderValues.sorted(route.getBasicAuthUsers());
         if (!users.isEmpty()) {
@@ -99,6 +98,16 @@ public class CaddyConfigRenderer implements ProxyConfigRenderer {
             out.append("\t}\n");
         }
         out.append("}\n");
+    }
+
+    /**
+     * Two directives, both needed (verified against Caddy 2.10.2). The deferred one ({@code >name}) runs when the
+     * response is written, so it replaces the header the backend sent. A deferred operation is lost on responses Caddy
+     * generates from an error (basic auth 401, backend down 502), which the immediate one covers.
+     */
+    private static void responseHeader(StringBuilder out, String name, String value) {
+        out.append("\theader ").append(q(name)).append(' ').append(q(value)).append('\n');
+        out.append("\theader ").append(q(">" + name)).append(' ').append(q(value)).append('\n');
     }
 
     /**
