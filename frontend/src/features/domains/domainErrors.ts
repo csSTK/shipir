@@ -46,6 +46,8 @@ export function describeRemoveError(error: unknown): string {
         return i18n.t('domains:removeErrors.busy')
       case 'COMPOSE_DOWN_FAILED':
         return i18n.t('domains:removeErrors.stopFailed')
+      case 'DEPLOYMENT_FILES_NOT_REMOVED':
+        return i18n.t('domains:removeErrors.filesNotRemoved')
     }
   }
   return i18n.t('domains:removeErrors.generic')

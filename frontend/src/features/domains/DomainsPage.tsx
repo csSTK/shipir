@@ -121,13 +121,17 @@ function EnvironmentDomains({ id }: { id: string }) {
   const { data: user } = useCurrentUser()
   const proxy = useManagedProxy(id)
   const { data, isPending, refetch } = proxy
-  const loadFailed = blockingError(proxy) !== null
   const setup = useSetupProxy(id)
   const refresh = useRefreshProxy(id)
   const [runId, setRunId] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RunOutcome | null>(null)
   // the run whose end has been followed by a re-read of the state (settled, successfully or not)
   const [rereadRunId, setRereadRunId] = useState<string | null>(null)
+  // that re-read failed: a cached "no proxy" stays unconfirmed until a later read succeeds
+  const [rereadFailed, setRereadFailed] = useState(false)
+  if (rereadFailed && proxy.isSuccess) setRereadFailed(false)
+  const unconfirmed = runId !== null && rereadFailed && !data?.instance
+  const loadFailed = blockingError(proxy) !== null || unconfirmed
   const [advanced, setAdvanced, advancedReady] = useAdvancedMode()
   const isAdmin = user?.role === 'ADMIN'
   const canPublish = isAdmin || user?.role === 'OPERATOR'
@@ -195,7 +199,10 @@ function EnvironmentDomains({ id }: { id: string }) {
           runId={runId}
           onFinished={(result) => {
             setOutcome(result)
-            void refresh().finally(() => setRereadRunId(runId))
+            void refetch().then((reread) => {
+              setRereadFailed(reread.isError)
+              setRereadRunId(runId)
+            })
           }}
         />
         {outcome === 'FAILED' && (
@@ -216,7 +223,7 @@ function EnvironmentDomains({ id }: { id: string }) {
         actions={!loadFailed && data?.instance && advancedReady ? <Switch label={t('DomainsPage.advancedMode')} checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> : undefined}
       />
       {body}
-      <StaleNotice query={proxy} sticky />
+      {!unconfirmed && <StaleNotice query={proxy} sticky />}
     </section>
   )
 }

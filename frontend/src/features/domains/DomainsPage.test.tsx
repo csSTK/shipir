@@ -389,20 +389,24 @@ describe('DomainsPage', () => {
     const route = { id: 'r1', hostname: 'app.example.com', aliases: ['www.example.com'], containerName: 'web', targetPort: 80, backendScheme: 'HTTP', pathPrefix: null, entrypoint: null, certMode: 'ACME_HTTP', certificateId: null, redirectHttps: true, basicAuthUsers: [], responseHeaders: {}, advancedActive: false, containerState: 'running', detached: false }
 
     /** Serves a proxy that disappears once DELETE (or appears once POST) succeeds. */
-    function mockRemovable(role: string, options: { current?: unknown; failWith?: Error } = {}) {
+    function mockRemovable(role: string, options: { current?: unknown; failWith?: Error; reread?: () => Promise<unknown> } = {}) {
       let current: unknown = 'current' in options ? options.current : instance
+      let removed = false
       apiFetch.mockImplementation((path: string, init?: { method?: string }) => {
         if (path === '/auth/me') return Promise.resolve({ username: 'u', role, setupRequired: false })
         if (init?.method === 'DELETE') {
           if (options.failWith) return Promise.reject(options.failWith)
           current = null
+          removed = true
           return Promise.resolve(undefined)
         }
         if (init?.method === 'POST') {
           current = instance
           return Promise.resolve({ instance, runId: 'run-5' })
         }
-        if (path === '/hosts/h1/proxy/managed') return Promise.resolve({ instance: current, setupBlockedReason: null })
+        if (path === '/hosts/h1/proxy/managed') {
+          return removed && options.reread ? options.reread() : Promise.resolve({ instance: current, setupBlockedReason: null })
+        }
         if (path === '/hosts/h1/proxy/routes') return Promise.resolve([route])
         if (path === '/hosts/h1/proxy/routes/status' || path === '/hosts/h1/proxy/certificates') return Promise.resolve([])
         return Promise.reject(new Error(`unexpected ${path}`))
@@ -426,6 +430,44 @@ describe('DomainsPage', () => {
 
       expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
       expect(apiFetch).toHaveBeenCalledWith(...deleteCall)
+    })
+
+    async function confirmRemoval() {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove proxy' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove proxy' }))
+    }
+
+    it('closes the dialog and drops the removed proxy when reading the state again fails', async () => {
+      const reread = vi.fn().mockRejectedValue(new ApiError(502, 'x'))
+      mockRemovable('ADMIN', { reread })
+      renderPage()
+
+      await confirmRemoval()
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/could not load the domain settings/i)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Traefik' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Set up proxy' })).not.toBeInTheDocument()
+
+      reread.mockResolvedValue({ instance: null, setupBlockedReason: null })
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+    })
+
+    it('shows neither the removed proxy nor a setup form while the state is read again', async () => {
+      let answer: (value: unknown) => void = () => {}
+      mockRemovable('ADMIN', { reread: () => new Promise((resolve) => (answer = resolve)) })
+      renderPage()
+
+      await confirmRemoval()
+
+      expect(await screen.findByRole('status', { name: 'Loading domains' })).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Traefik' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Set up proxy' })).not.toBeInTheDocument()
+
+      await act(async () => answer({ instance: null, setupBlockedReason: 'PORTS_IN_USE' }))
+      expect(await screen.findByText(/already used by a container/i)).toBeInTheDocument()
     })
 
     it('does nothing when the confirmation is cancelled', async () => {
@@ -462,6 +504,7 @@ describe('DomainsPage', () => {
       [new ApiError(409, 'x', 'DEPLOYMENT_IN_PROGRESS'), /being deployed/i],
       [new ApiError(403, 'x'), /only administrators/i],
       [new ApiError(500, 'x'), /could not be removed/i],
+      [new ApiError(409, 'x', 'DEPLOYMENT_FILES_NOT_REMOVED'), /stopped but not removed.*ask an admin to check the permissions.*on the server/i],
     ])('keeps the dialog open and explains a failed removal (%#)', async (failWith, message) => {
       mockRemovable('ADMIN', { failWith })
       renderPage()
