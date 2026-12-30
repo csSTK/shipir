@@ -45,7 +45,7 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
   const stored = instance.dnsCredentialsHint !== null
   const [mode, setMode] = useState<CertMode>(instance.defaultCertMode)
   const [provider, setProvider] = useState(instance.dnsProvider ?? '')
-  const [replacing, setReplacing] = useState(!stored)
+  const [replacing, setReplacing] = useState(false)
   const [rows, setRows] = useState<Row[]>(() => [emptyRow()])
   const [remove, setRemove] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -54,6 +54,8 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
 
   const modes: CertMode[] = traefik ? ['ACME_HTTP', 'ACME_DNS', 'INTERNAL'] : ['ACME_HTTP', 'INTERNAL']
   const providerValue = provider.trim()
+  // Without stored credentials there is nothing to replace: the fields are always there.
+  const editing = !stored || replacing
 
   const fail = (message: string) => setProblem(message)
 
@@ -61,7 +63,7 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
     event.preventDefault()
     setProblem(null)
     setSaved(false)
-    const entered = replacing && !remove ? rows.filter((r) => r.name.trim()) : []
+    const entered = editing && !remove ? rows.filter((r) => r.name.trim()) : []
     const body: ProxyUpdateRequest = {}
     if (mode !== instance.defaultCertMode) body.defaultCertMode = mode
     const providerChanged = traefik && !remove && providerValue !== (instance.dnsProvider ?? '')
@@ -76,7 +78,7 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
     if (entered.length > 0) body.dnsCredentials = Object.fromEntries(entered.map((r) => [r.name.trim(), r.value]))
     if (remove) body.removeDnsCredentials = true
     if (body.dnsProvider !== undefined && !body.dnsCredentials) {
-      return fail(stored && !replacing ? t('ProxySettingsPanel.replaceFirst') : t('ProxySettingsPanel.credentialsRequired'))
+      return fail(!editing ? t('ProxySettingsPanel.replaceFirst') : t('ProxySettingsPanel.credentialsRequired'))
     }
     if (Object.keys(body).length === 0) return fail(t('ProxySettingsPanel.nothingChanged'))
     update.mutate(body, {
@@ -85,6 +87,8 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
         setRows([emptyRow()])
         setRemove(false)
         setReplacing(false)
+        // The server drops the provider together with removed credentials.
+        setProvider(result.instance.dnsProvider ?? '')
         setRunId(result.runId)
         setSaved(true)
       },
@@ -120,14 +124,14 @@ export function ProxySettingsPanel({ hostId, instance }: { hostId: string; insta
                 {t('ProxySettingsPanel.stored', { hint: instance.dnsCredentialsHint })}
               </p>
             )}
-            {stored && !replacing && (
+            {!editing && (
               <div className="proxy-settings__buttons">
                 <Button size="sm" variant="secondary" onClick={() => setReplacing(true)}>
                   {t('ProxySettingsPanel.replace')}
                 </Button>
               </div>
             )}
-            {replacing && !remove && (
+            {editing && !remove && (
               <>
                 <p className="proxy-settings__hint">{t('ProxySettingsPanel.credentialsHelp')}</p>
                 {rows.map((r) => (

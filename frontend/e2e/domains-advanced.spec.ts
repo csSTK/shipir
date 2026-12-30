@@ -136,6 +136,21 @@ test('an admin changes the proxy settings: credentials are never shown, only rep
   await expect(page.getByLabel('Variable value')).toHaveCount(0)
 })
 
+test('removing the DNS credentials brings back empty fields', async ({ page, api }) => {
+  setup(api, 'ADMIN')
+  await page.goto('/environments/a/domains')
+  await page.getByRole('switch', { name: 'Advanced mode' }).check()
+  await page.getByRole('checkbox', { name: 'Remove stored credentials' }).check()
+  const removed = { ...instance, dnsProvider: null, dnsCredentialsHint: null }
+  api.mock('PUT', '/api/hosts/a/proxy/managed', { status: 200, body: { instance: removed, runId: null } })
+  api.mock('GET', '/api/hosts/a/proxy/managed', { body: { instance: removed, setupBlockedReason: null } })
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved.')).toBeVisible()
+  await expect(page.getByLabel('DNS provider')).toHaveValue('')
+  await expect(page.getByLabel('Variable name')).toBeVisible()
+  await expect(page.getByLabel('Variable value')).toBeVisible()
+})
+
 test('the certificates link in the dialog closes it and shows the certificates section', async ({ page, api }) => {
   setup(api, 'OPERATOR')
   await page.goto('/environments/a/domains')

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
 import type { ProxyInstance } from './api.ts'
@@ -94,6 +95,46 @@ describe('ProxySettingsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0][1].body).toEqual({ removeDnsCredentials: true })
+  })
+
+  it('keeps the credential fields after a save when none are stored', async () => {
+    renderPanel(instance({ dnsProvider: null, dnsCredentialsHint: null }))
+    type(screen.getByLabelText('Default certificate'), 'INTERNAL')
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await screen.findByRole('status')
+    expect(screen.getByLabelText('Variable name')).toBeInTheDocument()
+    expect(screen.getByLabelText('Variable value')).toBeInTheDocument()
+  })
+
+  it('shows the fields and an empty provider after removing the credentials and saves a further mode change', async () => {
+    const removed = instance({ dnsProvider: null, dnsCredentialsHint: null })
+    function Harness() {
+      const [current, setCurrent] = useState(instance())
+      return (
+        <>
+          <button onClick={() => setCurrent(removed)}>reload</button>
+          <ProxySettingsPanel hostId="h1" instance={current} />
+        </>
+      )
+    }
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    apiFetch.mockResolvedValue({ instance: removed, runId: null })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Remove stored credentials' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await screen.findByRole('status')
+    fireEvent.click(screen.getByRole('button', { name: 'reload' }))
+    expect(screen.getByLabelText('DNS provider')).toHaveValue('')
+    expect(screen.getByLabelText('Variable name')).toBeInTheDocument()
+    expect(screen.getByLabelText('Variable value')).toBeInTheDocument()
+    type(screen.getByLabelText('Default certificate'), 'INTERNAL')
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1][1].body).toEqual({ defaultCertMode: 'INTERNAL' })
   })
 
   it('explains that the DNS settings are still in use', async () => {
