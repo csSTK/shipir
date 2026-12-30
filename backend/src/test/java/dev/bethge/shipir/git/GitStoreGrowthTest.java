@@ -6,6 +6,7 @@ import dev.bethge.shipir.common.net.EgressPolicy;
 import dev.bethge.shipir.common.net.EgressProperties;
 import dev.bethge.shipir.common.security.SecretCipher;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.ResetCommand;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.transport.PacketLineOut;
@@ -18,11 +19,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.util.unit.DataSize;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -49,6 +52,10 @@ class GitStoreGrowthTest {
     private Path store;
     private String url;
     private final Random random = new Random(7);
+    /** A commit the server does not hand out. */
+    private volatile String refused;
+    /** A commit that arrives slowly, so the size limit is looked at while it is still on the way. */
+    private volatile String slow;
 
     @BeforeEach
     void start() throws Exception {
@@ -75,6 +82,7 @@ class GitStoreGrowthTest {
         up.setBiDirectionalPipe(false);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         String type;
+        boolean trickle = false;
         if (ex.getRequestURI().getPath().endsWith("/info/refs")) {
             PacketLineOut pckOut = new PacketLineOut(out);
             pckOut.writeString("# service=git-upload-pack\n");
@@ -86,14 +94,36 @@ class GitStoreGrowthTest {
             if ("gzip".equals(ex.getRequestHeaders().getFirst("Content-Encoding"))) {
                 in = new GZIPInputStream(in);
             }
-            up.upload(in, out, null);
+            byte[] request = in.readAllBytes();
+            if (refused != null && new String(request, StandardCharsets.ISO_8859_1).contains("want " + refused)) {
+                ex.sendResponseHeaders(500, -1);
+                ex.close();
+                return;
+            }
+            up.upload(new ByteArrayInputStream(request), out, null);
+            trickle = slow != null && new String(request, StandardCharsets.ISO_8859_1).contains("want " + slow);
             type = "application/x-git-upload-pack-result";
         }
         ex.getResponseHeaders().add("Content-Type", type);
         byte[] body = out.toByteArray();
         ex.sendResponseHeaders(200, body.length);
-        ex.getResponseBody().write(body);
+        int chunk = trickle ? 100_000 : body.length;
+        for (int i = 0; i < body.length; i += chunk) {
+            ex.getResponseBody().write(body, i, Math.min(chunk, body.length - i));
+            ex.getResponseBody().flush();
+            if (trickle) {
+                pause();
+            }
+        }
         ex.close();
+    }
+
+    private static void pause() throws IOException {
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            throw new IOException(e);
+        }
     }
 
     private GitRepositoryService service(DataSize cap) {
@@ -212,6 +242,109 @@ class GitStoreGrowthTest {
 
         String latest = commit("data.bin", noise(16 * MB / 5));
 
+        assertThat(sync(cap).commitSha()).isEqualTo(latest);
+    }
+
+    @Test
+    void updatesKeepWorkingWhenOnlyTheOldAndTheNewPackTogetherExceedTheCap() throws Exception {
+        DataSize cap = DataSize.ofBytes(5L * MB / 2);
+        commit("data.bin", noise(MB));
+        sync(cap);
+
+        for (int i = 0; i < 3; i++) {
+            byte[] content = noise(MB);
+            String latest = commit("data.bin", content);
+            assertThat(sync(cap).commitSha()).as("update %d", i + 1).isEqualTo(latest);
+            assertThat(dir.resolve("data.bin")).hasBinaryContent(content);
+            assertThat(onDisk()).isLessThan(cap.toBytes());
+        }
+    }
+
+    private void assertTooLarge(DataSize cap) {
+        assertThatThrownBy(() -> sync(cap)).isInstanceOfSatisfying(GitOperationException.class,
+                e -> assertThat(e.code()).isEqualTo("GIT_REPO_TOO_LARGE"));
+    }
+
+    @Test
+    void anUpdateTooLargeByItselfIsRefusedAndLeavesTheFilesAlone() throws Exception {
+        DataSize cap = DataSize.ofBytes(5L * MB / 2);
+        byte[] old = noise(MB);
+        commit("data.bin", old);
+        sync(cap);
+        commit("data.bin", noise(7 * MB / 5));
+
+        assertTooLarge(cap);
+        assertTooLarge(cap);
+        assertThat(dir.resolve("data.bin")).hasBinaryContent(old);
+    }
+
+    @Test
+    void theUnchangedCommitIsStillRefusedUnderALowerCap() throws Exception {
+        commit("data.bin", noise(MB));
+        sync(DataSize.ofMegabytes(10));
+
+        assertTooLarge(DataSize.ofBytes(3L * MB / 2));
+    }
+
+    /** A checkout with its own {@code .git} and no store, as earlier versions made them. */
+    private String checkOutLikeAnEarlierVersion() throws Exception {
+        Files.write(work.resolve("old.txt"), "old".getBytes());
+        String first = commit("data.bin", noise(MB));
+        try (Git old = Git.init().setDirectory(Files.createDirectories(dir).toFile()).call()) {
+            old.fetch().setRemote(work.toUri().toString()).setRefSpecs("+refs/heads/main:refs/shipir/target").call();
+            old.reset().setMode(ResetCommand.ResetType.HARD).setRef(first).call();
+        }
+        origin.rm().addFilepattern("old.txt").call();
+        return first;
+    }
+
+    @Test
+    void anOlderCheckoutNearTheCapCanBeUpdatedAndUpdatedAgain() throws Exception {
+        DataSize cap = DataSize.ofBytes(5L * MB / 2);
+        slow = checkOutLikeAnEarlierVersion();
+
+        for (int i = 0; i < 2; i++) {
+            String latest = commit("data.bin", noise(MB));
+            assertThat(sync(cap).commitSha()).isEqualTo(latest);
+            assertThat(dir.resolve("old.txt")).doesNotExist();
+            assertThat(onDisk()).isLessThan(cap.toBytes());
+        }
+    }
+
+    @Test
+    void aFailedFirstUpdateOfAnOlderCheckoutDoesNotBlockTheNextOne() throws Exception {
+        DataSize cap = DataSize.ofBytes(5L * MB / 2);
+        refused = checkOutLikeAnEarlierVersion();
+        commit("data.bin", noise(MB));
+        assertThatThrownBy(() -> sync(cap)).isInstanceOfSatisfying(GitOperationException.class,
+                e -> assertThat(e.code()).isEqualTo("GIT_UNREACHABLE"));
+        refused = null;
+        String latest = commit("data.bin", noise(MB));
+
+        assertThat(sync(cap).commitSha()).isEqualTo(latest);
+        assertThat(dir.resolve("old.txt")).doesNotExist();
+    }
+
+    @Test
+    void anAddedFileCountsTogetherWithTheKeptOnesOnEverySync() throws Exception {
+        DataSize cap = DataSize.ofBytes(5L * MB / 2);
+        commit("data.bin", noise(MB));
+        sync(cap);
+        commit("added.bin", noise(3 * MB / 5));
+
+        assertTooLarge(cap);
+        assertTooLarge(cap);
+        assertThat(dir.resolve("added.bin")).doesNotExist();
+    }
+
+    @Test
+    void anAddedFileThatFitsStaysAcceptedOnTheNextSync() throws Exception {
+        DataSize cap = DataSize.ofBytes(7L * MB / 2);
+        commit("data.bin", noise(MB));
+        sync(cap);
+        String latest = commit("added.bin", noise(3 * MB / 5));
+
+        assertThat(sync(cap).commitSha()).isEqualTo(latest);
         assertThat(sync(cap).commitSha()).isEqualTo(latest);
     }
 

@@ -99,8 +99,9 @@ shipir:
     # Link-local and cloud metadata addresses stay blocked either way.
     allow-private-ranges: ${SHIPIR_EGRESS_ALLOW_PRIVATE_RANGES:false}
   git:
-    # overall deadline of one fetch (connect-timeout is only an inactivity timeout) and cap for the checkout dir on disk;
-    # exceeding either aborts the fetch and deletes the directory (GIT_CLONE_TIMEOUT / GIT_REPO_TOO_LARGE)
+    # overall deadline of one fetch (connect-timeout is only an inactivity timeout) and cap for the checkout dir plus its
+    # Git store on disk (during an update the objects of the commit still checked out do not count). Exceeding either
+    # aborts the fetch (GIT_CLONE_TIMEOUT / GIT_REPO_TOO_LARGE); only a checkout that fetch created is deleted
     clone-timeout: 10m
     max-checkout-size: 500MB
     poll-enabled: true

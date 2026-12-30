@@ -17,6 +17,7 @@ import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.pack.PackConfig;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.treewalk.TreeWalk;
+import org.eclipse.jgit.util.io.CountingOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,6 +42,7 @@ import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -59,6 +61,8 @@ public class GitObjectStore {
 
     /** Where in a rebuilt store {@code HEAD} of the unusable one is noted. */
     static final String PREVIOUS = "previous/";
+    /** Present while the last fetch of the files of an earlier checkout has failed. */
+    static final String RECALL_FAILED = "recall-failed";
     /** Directory below the stacks base directory; in backups like the checkouts, without the staging stores. */
     public static final String DIRECTORY = ".git-store";
     /** Commits checked out from a store, latest first. */
@@ -117,6 +121,40 @@ public class GitObjectStore {
 
         boolean exists() {
             return Files.isRegularFile(dir.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS);
+        }
+
+        /** The commit {@code HEAD} of the store names; empty before the first checkout. */
+        Optional<String> checkedOut() {
+            return StoreCheckout.recordedCommit(dir, "");
+        }
+
+        /** Drops what failed runs left in a store nothing was checked out from, so it cannot count against this one. */
+        void discardObjects() throws IOException {
+            Path objects = dir.resolve("objects");
+            if (Files.isSymbolicLink(dir) || Files.isSymbolicLink(objects)) {
+                return;
+            }
+            CloneGuard.deleteQuietly(objects);
+            CloneGuard.deleteQuietly(dir.resolve("refs/shipir"));
+            Files.deleteIfExists(dir.resolve("shallow"));
+            Files.createDirectories(objects.resolve("pack"));
+            Files.createDirectories(objects.resolve("info"));
+        }
+
+        /** Size of the store once it holds {@code commit} only, packed as {@link #compact} does it. */
+        long footprint(Repository repository, ObjectId commit, CloneGuard deadline) throws IOException {
+            Set<RevObject> objects = new LinkedHashSet<>();
+            try (RevWalk walk = new RevWalk(repository); ObjectReader reader = repository.newObjectReader()) {
+                add(walk, reader, commit, objects, deadline);
+            }
+            CountingOutputStream pack = new CountingOutputStream(OutputStream.nullOutputStream());
+            try (ObjectReader reader = repository.newObjectReader();
+                 PackWriter writer = packWriter(repository, reader)) {
+                writer.preparePack(objects.iterator());
+                writer.writePack(NullProgressMonitor.INSTANCE, deadline, pack);
+                writer.writeIndex(pack);
+            }
+            return CloneGuard.size(dir) - CloneGuard.size(dir.resolve("objects")) + pack.getCount();
         }
 
         /**
@@ -224,33 +262,32 @@ public class GitObjectStore {
          * it as fit: their additional objects may take twice the size of the current one (at least
          * {@link #MIN_EARLIER_BYTES}), and current and earlier together at most half of {@code maxBytes}. With
          * {@code maxBytes} 0 only the checked-out commit is kept. Works offline and stops after {@code timeout}; old
-         * objects are deleted only once the new pack is on disk, so a failure leaves a usable store. Returns whether
-         * the store got smaller.
+         * objects are deleted only once the new pack is on disk, so a failure leaves a usable store. Returns the size
+         * of the rewritten store, empty if it was not rewritten.
          */
-        boolean compact(Path workTree, long maxBytes, Duration timeout) {
+        OptionalLong compact(Path workTree, long maxBytes, Duration timeout) {
             Path objectsDir = dir.resolve("objects");
             Path packs = objectsDir.resolve("pack");
             // a link would take the deletions somewhere else
             if (!exists() || Stream.of(dir, objectsDir, packs).anyMatch(Files::isSymbolicLink)) {
-                return false;
+                return OptionalLong.empty();
             }
             try {
                 List<Path> loose = list(objectsDir, "").stream()
                         .filter(path -> path.getFileName().toString().length() == 2).toList();
                 if (maxBytes > 0 && loose.isEmpty() && list(packs, ".pack").size() <= 1) {
-                    return false;
+                    return OptionalLong.empty();
                 }
-                long before = CloneGuard.size(dir);
                 CloneGuard deadline = new CloneGuard(null, null, Long.MAX_VALUE, timeout.toNanos());
                 String keptPack;
                 try (Repository repository = build(workTree)) {
                     ObjectId head = repository.resolve(Constants.HEAD);
                     if (head == null) {
-                        return false;
+                        return OptionalLong.empty();
                     }
                     Set<ObjectId> commits = new LinkedHashSet<>();
                     Set<RevObject> objects = new LinkedHashSet<>();
-                    collect(repository, head, maxBytes, commits, objects);
+                    collect(repository, head, maxBytes, commits, objects, deadline);
                     keptPack = writePack(repository, objects, packs, deadline);
                     removeOtherRefs(repository);
                     repository.getObjectDatabase().setShallowCommits(commits);
@@ -264,18 +301,18 @@ public class GitObjectStore {
                     Files.delete(file);
                 }
                 loose.forEach(CloneGuard::deleteQuietly);
-                return CloneGuard.size(dir) < before;
+                return OptionalLong.of(CloneGuard.size(dir));
             } catch (IOException | RuntimeException e) {
                 log.warn("Could not compact a Git store: {}", e.getClass().getSimpleName());
-                return false;
+                return OptionalLong.empty();
             }
         }
 
         /** HEAD with everything it needs, then earlier commits while they fit. */
         private void collect(Repository repository, ObjectId head, long maxBytes, Set<ObjectId> commits,
-                             Set<RevObject> objects) throws IOException {
+                             Set<RevObject> objects, CloneGuard deadline) throws IOException {
             try (RevWalk walk = new RevWalk(repository); ObjectReader reader = repository.newObjectReader()) {
-                long current = add(walk, reader, head, objects);
+                long current = add(walk, reader, head, objects, deadline);
                 commits.add(head.copy());
                 long room = Math.max(0, Math.min(Math.max(2 * current, MIN_EARLIER_BYTES), maxBytes / 2 - current));
                 for (String name : history()) {
@@ -284,7 +321,7 @@ public class GitObjectStore {
                         continue;
                     }
                     Set<RevObject> more = new LinkedHashSet<>(objects);
-                    room -= add(walk, reader, commit, more);
+                    room -= add(walk, reader, commit, more, deadline);
                     if (room < 0) {
                         break;
                     }
@@ -295,7 +332,8 @@ public class GitObjectStore {
         }
 
         /** Adds the commit, its trees and blobs; returns the size of those not in {@code objects} before. */
-        private long add(RevWalk walk, ObjectReader reader, ObjectId id, Set<RevObject> objects) throws IOException {
+        private long add(RevWalk walk, ObjectReader reader, ObjectId id, Set<RevObject> objects, CloneGuard deadline)
+                throws IOException {
             RevCommit commit = walk.parseCommit(id);
             long size = 0;
             if (objects.add(commit)) {
@@ -312,6 +350,7 @@ public class GitObjectStore {
                 try (TreeWalk entries = new TreeWalk(reader)) {
                     entries.addTree(tree);
                     while (entries.next()) {
+                        checkTime(deadline);
                         FileMode mode = entries.getFileMode(0);
                         if (FileMode.TREE.equals(mode)) {
                             trees.add(walk.lookupTree(entries.getObjectId(0)));
@@ -335,19 +374,13 @@ public class GitObjectStore {
                 throws IOException {
             Path pack = packs.resolve("compact.pack.tmp");
             Path index = packs.resolve("compact.idx.tmp");
-            // the remote chooses the content: existing deltas are reused, none are searched for
-            PackConfig config = new PackConfig(repository);
-            config.setDeltaCompress(false);
-            config.setThreads(1);
             try (ObjectReader reader = repository.newObjectReader();
-                 PackWriter writer = new PackWriter(config, reader)) {
+                 PackWriter writer = packWriter(repository, reader)) {
                 writer.preparePack(objects.iterator());
                 String name = "pack-" + writer.computeName().name();
                 write(pack, out -> writer.writePack(NullProgressMonitor.INSTANCE, deadline, out));
                 write(index, writer::writeIndex);
-                if (deadline.check() != null) {
-                    throw new IOException("Compaction took too long");
-                }
+                checkTime(deadline);
                 Path keptPack = packs.resolve(name + ".pack");
                 Path keptIndex = packs.resolve(name + ".idx");
                 // the same objects give the same name: such a pack is only good with both of its files
@@ -362,6 +395,20 @@ public class GitObjectStore {
             } finally {
                 Files.deleteIfExists(pack);
                 Files.deleteIfExists(index);
+            }
+        }
+
+        /** The remote chooses the content: existing deltas are reused, none are searched for. */
+        private static PackWriter packWriter(Repository repository, ObjectReader reader) {
+            PackConfig config = new PackConfig(repository);
+            config.setDeltaCompress(false);
+            config.setThreads(1);
+            return new PackWriter(config, reader);
+        }
+
+        private static void checkTime(CloneGuard deadline) throws IOException {
+            if (deadline.check() != null) {
+                throw new IOException("Compaction took too long");
             }
         }
 

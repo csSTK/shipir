@@ -8,6 +8,8 @@ import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheBuilder;
 import org.eclipse.jgit.dircache.DirCacheEntry;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Repository;
@@ -45,6 +47,24 @@ final class StoreCheckout {
             git.reset().setMode(ResetCommand.ResetType.HARD).setRef(commit.name()).call();
         }
         removeGitDirectory(repoDir);
+    }
+
+    /** Bytes of the files {@code commit} checks out. */
+    static long size(Repository repository, ObjectId commit, CloneGuard deadline) throws IOException {
+        long size = 0;
+        try (RevWalk revWalk = new RevWalk(repository); TreeWalk walk = new TreeWalk(repository)) {
+            walk.addTree(revWalk.parseCommit(commit).getTree());
+            walk.setRecursive(true);
+            while (walk.next()) {
+                if (deadline.check() != null) {
+                    throw new IOException("Reading the commit took too long");
+                }
+                if (!FileMode.GITLINK.equals(walk.getFileMode(0))) {
+                    size += walk.getObjectReader().getObjectSize(walk.getObjectId(0), Constants.OBJ_BLOB);
+                }
+            }
+        }
+        return size;
     }
 
     /**

@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Collection;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.concurrent.ExecutionException;
@@ -132,35 +133,40 @@ public class GitRepositoryService {
         composeFile(repoDir, composePath);
 
         String commit = null;
-        CloneGuard guard;
+        CloneGuard.Violation violation;
         try (GitObjectStore.Lease lease = store.lock(repoDir)) {
             if (absent) {
                 lease.wipe(); // no checkout, no history: as if the Git directory were inside it
             }
             long maxBytes = properties.maxCheckoutSize().toBytes();
-            Attempt attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider);
-            // kept history must never be why a repository is too large: drop it and try once more
-            if (attempt.guard().violation() == CloneGuard.Violation.TOO_LARGE && !absent
-                    && lease.compact(repoDir, 0, properties.cloneTimeout())) {
-                attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider);
+            Optional<String> previous = lease.checkedOut();
+            Attempt attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider, 0);
+            // old objects must never be why a repository is too large: keep only the checked-out commit and try once
+            // more. Its objects are needed to check out the next one, so they do not count while it is still that one
+            if (attempt.violation() == CloneGuard.Violation.TOO_LARGE && !attempt.targetTooLarge() && !absent) {
+                OptionalLong kept = lease.compact(repoDir, 0, properties.cloneTimeout());
+                if (kept.isPresent()) {
+                    long allowance = previous.equals(lease.checkedOut()) ? kept.getAsLong() : 0;
+                    attempt = attempt(lease, repoDir, gitLeft, repoUrl.trim(), gitRef, provider, allowance);
+                }
             }
             commit = attempt.commit();
-            guard = attempt.guard();
-            if (guard.violation() == null) {
+            violation = attempt.violation();
+            if (violation == null) {
                 // the verdict is in: compaction cannot make this sync fail any more
                 lease.compact(repoDir, maxBytes, properties.cloneTimeout());
             }
-            if (guard.violation() != null && absent) {
+            if (violation != null && absent) {
                 lease.wipe();
             }
         }
-        if (guard.violation() != null) {
+        if (violation != null) {
             if (absent) {
                 // only a checkout this call created is removed; an existing one may back a running stack
                 CloneGuard.deleteQuietly(repoDir);
             }
-            log.warn("Git checkout aborted: {}", guard.violation());
-            throw guard.violation() == CloneGuard.Violation.TIMEOUT
+            log.warn("Git checkout aborted: {}", violation);
+            throw violation == CloneGuard.Violation.TIMEOUT
                     ? new GitOperationException(HttpStatus.GATEWAY_TIMEOUT, "GIT_CLONE_TIMEOUT",
                             "Reading the repository took too long")
                     : new GitOperationException(HttpStatus.PAYLOAD_TOO_LARGE, "GIT_REPO_TOO_LARGE",
@@ -172,17 +178,34 @@ public class GitRepositoryService {
     /**
      * One fetch and checkout under its own guard. A failure after the guard tripped is not thrown: the guard's
      * violation is the result then.
+     *
+     * @param allowance store bytes of the checked-out commit, which do not count while another one is fetched
      */
     private Attempt attempt(GitObjectStore.Lease lease, Path repoDir, boolean gitLeft, String url, String gitRef,
-                            CredentialsProvider provider) {
-        CloneGuard guard = new CloneGuard(repoDir, lease.dir(), properties.maxCheckoutSize().toBytes(),
+                            CredentialsProvider provider, long allowance) {
+        long maxBytes = properties.maxCheckoutSize().toBytes();
+        CloneGuard guard = new CloneGuard(repoDir, lease.dir(), maxBytes + allowance,
                 properties.cloneTimeout().toNanos());
         String commit = null;
         try (Repository repository = lease.open(repoDir); Git git = new Git(repository)) {
+            boolean first = repository.resolve("HEAD") == null; // nothing was checked out from this store yet
+            if (first) {
+                lease.discardObjects();
+            }
             commit = fetch(git, url, gitRef, provider, guard);
             if (guard.check() == null) {
-                if (repository.resolve("HEAD") == null) { // nothing was checked out from this store yet
-                    recallEarlierFiles(git, lease.dir(), repoDir, gitLeft, url, provider, guard);
+                if (first) {
+                    long recalled = recallEarlierFiles(git, lease.dir(), repoDir, gitLeft, url, provider, guard);
+                    if (recalled > 0) {
+                        guard = new CloneGuard(repoDir, lease.dir(), maxBytes + recalled, guard.remainingNanos());
+                    }
+                }
+                // what the store and the checkout hold afterwards, shared objects included, before any file changes
+                ObjectId target = ObjectId.fromString(commit);
+                CloneGuard deadline = new CloneGuard(null, null, Long.MAX_VALUE, guard.remainingNanos());
+                if (lease.footprint(repository, target, deadline)
+                        + StoreCheckout.size(repository, target, deadline) > maxBytes) {
+                    return new Attempt(commit, CloneGuard.Violation.TOO_LARGE, true);
                 }
                 StoreCheckout.reset(repository, repoDir, ObjectId.fromString(commit));
                 lease.remember(ObjectId.fromString(commit));
@@ -198,10 +221,11 @@ public class GitRepositoryService {
                         "The repository could not be read");
             }
         }
-        return new Attempt(commit, guard);
+        return new Attempt(commit, guard.violation(), false);
     }
 
-    private record Attempt(String commit, CloneGuard guard) {
+    /** {@code targetTooLarge}: the commit itself does not fit, whatever else the store holds. */
+    private record Attempt(String commit, CloneGuard.Violation violation, boolean targetTooLarge) {
     }
 
     /**
@@ -286,25 +310,46 @@ public class GitRepositoryService {
      * For the first checkout from a store: a checkout made by an earlier version (or with a store since rebuilt) holds
      * files of a commit the store does not know. That commit is fetched, so the reset deletes what is gone since. The old
      * {@code .git} is container-writable: a forged {@code HEAD} can only pick another commit of the same repository.
+     * A fetch may fail for a passing reason, so the files are only given up on after two failures in a row.
+     * That commit is not part of the checkout's size: it may add up to the cap once more, until it is compacted away.
+     *
+     * @return the bytes it added to the store
      */
-    private void recallEarlierFiles(Git git, Path storeDir, Path repoDir, boolean gitLeft, String url,
+    private long recallEarlierFiles(Git git, Path storeDir, Path repoDir, boolean gitLeft, String url,
                                     CredentialsProvider provider, CloneGuard guard) throws GitAPIException, IOException {
         Optional<String> noted = StoreCheckout.recordedCommit(storeDir, GitObjectStore.PREVIOUS);
         if (noted.isEmpty() && !gitLeft) {
-            return;
+            return 0;
         }
+        ObjectId earlier = noted.or(() -> StoreCheckout.recordedCommit(repoDir, ".git/")).map(ObjectId::fromString)
+                .orElseThrow(() -> previousFilesUnknown(storeDir, repoDir));
+        Path failedBefore = storeDir.resolve(GitObjectStore.RECALL_FAILED);
+        long before = CloneGuard.size(storeDir);
+        long added = 0;
         try {
-            ObjectId earlier = noted.or(() -> StoreCheckout.recordedCommit(repoDir, ".git/")).map(ObjectId::fromString)
-                    .orElseThrow(() -> previousFilesUnknown(storeDir, repoDir));
             if (!git.getRepository().getObjectDatabase().has(earlier)) {
-                fetch(git, url, earlier.name(), provider, guard);
+                long used = CloneGuard.size(repoDir) - CloneGuard.size(repoDir.resolve(".git")) + before;
+                fetch(git, url, earlier.name(), provider, new CloneGuard(repoDir, storeDir,
+                        used + properties.maxCheckoutSize().toBytes(), guard.remainingNanos()));
+                added = CloneGuard.size(storeDir) - before;
             }
             StoreCheckout.seedIndex(git.getRepository(), earlier);
+            Files.deleteIfExists(failedBefore);
+            return added;
         } catch (GitAPIException | IOException | GitOperationException e) {
-            if (guard.check() != null) {
-                throw e; // a timeout or the size cap, reported as such; the next run tries again
+            if (guard.remainingNanos() <= 0) {
+                throw e; // reported as a timeout; the next run tries again
             }
-            throw previousFilesUnknown(storeDir, repoDir);
+            if (Files.exists(failedBefore, LinkOption.NOFOLLOW_LINKS)) {
+                throw previousFilesUnknown(storeDir, repoDir);
+            }
+            Files.createFile(failedBefore);
+            if (e instanceof GitOperationException o && !o.code().equals("GIT_REF_NOT_FOUND")) {
+                throw o;
+            }
+            // not "ref not found": the ref that was asked for is there
+            throw new GitOperationException(HttpStatus.BAD_GATEWAY, "GIT_UNREACHABLE",
+                    "The files of the last version could not be fetched. Run the action again.");
         }
     }
 
@@ -424,6 +469,7 @@ public class GitRepositoryService {
     private static GitOperationException previousFilesUnknown(Path storeDir, Path repoDir) {
         StoreCheckout.removeGitDirectory(repoDir);
         CloneGuard.deleteQuietly(storeDir.resolve(GitObjectStore.PREVIOUS));
+        CloneGuard.deleteQuietly(storeDir.resolve(GitObjectStore.RECALL_FAILED));
         return new GitOperationException(HttpStatus.CONFLICT, "GIT_PREVIOUS_FILES_UNKNOWN",
                 "Shipir could not tell which files the last version had, so files that were removed from the "
                         + "repository may stay in the deployment. Run the action again to continue.");

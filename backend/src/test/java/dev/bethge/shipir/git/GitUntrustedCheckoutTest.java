@@ -493,6 +493,8 @@ class GitUntrustedCheckoutTest {
         tipsOnly = true;
         secondCommit();
         assertThatThrownBy(() -> sync("main")).isInstanceOfSatisfying(GitOperationException.class,
+                e -> assertThat(e.code()).isEqualTo("GIT_UNREACHABLE"));
+        assertThatThrownBy(() -> sync("main")).isInstanceOfSatisfying(GitOperationException.class,
                 e -> assertThat(e.code()).isEqualTo("GIT_PREVIOUS_FILES_UNKNOWN"));
         sync("main");
         assertThat(dir.resolve("new.txt")).hasContent("new\n");
@@ -501,6 +503,22 @@ class GitUntrustedCheckoutTest {
                     assertThat(e.code()).isEqualTo("GIT_COMMIT_UNAVAILABLE");
                     assertThat(e.getMessage()).contains("older version");
                 });
+    }
+
+    @Test
+    void oneFailedFetchOfTheEarlierCommitStillRemovesDeletedFilesOnTheNextRun() throws Exception {
+        checkOutLikeAnEarlierVersion();
+        secondCommit();
+        tipsOnly = true;
+        assertThatThrownBy(() -> sync("main")).isInstanceOfSatisfying(GitOperationException.class,
+                e -> assertThat(e.code()).isEqualTo("GIT_UNREACHABLE"));
+        assertThat(dir.resolve("old.txt")).exists();
+
+        tipsOnly = false;
+        sync("main"); // a new service, as after a restart
+
+        assertThat(dir.resolve("new.txt")).hasContent("new\n");
+        assertThat(dir.resolve("old.txt")).doesNotExist();
     }
 
     @Test

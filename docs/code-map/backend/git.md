@@ -8,7 +8,7 @@
 - backend/src/main/java/dev/bethge/shipir/git/GitObjectStore.java: per-checkout Git dir in <stacks>/.git-store; rebuild, compaction, no JGit GC
 - backend/src/main/java/dev/bethge/shipir/git/StoreCheckout.java: reset --hard with the store as git dir, removes planted links and repo/.git, reads an old HEAD
 - backend/src/test/java/dev/bethge/shipir/git/GitUntrustedCheckoutTest.java: hostile repo/.git and links, per-checkout store, offline rollback, older checkouts
-- backend/src/test/java/dev/bethge/shipir/git/GitStoreGrowthTest.java: store stays bounded over many syncs, oversized stores recover, offline rollback
+- backend/src/test/java/dev/bethge/shipir/git/GitStoreGrowthTest.java: store stays bounded over many syncs, updates near the size cap, oversized stores recover, offline rollback
 - backend/src/main/java/dev/bethge/shipir/git/{GitPollingScheduler,AutoUpdateDeployments,AutoUpdateFailedException}.java: scheduled ls-remote poll over the AutoUpdateDeployments port (implemented by compose/), redeploy only on a new commit
 - backend/src/test/java/dev/bethge/shipir/git/{GitTestBase,GitCredentialApiTest,GitCredentialConnectionTest,GitCredentialWithoutKeyTest,GitCredentialHostBindingTest}.java: credential API against a JDK HttpServer smart-HTTP stub, hint only, host binding
 - backend/src/test/java/dev/bethge/shipir/git/{GitHostBindingTest,HostBoundCredentialsProviderTest,GitRemoteCheckerTest,GitEgressTest,PinnedHttpConnectionTest,GitSyncLimitsTest,GitComposeFileReadTest,GitPollingSchedulerTest}.java: binding rules, egress and rebinding, clone limits, compose file read, scheduler
