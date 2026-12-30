@@ -14,14 +14,19 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Retention sweep for deployment directories (plaintext {@code .env}, Git checkouts) that a deleted environment left on
- * disk, for example because a run still held its lock when the environment was deleted (see {@link HostStacksCleaner}).
+ * Retention sweep for deployment directories (plaintext {@code .env}, Git checkouts) left on disk by a deleted
+ * environment (for example because a run still held its lock, see {@link HostStacksCleaner}) or a removed deployment.
  *
  * <p><b>Safeguard.</b> A directory is removed only if (1) it is a direct child named like a canonical UUID and a real
  * directory, (2) it carries the marker Shipir wrote after the delete of the environment committed
  * ({@link DeletedHostMarkers}), and (3) no host row with that id exists, checked last, right before the delete. So a
  * database restored from an older backup, an empty or wrong database, or a directory somebody put there never makes
  * a live deployment look orphaned. If the database query fails, that directory is kept. A marker on a directory whose host exists is removed and logged.
+ *
+ * <p><b>Leftovers of removed deployments.</b> A directory a deployment delete could not remove completely carries a
+ * reserved name that no deployment can have (see {@link ComposeFileRepository#detach}), so it needs no marker. It is kept
+ * while the deployment whose id it carries still exists (a delete that has not committed); else what can be deleted of it
+ * is deleted and the rest is tried again with the next sweep.
  *
  * <p><b>Lock.</b> The marker records the deployment ids; every one must be lockable at once ({@link DeploymentLocks}),
  * else a run is still going and the directory waits for the next sweep. The locks are held across the check and delete.
@@ -33,11 +38,14 @@ class OrphanedStacksSweep implements RetentionSweep {
 
     private final ComposeFileRepository files;
     private final DockerHostRepository hosts;
+    private final DeploymentRepository deployments;
     private final DeploymentLocks locks;
 
-    OrphanedStacksSweep(ComposeFileRepository files, DockerHostRepository hosts, DeploymentLocks locks) {
+    OrphanedStacksSweep(ComposeFileRepository files, DockerHostRepository hosts, DeploymentRepository deployments,
+                        DeploymentLocks locks) {
         this.files = files;
         this.hosts = hosts;
+        this.deployments = deployments;
         this.locks = locks;
     }
 
@@ -59,8 +67,23 @@ class OrphanedStacksSweep implements RetentionSweep {
                         e.getClass().getSimpleName());
             }
         }
+        for (ComposeFileRepository.Leftover leftover : files.listLeftovers()) {
+            try {
+                if (deployments.existsById(leftover.deploymentId())) {
+                    log.warn("Keeping {} of host {}: its deployment still exists", leftover.name(), leftover.hostId());
+                } else if (files.deleteLeftover(leftover)) {
+                    removed++;
+                } else {
+                    log.warn("Leftover {} of host {} still cannot be removed completely", leftover.name(),
+                            leftover.hostId());
+                }
+            } catch (RuntimeException e) {
+                log.warn("Could not remove the leftover {} of host {}: {}", leftover.name(), leftover.hostId(),
+                        e.getClass().getSimpleName());
+            }
+        }
         if (removed > 0) {
-            log.info("Removed {} leftover deployment directories of deleted environments", removed);
+            log.info("Removed {} leftover deployment directories", removed);
         }
         return removed;
     }

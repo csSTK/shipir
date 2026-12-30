@@ -470,4 +470,32 @@ class SecureFilesTest {
         }
         assertThat(deep).doesNotExist();
     }
+
+    @Test
+    void bestEffortDeleteContinuesPastAFailureAndNeverFollowsLinks() throws IOException {
+        Path tree = Files.createDirectories(root.resolve("tree/locked")).getParent();
+        Files.writeString(tree.resolve("locked/stays"), "x");
+        Files.writeString(tree.resolve("goes"), "x");
+        Files.createSymbolicLink(tree.resolve("link-dir"), outside);
+        Files.setPosixFilePermissions(tree.resolve("locked"),
+                java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(tree.resolve("locked")),
+                    "skipped: permissions have no effect for this user (root)");
+            try (SecureFiles.Parent p = SecureFiles.openParent(root, "tree", false, null)) {
+                assertThat(p.dir().deleteTreeAsFarAsPossible("tree")).isFalse();
+            }
+            assertThat(tree.resolve("locked/stays")).exists();
+            assertThat(tree.resolve("goes")).doesNotExist();
+            assertThat(Files.exists(tree.resolve("link-dir"), java.nio.file.LinkOption.NOFOLLOW_LINKS)).isFalse();
+            assertThat(outside.resolve("f.txt")).hasContent("SECRET");
+        } finally {
+            Files.setPosixFilePermissions(tree.resolve("locked"),
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+        try (SecureFiles.Parent p = SecureFiles.openParent(root, "tree", false, null)) {
+            assertThat(p.dir().deleteTreeAsFarAsPossible("tree")).isTrue();
+        }
+        assertThat(tree).doesNotExist();
+    }
 }

@@ -12,6 +12,16 @@ describe('describeDeploymentError', () => {
     expect(text).toMatch(/named volume/i)
   })
 
+  it('explains that the server still has files under the deployment name', () => {
+    const error = new ApiError(409, 'x', 'DEPLOYMENT_DIR_NOT_EMPTY')
+    expect(describeDeploymentError(error, 'fallback')).toMatch(/still has files/i)
+  })
+
+  it('says that a delete kept the deployment because its files could not be removed', () => {
+    const error = new ApiError(409, 'x', 'DEPLOYMENT_FILES_NOT_REMOVED')
+    expect(describeDeploymentError(error, 'fallback')).toMatch(/could not be removed/i)
+  })
+
   it('says that a stored compose or env file is too large, not the generic error', () => {
     const error = new ApiError(413, 'x', 'FILE_TOO_LARGE')
     expect(describeDeploymentError(error, 'fallback')).toMatch(/too large/i)

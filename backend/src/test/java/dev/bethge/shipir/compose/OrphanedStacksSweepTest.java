@@ -30,6 +30,7 @@ class OrphanedStacksSweepTest {
 
     ComposeFileRepository files;
     DockerHostRepository hosts;
+    DeploymentRepository deployments;
     DeploymentLocks locks;
     OrphanedStacksSweep sweep;
     UUID host = UUID.randomUUID();
@@ -39,8 +40,9 @@ class OrphanedStacksSweepTest {
     void setUp() {
         files = new ComposeFileRepository(new DeploymentProperties(base));
         hosts = mock(DockerHostRepository.class);
+        deployments = mock(DeploymentRepository.class);
         locks = new DeploymentLocks();
-        sweep = new OrphanedStacksSweep(files, hosts, locks);
+        sweep = new OrphanedStacksSweep(files, hosts, deployments, locks);
     }
 
     private Path hostDirWithEnv(UUID id) throws IOException {
@@ -179,8 +181,119 @@ class OrphanedStacksSweepTest {
     @Test
     void toleratesAMissingBaseDirectory() throws IOException {
         sweep = new OrphanedStacksSweep(
-                new ComposeFileRepository(new DeploymentProperties(base.resolve("absent"))), hosts, locks);
+                new ComposeFileRepository(new DeploymentProperties(base.resolve("absent"))), hosts, deployments, locks);
 
         assertThat(sweep.sweep(NOW)).isZero();
+    }
+
+    // ---- leftovers of removed deployments (reserved directory names) ----
+
+    private Path leftoverOf(UUID hostId) throws IOException {
+        Path dir = Files.createDirectories(base.resolve(hostId + "/.leftover-web." + deployment + "." + UUID.randomUUID()));
+        Files.writeString(dir.resolve(".env"), "SECRET=1");
+        return dir;
+    }
+
+    @Test
+    void removesTheLeftoverOfARemovedDeploymentAndKeepsTheRestOfTheEnvironment() throws IOException {
+        when(hosts.existsById(host)).thenReturn(true);
+        Path live = hostDirWithEnv(host);
+        Path leftover = leftoverOf(host);
+
+        assertThat(sweep.sweep(NOW)).isEqualTo(1);
+
+        assertThat(leftover).doesNotExist();
+        assertThat(live.resolve("web/.env")).exists();
+    }
+
+    @Test
+    void keepsWhatIsNotExactlyALeftoverName() throws IOException {
+        Path other = Files.createDirectories(base.resolve(host + "/.leftover-web"));
+        Path staging = Files.createDirectories(base.resolve(host + "/.staging/web"));
+
+        assertThat(sweep.sweep(NOW)).isZero();
+
+        assertThat(other).exists();
+        assertThat(staging).exists();
+    }
+
+    @Test
+    void unlinksALinkNamedLikeALeftoverAndKeepsItsTarget() throws IOException {
+        Path keep = Files.writeString(outside.resolve("precious.txt"), "keep");
+        Path hostDir = Files.createDirectories(base.resolve(host.toString()));
+        Path link = Files.createSymbolicLink(hostDir.resolve(".leftover-web." + deployment + "." + UUID.randomUUID()), outside);
+
+        sweep.sweep(NOW);
+
+        assertThat(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)).isFalse();
+        assertThat(keep).exists();
+    }
+
+    @Test
+    void doesNotLookForLeftoversThroughALinkedHostDirectory() throws IOException {
+        Path target = Files.createDirectories(outside.resolve(".leftover-web." + deployment + "." + UUID.randomUUID()));
+        Files.createSymbolicLink(base.resolve(host.toString()), outside);
+
+        assertThat(sweep.sweep(NOW)).isZero();
+
+        assertThat(target).exists();
+    }
+
+    @Test
+    void keepsALeftoverThatStillCannotBeDeletedAndRemovesItLater() throws IOException {
+        Path leftover = leftoverOf(host);
+        Path locked = Files.createDirectory(leftover.resolve("data"));
+        Files.writeString(locked.resolve("db.bin"), "x");
+        Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(locked),
+                    "skipped: permissions have no effect for this user (root)");
+            assertThat(sweep.sweep(NOW)).isZero();
+            assertThat(leftover.resolve(".env")).doesNotExist();
+            assertThat(locked.resolve("db.bin")).exists();
+        } finally {
+            Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+        assertThat(sweep.sweep(NOW)).isEqualTo(1);
+        assertThat(leftover).doesNotExist();
+    }
+
+    @Test
+    void keepsALeftoverWhoseDeploymentStillExists() throws IOException {
+        Path leftover = leftoverOf(host); // a delete that stopped between the rename and the commit
+        when(deployments.existsById(deployment)).thenReturn(true);
+
+        assertThat(sweep.sweep(NOW)).isZero();
+
+        assertThat(leftover.resolve(".env")).exists();
+    }
+
+    @Test
+    void findsTheLeftoversOfStagingAreasAndGitStoresToo() throws IOException {
+        String name = ".leftover-web." + deployment + "." + UUID.randomUUID();
+        List<Path> leftovers = List.of(base.resolve(host + "/.staging/" + name),
+                base.resolve(".git-store/" + host + "/" + name),
+                base.resolve(".git-store/" + host + "/.staging/" + name));
+        for (Path leftover : leftovers) {
+            Files.writeString(Files.createDirectories(leftover).resolve(".env"), "SECRET=1");
+        }
+
+        assertThat(sweep.sweep(NOW)).isEqualTo(3);
+
+        leftovers.forEach(leftover -> assertThat(leftover).doesNotExist());
+    }
+
+    @Test
+    void removesAStoreThatStayedBehindAfterTheCommit() throws IOException {
+        Path store = Files.createDirectories(base.resolve(".git-store/" + host + "/web"));
+        Files.writeString(store.resolve("HEAD"), "old");
+        files.detach(host, "web", deployment); // the delete stops here: discard never runs
+        assertThat(files.isDeploymentDirFree(host, "web")).isTrue();
+
+        assertThat(sweep.sweep(NOW)).isEqualTo(1);
+
+        try (var entries = Files.list(store.getParent())) {
+            assertThat(entries).isEmpty();
+        }
     }
 }

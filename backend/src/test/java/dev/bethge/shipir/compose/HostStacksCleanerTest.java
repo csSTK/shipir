@@ -138,7 +138,7 @@ class HostStacksCleanerTest {
         assertThat(stacks.resolve(host + "/one/.env")).exists();
 
         dev.bethge.shipir.host.DockerHostRepository hosts = mock(dev.bethge.shipir.host.DockerHostRepository.class);
-        OrphanedStacksSweep sweep = new OrphanedStacksSweep(files, hosts, locks);
+        OrphanedStacksSweep sweep = new OrphanedStacksSweep(files, hosts, deployments, locks);
         assertThat(sweep.sweep(java.time.Instant.now())).as("run still busy").isZero();
 
         locks.release(first);

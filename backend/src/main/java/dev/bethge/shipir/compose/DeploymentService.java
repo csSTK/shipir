@@ -230,11 +230,11 @@ public class DeploymentService {
             throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_NAME_TAKEN",
                     "A deployment with this name already exists on this environment");
         }
+        requireFreeDirectory(deployment);
         try {
             writeAndValidate(hostId, name, yaml, envText, endpoint, null);
         } catch (RuntimeException e) {
-            deployments.deleteById(deployment.getId());
-            files.delete(hostId, name);
+            discardCreated(deployment);
             throw e;
         }
         return toDetail(deployment, yaml, envKeys(envText));
@@ -282,6 +282,7 @@ public class DeploymentService {
             throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_NAME_TAKEN",
                     "A deployment with this name already exists on this environment");
         }
+        requireFreeDirectory(deployment);
         try {
             GitCheckout checkout = git.sync(files.repoDir(hostId, name), repoUrl, ref, r.composePath().trim(),
                     r.credentialId());
@@ -298,9 +299,30 @@ public class DeploymentService {
             });
             return toDetail(deployments.findById(deployment.getId()).orElseThrow(), checkout.composeYaml(), envKeys(envText));
         } catch (RuntimeException e) {
-            deployments.deleteById(deployment.getId());
-            files.delete(hostId, name);
+            discardCreated(deployment);
             throw e;
+        }
+    }
+
+    /**
+     * A new deployment never takes over files it did not write (left by a removed one, for example): the name is claimed
+     * by the row already, so on refusal only the row is removed again and the directory stays as it is.
+     */
+    private void requireFreeDirectory(Deployment created) {
+        if (!files.isDeploymentDirFree(created.getHostId(), created.getName())) {
+            deployments.deleteById(created.getId());
+            throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_DIR_NOT_EMPTY",
+                    "The Shipir server still has files under this deployment name. Choose another name or ask an admin "
+                            + "to remove the folder");
+        }
+    }
+
+    /** Takes back a failed create: the files first, while the row still holds the name. */
+    private void discardCreated(Deployment created) {
+        try {
+            files.delete(created.getHostId(), created.getName());
+        } finally {
+            deployments.deleteById(created.getId());
         }
     }
 
@@ -514,8 +536,15 @@ public class DeploymentService {
     private void deleteLocked(UUID hostId, Deployment deployment, DockerEndpoint endpoint) {
         requireNoHostExecution(deployment);
         ComposeProcessResult result;
+        Path composeFile = composeFileOf(deployment);
+        if (composeFile == null) {
+            composeFile = files.deploymentDir(hostId, deployment.getName()).resolve(ComposeFileRepository.COMPOSE_FILE);
+        }
         try {
-            result = runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
+            // without a compose file compose finds the containers by their project label
+            result = files.isMissing(composeFile)
+                    ? execution.executeProject(deployment.getName(), ComposeCommand.DOWN, endpoint, line -> { })
+                    : runCompose(deployment, ComposeCommand.DOWN, endpoint, line -> { }, null, null);
         } catch (ComposeExecutionException e) {
             throw new DeploymentException(HttpStatus.BAD_GATEWAY, "COMPOSE_DOWN_FAILED", "docker compose down could not run");
         }
@@ -525,10 +554,34 @@ public class DeploymentService {
             throw new DeploymentException(HttpStatus.BAD_GATEWAY, "COMPOSE_DOWN_FAILED",
                     result.timedOut() ? "docker compose down timed out" : "docker compose down failed", tail);
         }
-        deployments.delete(deployment);
-        deployments.flush();
+        removeRecordAndFiles(hostId, deployment);
         events.publishEvent(new DeploymentRemovedEvent(deployment.getId()));
-        files.delete(hostId, deployment.getName());
+    }
+
+    /**
+     * Inside the transaction the directory only loses its name (one rename, taken back if the commit fails), so the name
+     * is free exactly when the record is gone; the content is deleted after the commit.
+     */
+    private void removeRecordAndFiles(UUID hostId, Deployment deployment) {
+        ComposeFileRepository.Detached[] detached = new ComposeFileRepository.Detached[1];
+        try {
+            tx.executeWithoutResult(status -> {
+                deployments.delete(deployment);
+                deployments.flush();
+                detached[0] = files.detach(hostId, deployment.getName(), deployment.getId());
+                if (detached[0].blocked()) {
+                    throw new DeploymentException(HttpStatus.CONFLICT, "DEPLOYMENT_FILES_NOT_REMOVED",
+                            "The files of this deployment could not be removed from the Shipir server. Ask an admin to "
+                                    + "check the permissions of its folder, then delete it again");
+                }
+            });
+        } catch (RuntimeException e) {
+            if (detached[0] != null) {
+                files.reattach(detached[0]);
+            }
+            throw e;
+        }
+        files.discard(detached[0]);
     }
 
     /**
@@ -660,7 +713,7 @@ public class DeploymentService {
 
     private void restore(UUID hostId, String name, String yaml, String env) {
         if (yaml == null) {
-            files.delete(hostId, name);
+            files.takeBackCompose(hostId, name, env); // only what the update wrote: data and a checkout stay
         } else {
             files.write(hostId, name, yaml, env);
         }

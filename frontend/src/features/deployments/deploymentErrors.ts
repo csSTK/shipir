@@ -31,6 +31,10 @@ export function describeDeploymentError(error: unknown, fallback: string): strin
         return i18n.t('deployments:deploymentErrors.aDeploymentWithThisName')
       case 'RESERVED_NAME':
         return i18n.t('deployments:deploymentErrors.reservedName')
+      case 'DEPLOYMENT_DIR_NOT_EMPTY':
+        return i18n.t('deployments:deploymentErrors.deploymentDirNotEmpty')
+      case 'DEPLOYMENT_FILES_NOT_REMOVED':
+        return i18n.t('deployments:deploymentErrors.deploymentFilesNotRemoved')
       case 'ENCRYPTION_KEY_MISSING':
         return i18n.t('deployments:deploymentErrors.theServerHasNoEncryption')
       case 'INVALID_DEPLOYMENT_NAME':

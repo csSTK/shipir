@@ -440,4 +440,355 @@ class ComposeFileRepositoryTest {
         assertThat(repo.stagingDir(HOST, "web")).doesNotExist();
         assertThat(repo.stagingDir(HOST, "web").resolveSibling("web.previous")).doesNotExist();
     }
+
+    // ---- removal when parts of the directory cannot be deleted ----
+
+    /** Takes away write (or all) permission; skips the test where that has no effect (root). */
+    private static void lock(Path dir, String permissions) throws IOException {
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString(permissions));
+        org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(dir),
+                "skipped: permissions have no effect for this user (root)");
+    }
+
+    /** Gives write permission back to everything below the temp dir so it can be cleaned up. */
+    private void unlockAll() throws IOException {
+        try (Stream<Path> entries = Files.list(base)) {
+            for (Path entry : entries.toList()) {
+                unlock(entry);
+            }
+        }
+        Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwx------"));
+    }
+
+    private static void unlock(Path path) throws IOException {
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"));
+        try (Stream<Path> entries = Files.list(path)) {
+            for (Path entry : entries.toList()) {
+                unlock(entry);
+            }
+        }
+    }
+
+    private Path lockedData(String permissions) throws IOException {
+        repo.write(HOST, "web", "services: {}\n", "A=1");
+        Path data = Files.createDirectory(repo.deploymentDir(HOST, "web").resolve("data"));
+        Files.writeString(data.resolve("db.bin"), "data");
+        lock(data, permissions);
+        return data;
+    }
+
+    private Path hostDir() {
+        return base.resolve(HOST.toString());
+    }
+
+    private java.util.List<Path> leftovers() throws IOException {
+        try (Stream<Path> entries = Files.list(hostDir())) {
+            return entries.filter(p -> p.getFileName().toString().startsWith(".leftover-")).toList();
+        }
+    }
+
+    private java.util.List<String> fileNames() throws IOException {
+        java.util.List<String> names = new java.util.ArrayList<>();
+        Files.walkFileTree(base, new java.nio.file.SimpleFileVisitor<>() {
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                names.add(file.getFileName().toString());
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException e) {
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
+        return names;
+    }
+
+    @Test
+    void deleteWithAnUndeletableSubdirectoryRemovesShipirFilesAndFreesTheName() throws IOException {
+        try {
+            lockedData("r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertThat(fileNames()).doesNotContain(".env", "compose.yaml");
+            assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+            assertThat(repo.isDeploymentDirFree(HOST, "web")).isTrue();
+            assertThat(leftovers()).singleElement()
+                    .satisfies(p -> assertThat(p.resolve("data/db.bin")).exists());
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteWithAnUnreadableSubdirectoryStillSucceeds() throws IOException {
+        try {
+            lockedData("---------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteSetsAsideAnUnwritableDeploymentDirectory() throws IOException {
+        try {
+            repo.write(HOST, "web", "x", "A=1");
+            lock(repo.deploymentDir(HOST, "web"), "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+            assertThat(leftovers()).hasSize(1);
+            assertNoEnvContent();
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void twoRemovalsOfTheSameNameKeepSeparateLeftovers() throws IOException {
+        try {
+            lockedData("r-x------");
+            repo.delete(HOST, "web");
+            lockedData("r-x------");
+            repo.delete(HOST, "web");
+
+            assertThat(leftovers()).hasSize(2);
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteRemovesShipirFilesEvenWhenTheDirectoryCannotBeSetAside() throws IOException {
+        try {
+            lockedData("r-x------");
+            lock(hostDir(), "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertThat(fileNames()).doesNotContain(".env", "compose.yaml");
+            assertThat(repo.isDeploymentDirFree(HOST, "web")).isFalse();
+            assertNoEnvContent();
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteIsBlockedAndChangesNothingWhenTheEnvFileWouldStayUnderTheName() throws IOException {
+        try {
+            repo.write(HOST, "web", "x", "A=1");
+            Path dir = repo.deploymentDir(HOST, "web");
+            Files.setPosixFilePermissions(dir.resolve(".env"), PosixFilePermissions.fromString("r--------"));
+            lock(dir, "r-x------");
+            lock(hostDir(), "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.BLOCKED);
+
+            assertThat(dir.resolve(".env")).hasContent("A=1");
+            assertThat(dir.resolve("compose.yaml")).hasContent("x");
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteWithLeftoversNeverFollowsALinkedSubdirectory(@TempDir Path outside) throws IOException {
+        try {
+            Files.writeString(outside.resolve("keep.txt"), "keep");
+            lockedData("r-x------");
+            Files.createSymbolicLink(repo.deploymentDir(HOST, "web").resolve("link"), outside);
+
+            repo.delete(HOST, "web");
+
+            assertThat(outside.resolve("keep.txt")).hasContent("keep");
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteRefusesALinkedDeploymentDirectoryAndLeavesItsTargetAlone(@TempDir Path outside) throws IOException {
+        Files.writeString(outside.resolve(".env"), "keep");
+        Files.createDirectories(hostDir());
+        Files.createSymbolicLink(hostDir().resolve("web"), outside);
+
+        assertThatThrownBy(() -> repo.delete(HOST, "web")).isInstanceOf(PathValidationException.class);
+
+        assertThat(outside.resolve(".env")).hasContent("keep");
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isFalse();
+    }
+
+    @Test
+    void aMissingOrEmptyDeploymentDirectoryIsFreeAndOneWithContentIsNot() throws IOException {
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isTrue();
+        Path dir = Files.createDirectories(hostDir().resolve("web"));
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isTrue();
+        Files.writeString(dir.resolve("old.conf"), "x");
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isFalse();
+    }
+
+    /** No env file anywhere below the base directory holds any text. */
+    private void assertNoEnvContent() throws IOException {
+        try (Stream<Path> all = Files.walk(base)) {
+            assertThat(all.filter(p -> p.getFileName().toString().startsWith(".env")
+                    && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)))
+                    .allSatisfy(p -> assertThat(p).isEmptyFile());
+        }
+    }
+
+    @Test
+    void deleteEmptiesEnvFilesThatCannotBeUnlinked() throws IOException {
+        try {
+            repo.write(HOST, "web", "x", "A=1");
+            Files.writeString(repo.deploymentDir(HOST, "web").resolve(".env." + UUID.randomUUID() + ".tmp"), "A=1");
+            lock(repo.deploymentDir(HOST, "web"), "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertNoEnvContent();
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void deleteRenamesBackWhenTheEnvFileCanNeitherBeUnlinkedNorEmptied() throws IOException {
+        try {
+            repo.write(HOST, "web", "x", "A=1");
+            Path dir = repo.deploymentDir(HOST, "web");
+            Files.setPosixFilePermissions(dir.resolve(".env"), PosixFilePermissions.fromString("r--------"));
+            lock(dir, "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.BLOCKED);
+
+            assertThat(dir.resolve(".env")).hasContent("A=1");
+            assertThat(leftovers()).isEmpty();
+        } finally {
+            unlockAll();
+        }
+    }
+
+    @Test
+    void reattachPutsADetachedDirectoryBack() {
+        repo.write(HOST, "web", "x", "A=1");
+
+        ComposeFileRepository.Detached detached = repo.detach(HOST, "web", UUID.randomUUID());
+        assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+        repo.reattach(detached);
+
+        assertThat(repo.readCompose(HOST, "web")).contains("x");
+        assertThat(repo.readEnv(HOST, "web")).contains("A=1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {".staging", ".git-store"})
+    void deleteReportsLeftoversForALinkedStagingOrStoreEntry(String linked, @TempDir Path outside) throws IOException {
+        Files.writeString(Files.createDirectories(outside.resolve(HOST + "/web")).resolve("keep.txt"), "keep");
+        Files.writeString(Files.createDirectories(outside.resolve("web")).resolve("keep.txt"), "keep");
+        repo.write(HOST, "web", "x", "A=1");
+        Path link = linked.equals(".staging") ? hostDir().resolve(linked) : base.resolve(linked);
+        Files.createSymbolicLink(link, outside);
+
+        assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+        assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+        assertThat(outside.resolve(HOST + "/web/keep.txt")).hasContent("keep");
+        assertThat(outside.resolve("web/keep.txt")).hasContent("keep");
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isFalse();
+    }
+
+    @Test
+    void takingBackAFirstComposeFileKeepsDataAndCheckoutAndRestoresTheEnvFile() throws IOException {
+        repo.write(HOST, "web", "refused", "A=2");
+        Path dir = repo.deploymentDir(HOST, "web");
+        Files.writeString(Files.createDirectory(dir.resolve("data")).resolve("db.bin"), "data");
+        Files.createDirectory(dir.resolve("repo"));
+
+        repo.takeBackCompose(HOST, "web", "A=1");
+
+        assertThat(dir.resolve("compose.yaml")).doesNotExist();
+        assertThat(repo.readEnv(HOST, "web")).contains("A=1");
+        assertThat(dir.resolve("data/db.bin")).hasContent("data");
+        assertThat(dir.resolve("repo")).isDirectory();
+    }
+
+    /** The places keyed by the deployment name besides its directory. */
+    private java.util.List<Path> nameEntries(String name) {
+        Path store = base.resolve(".git-store").resolve(HOST.toString());
+        return java.util.List.of(hostDir().resolve(".staging").resolve(name),
+                hostDir().resolve(".staging").resolve(name + ".previous"), store.resolve(name),
+                store.resolve(".staging").resolve(name));
+    }
+
+    private void fillNameEntries(String content) throws IOException {
+        for (Path entry : nameEntries("web")) {
+            Files.writeString(Files.createDirectories(entry).resolve("object"), content);
+        }
+    }
+
+    @Test
+    void aDeploymentCreatedBetweenCommitAndDiscardKeepsItsStoreAndStaging() throws IOException {
+        repo.write(HOST, "web", "old", null);
+        fillNameEntries("old");
+
+        ComposeFileRepository.Detached detached = repo.detach(HOST, "web", UUID.randomUUID());
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isTrue();
+        repo.write(HOST, "web", "new", null);
+        fillNameEntries("new");
+        assertThat(repo.discard(detached)).isEqualTo(ComposeFileRepository.Removal.REMOVED);
+
+        for (Path entry : nameEntries("web")) {
+            assertThat(entry.resolve("object")).hasContent("new");
+        }
+        assertThat(repo.readCompose(HOST, "web")).contains("new");
+    }
+
+    @Test
+    void reattachPutsStoreAndStagingBack() throws IOException {
+        repo.write(HOST, "web", "x", null);
+        fillNameEntries("kept");
+
+        repo.reattach(repo.detach(HOST, "web", UUID.randomUUID()));
+
+        for (Path entry : nameEntries("web")) {
+            assertThat(entry.resolve("object")).hasContent("kept");
+        }
+    }
+
+    @Test
+    void aNameWithAStoreOrStagingEntryIsNotFree() throws IOException {
+        for (Path entry : nameEntries("web")) {
+            Files.createDirectories(entry);
+            assertThat(repo.isDeploymentDirFree(HOST, "web")).as(entry.toString()).isFalse();
+            Files.delete(entry);
+        }
+        assertThat(repo.isDeploymentDirFree(HOST, "web")).isTrue();
+    }
+
+    @Test
+    void aStoreThatCannotBeRenamedKeepsTheNameTaken() throws IOException {
+        try {
+            repo.write(HOST, "web", "x", null);
+            fillNameEntries("old");
+            Path stores = base.resolve(".git-store").resolve(HOST.toString());
+            lock(stores, "r-x------");
+
+            assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
+
+            assertThat(repo.deploymentDir(HOST, "web")).doesNotExist();
+            assertThat(repo.isDeploymentDirFree(HOST, "web")).isFalse();
+        } finally {
+            unlockAll();
+        }
+    }
 }

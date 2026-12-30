@@ -917,4 +917,50 @@ class GitDeploymentApiTest extends DeploymentTestBase {
 
         assertThat(Files.readString(repoCheckout("gitdeployment").resolve("compose.yaml"))).isEqualTo(YAML_A);
     }
+
+    @Test
+    void aDeleteWhoseCommitFailsKeepsDeployAndRollbackWorkingWithoutTheRepository() throws Exception {
+        Login admin = login("admin");
+        String id = createGit(admin, "gitdeployment", credential(TOKEN));
+        mvc.perform(admin.write(post(url() + "/" + id + "/deploy"))).andExpect(status().isAccepted());
+        awaitResults(1);
+        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE commit_sha = ? ORDER BY created_at LIMIT 1",
+                UUID.class, head());
+        Path store = files.deploymentDir(hostId, "gitdeployment").getParent().getParent()
+                .resolve(".git-store").resolve(hostId.toString()).resolve("gitdeployment");
+        List<String> stored = listing(store);
+        assertThat(stored).isNotEmpty();
+
+        jdbc.execute("CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS "
+                + "'BEGIN RAISE EXCEPTION ''commit refused''; END'");
+        jdbc.execute("CREATE CONSTRAINT TRIGGER refuse_delete AFTER DELETE ON deployments "
+                + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_delete()");
+        try {
+            int code = mvc.perform(admin.write(
+                            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url() + "/" + id)))
+                    .andReturn().getResponse().getStatus();
+            assertThat(code).isGreaterThanOrEqualTo(400);
+        } catch (jakarta.servlet.ServletException expected) {
+            // the failed commit surfaces as an unhandled error
+        } finally {
+            jdbc.execute("DROP TRIGGER refuse_delete ON deployments");
+            jdbc.execute("DROP FUNCTION refuse_delete()");
+        }
+        assertThat(listing(store)).isEqualTo(stored);
+        server.stop(0);
+
+        mvc.perform(admin.write(post(url() + "/" + id + "/deploy"))).andExpect(status().isAccepted());
+        awaitResults(2);
+        mvc.perform(admin.write(post(url() + "/" + id + "/versions/" + version + "/rollback")))
+                .andExpect(status().isAccepted());
+        awaitResults(3);
+
+        assertThat(Files.readString(repoCheckout("gitdeployment").resolve("compose.yaml"))).isEqualTo(YAML_A);
+    }
+
+    private static List<String> listing(Path dir) throws IOException {
+        try (var all = Files.walk(dir)) {
+            return all.map(p -> dir.relativize(p).toString()).sorted().toList();
+        }
+    }
 }

@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -402,6 +403,19 @@ public final class SecureFiles {
             sds.move(Path.of(from), sds, Path.of(to));
         }
 
+        /**
+         * Opens the existing regular file {@code name} for reading and writing without touching it (no link followed), so
+         * a caller can tell whether it could be emptied. Anything but a regular file is a {@link NotRegularFileException}.
+         */
+        public SeekableByteChannel openExisting(String name) throws IOException {
+            validateSegment(name);
+            if (!attributes(name).isRegularFile()) {
+                throw new NotRegularFileException(name);
+            }
+            // READ and WRITE together: a FIFO swapped in meanwhile does not block
+            return openLeaf(name, Set.of(StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS));
+        }
+
         public void deleteFile(String name) throws IOException {
             validateSegment(name);
             seam.accept("delete:" + name);
@@ -457,6 +471,37 @@ public final class SecureFiles {
                 deleteDirectory(name);
             } catch (NoSuchFileException ignored) {
                 // already gone
+            }
+        }
+
+        /**
+         * Like {@link #deleteTree(String)}, but a failure on one entry (no permission, too deep, swapped for a link) does
+         * not stop the others. Links are unlinked, never followed. Returns true if nothing of {@code name} is left.
+         */
+        public boolean deleteTreeAsFarAsPossible(String name) {
+            return deleteAsFarAsPossible(name, 1);
+        }
+
+        private boolean deleteAsFarAsPossible(String name, int depth) {
+            try {
+                if (!attributes(name).isDirectory()) {
+                    deleteFileIfExists(name);
+                    return true;
+                }
+                if (depth > MAX_DELETE_DEPTH) {
+                    return false;
+                }
+                try (Dir sub = openSubdirectory(name)) {
+                    for (String child : sub.list()) {
+                        sub.deleteAsFarAsPossible(child, depth + 1);
+                    }
+                }
+                deleteDirectory(name); // fails (not empty) if anything below was left
+                return true;
+            } catch (NoSuchFileException gone) {
+                return true;
+            } catch (IOException | PathValidationException | DirectoryIteratorException left) {
+                return false;
             }
         }
 

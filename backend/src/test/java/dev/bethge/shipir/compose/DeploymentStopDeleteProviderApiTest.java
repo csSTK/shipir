@@ -185,7 +185,12 @@ class DeploymentStopDeleteProviderApiTest extends DeploymentTestBase {
         java.nio.file.Files.delete(files.deploymentDir(hostId, "missing").resolve("compose.yaml"));
         Login operator = login("operator");
         mvc.perform(operator.write(post(url() + "/" + id + "/stop"))).andExpect(status().isOk());
+        // delete removes the project by its name when the file is gone
+        org.mockito.Mockito.when(execution.executeProject(org.mockito.ArgumentMatchers.eq("missing"),
+                        org.mockito.ArgumentMatchers.eq(ComposeCommand.DOWN), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new dev.bethge.shipir.compose.execution.ComposeProcessResult(0, false, java.util.List.of()));
         mvc.perform(operator.write(delete(url() + "/" + id))).andExpect(status().isNoContent());
-        assertThat(commands).containsExactly(ComposeCommand.DOWN, ComposeCommand.DOWN);
+        assertThat(commands).containsExactly(ComposeCommand.DOWN);
     }
 }

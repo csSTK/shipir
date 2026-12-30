@@ -181,27 +181,31 @@ class ComposeFileSymlinkSwapTest {
     }
 
     @Test
-    void deleteRefusesDeploymentDirectorySwappedForALinkBeforeItIsOpened() throws IOException {
-        at("opensub:web", this::dirToLink);
-        assertThatThrownBy(() -> repo.delete(HOST, "web")).isInstanceOf(PathValidationException.class);
+    void deleteIsBlockedForADeploymentDirectorySwappedForALinkBeforeItIsRenamed() throws IOException {
+        at("opened:" + HOST, this::dirToLink);
+        assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.BLOCKED);
         assertThat(fired).as("the race window (seam stage) was reached").isTrue();
         assertOutsideUntouched();
     }
 
     @Test
-    void deleteRefusesANestedDirectorySwappedForALinkBeforeItIsOpened() throws IOException {
+    void deleteNeverFollowsANestedDirectorySwappedForALinkBeforeItIsOpened() throws IOException {
         Files.createDirectories(dir().resolve("repo/sub"));
         Files.writeString(dir().resolve("repo/sub/x"), "x");
         Files.writeString(outside.resolve("x"), SECRET);
         at("opensub:sub", () -> {
             try {
-                Files.move(dir().resolve("repo/sub"), dir().resolve("repo/sub.orig"));
-                Files.createSymbolicLink(dir().resolve("repo/sub"), outside);
+                Path renamed;
+                try (var entries = Files.list(dir().getParent())) {
+                    renamed = entries.filter(p -> p.getFileName().toString().startsWith(".leftover-")).findFirst().orElseThrow();
+                }
+                Files.move(renamed.resolve("repo/sub"), renamed.resolve("repo/sub.orig"));
+                Files.createSymbolicLink(renamed.resolve("repo/sub"), outside);
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
         });
-        assertThatThrownBy(() -> repo.delete(HOST, "web")).isInstanceOf(PathValidationException.class);
+        assertThat(repo.delete(HOST, "web")).isEqualTo(ComposeFileRepository.Removal.LEFTOVERS);
         assertThat(fired).as("the race window (seam stage) was reached").isTrue();
         assertThat(outside.resolve("x")).hasContent(SECRET);
         assertThat(outside.resolve("compose.yaml")).hasContent(SECRET);

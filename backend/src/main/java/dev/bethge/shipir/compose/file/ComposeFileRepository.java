@@ -2,6 +2,7 @@ package dev.bethge.shipir.compose.file;
 
 import dev.bethge.shipir.git.GitObjectStore;
 import dev.bethge.shipir.common.util.DeletedHostMarkers;
+import dev.bethge.shipir.common.util.PathValidationException;
 import dev.bethge.shipir.common.util.PathValidationUtil;
 import dev.bethge.shipir.common.util.SecureFiles;
 import dev.bethge.shipir.compose.DeploymentException;
@@ -15,6 +16,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -22,10 +24,17 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Stores {@code <base>/<hostId>/<deploymentName>/{compose.yaml,.env}} on disk. Every path is resolved through
@@ -40,6 +49,11 @@ public class ComposeFileRepository {
     /** Temporary compose file merged over {@code compose.yaml} while rolling back an image update. */
     public static final String ROLLBACK_OVERRIDE_FILE = "compose.rollback.yaml";
     public static final String REPO_DIR = "repo";
+    /** Name of a removed deployment's directory that could not be deleted completely; a deployment name has no dot. */
+    private static final String LEFTOVER_PREFIX = ".leftover-";
+    private static final Pattern LEFTOVER_NAME =
+            Pattern.compile(
+            "\\.leftover-[a-z0-9][a-z0-9_-]{0,62}\\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\\.[0-9a-f-]{36}");
     /**
      * Per-host directory of the Git staging areas {@code <base>/<hostId>/.staging/<deploymentName>/} (same layout as a
      * deployment directory: {@code compose.yaml}, {@code .env}, {@code repo/}). A deployment name never starts with a dot,
@@ -133,17 +147,432 @@ public class ComposeFileRepository {
         return read(hostId, deploymentName, ENV_FILE);
     }
 
+    /** How a removal ended. */
+    public enum Removal {
+        /** Nothing of the deployment is left. */
+        REMOVED,
+        /** No env file under the deployment's directory has content; some entries could not be deleted. */
+        LEFTOVERS,
+        /** An env file could be neither removed nor emptied; the directory keeps its name. */
+        BLOCKED
+    }
+
     /**
-     * Removes the whole deployment directory including a Git checkout in {@code repo/}. The tree is walked and deleted
-     * through held no-follow directory handles ({@link SecureFiles.Dir#deleteTree}): symlinks are unlinked, never
-     * followed, and a directory swapped for a link while deleting is refused.
+     * A removed deployment's directory and name-keyed entries (staging area, replaced checkout, Git stores) taken out of
+     * the way of its name, not yet deleted. {@code leftover} is the directory's new name, or null if it could not be
+     * renamed (or did not exist, see {@code present}); {@code moved} are the renamed name-keyed entries, {@code stuck}
+     * is true if one of them could not be renamed. {@code blocked}: an env file would stay readable, so nothing was moved.
      */
-    public void delete(UUID hostId, String deploymentName) {
+    public record Detached(UUID hostId, String name, String leftover, boolean present, List<Moved> moved, boolean stuck,
+                           boolean blocked) {
+    }
+
+    /** A name-keyed entry that was renamed from {@code original} to {@code leftover} within {@code location}. */
+    public record Moved(Location location, String original, String leftover) {
+    }
+
+    /** The directories of a host that hold entries keyed by a deployment name, and so leftovers of removed ones. */
+    public enum Location {
+        DEPLOYMENTS, STAGING, STORE, STAGING_STORE;
+
+        private String directory(UUID hostId) {
+            return switch (this) {
+                case DEPLOYMENTS -> hostId.toString();
+                case STAGING -> hostId + "/" + STAGING_DIR;
+                case STORE -> storeSegment(hostId.toString());
+                case STAGING_STORE -> storeSegment(hostId + "/" + STAGING_DIR);
+            };
+        }
+    }
+
+    /** {@link #detach} and {@link #discard} in one step, for directories no database record depends on. */
+    public Removal delete(UUID hostId, String deploymentName) {
+        Detached detached = detach(hostId, deploymentName, UUID.randomUUID());
+        return detached.blocked() ? Removal.BLOCKED : discard(detached);
+    }
+
+    /**
+     * First step of a removal, fast and reversible ({@link #reattach}): renames the directory and every entry keyed by
+     * the name (staging area, replaced checkout, Git stores) to reserved leftover names, which no deployment can have,
+     * carrying {@code deploymentId}. After this the name can be used again. All of it is renamed back on reattach,
+     * including what could be fetched again, so a reviewed pull and the offline Git history survive a failed delete.
+     * <p>
+     * If something cannot be renamed, its env files are removed (or emptied) in place instead, which cannot be undone,
+     * and {@link #isDeploymentDirFree} keeps refusing the name while it is there. The result is blocked, with everything
+     * renamed back, if an env file could not be made empty.
+     *
+     * @throws PathValidationException for an invalid name or a linked directory
+     */
+    public Detached detach(UUID hostId, String deploymentName, UUID deploymentId) {
         deploymentDir(hostId, deploymentName); // up-front validation (traversal, existing symlinks)
-        // stores first: a deletion that fails half way can be repeated and leaves none behind
-        deleteTree(storeSegment(segment(hostId, deploymentName)), "Could not delete the Git store");
-        discardStaging(hostId, deploymentName);
-        deleteTree(segment(hostId, deploymentName), "Could not delete deployment directory");
+        String segment = segment(hostId, deploymentName);
+        boolean present = !isAbsent(segment);
+        String leftover = null;
+        if (present) {
+            String newName = leftoverName(deploymentName, deploymentId);
+            if (rename(segment, newName)) {
+                leftover = newName;
+                if (!canClearEnv(hostId + "/" + newName)) {
+                    rename(hostId + "/" + newName, deploymentName);
+                    return blocked(hostId, deploymentName);
+                }
+            } else if (!clearEnv(segment)) {
+                return blocked(hostId, deploymentName);
+            }
+        }
+        List<Moved> moved = new ArrayList<>();
+        boolean stuck = false;
+        boolean readable = false;
+        for (Map.Entry<Location, String> entry : nameEntries(deploymentName)) {
+            Location location = entry.getKey();
+            String directory = location.directory(hostId) + "/";
+            String original = entry.getValue();
+            if (isAbsent(directory + original)) {
+                continue;
+            }
+            String newName = leftoverName(deploymentName, deploymentId);
+            if (rename(directory + original, newName)) {
+                moved.add(new Moved(location, original, newName));
+                readable |= location == Location.STAGING && isDirectory(directory + newName)
+                        && !canClearEnv(directory + newName);
+            } else {
+                stuck = true;
+                readable |= location == Location.STAGING && isDirectory(directory + original)
+                        && !clearEnv(directory + original);
+            }
+        }
+        Detached detached = new Detached(hostId, deploymentName, leftover, present, moved, stuck, false);
+        if (readable) {
+            reattach(detached);
+            return blocked(hostId, deploymentName);
+        }
+        return detached;
+    }
+
+    /** Takes back {@link #detach}: the directory and the name-keyed entries get their names again. */
+    public void reattach(Detached detached) {
+        if (detached.leftover() != null) {
+            rename(detached.hostId() + "/" + detached.leftover(), detached.name());
+        }
+        for (Moved moved : detached.moved()) {
+            rename(moved.location().directory(detached.hostId()) + "/" + moved.leftover(), moved.original());
+        }
+    }
+
+    /**
+     * Deletes what {@link #detach} took out of the way: Shipir's own files first. Only uniquely named leftovers are
+     * touched (and a directory that could not be renamed, which stays taken until it is empty), so a new deployment of
+     * the name is never affected. Entries that cannot be deleted (for example owned by another user) do not stop the
+     * rest, and nothing is thrown: {@link #deleteLeftover} retries them. All of it goes through held no-follow directory
+     * handles ({@link SecureFiles}): symlinks are unlinked, never followed.
+     */
+    public Removal discard(Detached detached) {
+        UUID hostId = detached.hostId();
+        boolean complete = !detached.stuck();
+        if (detached.present()) {
+            String remaining = detached.leftover() != null ? detached.leftover() : detached.name();
+            complete &= attempt(() -> deleteOwnFilesFirst(hostId + "/" + remaining, detached.leftover() != null));
+        }
+        for (Moved moved : detached.moved()) {
+            complete &= attempt(() -> deleteLeftover(new Leftover(hostId, moved.location(), moved.leftover())));
+        }
+        if (!complete) {
+            log.warn("Could not remove everything of deployment {} of host {}{}", detached.name(), hostId,
+                    detached.leftover() == null ? "" : "; its directory is now " + detached.leftover());
+        }
+        return complete ? Removal.REMOVED : Removal.LEFTOVERS;
+    }
+
+    private static Detached blocked(UUID hostId, String deploymentName) {
+        return new Detached(hostId, deploymentName, null, true, List.of(), false, true);
+    }
+
+    private static List<Map.Entry<Location, String>> nameEntries(String deploymentName) {
+        return List.of(Map.entry(Location.STAGING, deploymentName),
+                Map.entry(Location.STAGING, deploymentName + PREVIOUS_SUFFIX),
+                Map.entry(Location.STORE, deploymentName), Map.entry(Location.STAGING_STORE, deploymentName));
+    }
+
+    private static String leftoverName(String deploymentName, UUID deploymentId) {
+        return LEFTOVER_PREFIX + deploymentName + "." + deploymentId + "." + UUID.randomUUID();
+    }
+
+    /**
+     * Takes back a first {@code compose.yaml} of a deployment that had none: removes it and puts the env file back
+     * ({@code null}: none). Nothing else in the directory is touched.
+     */
+    public void takeBackCompose(UUID hostId, String deploymentName, String previousEnv) {
+        try (SecureFiles.Parent parent = openDeploymentDir(hostId, deploymentName, false)) {
+            parent.dir().deleteFileIfExists(COMPOSE_FILE);
+            if (previousEnv != null) {
+                writeAtomically(parent.dir(), ENV_FILE, previousEnv);
+            } else {
+                parent.dir().deleteFileIfExists(ENV_FILE);
+            }
+        } catch (NoSuchFileException missing) {
+            // nothing was written
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not restore the deployment files", e);
+        }
+    }
+
+    /** True only if there is definitely no file at the validated compose file location {@code file}. */
+    public boolean isMissing(Path file) {
+        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /**
+     * True if a new deployment of that name takes nothing over: its directory does not exist or is an empty real
+     * directory, and there is no staging area, replaced checkout or Git store under the name. Anything else (content,
+     * a link, unreadable) would become part of the new deployment.
+     */
+    public boolean isDeploymentDirFree(UUID hostId, String deploymentName) {
+        String segment = segment(hostId, deploymentName);
+        for (Map.Entry<Location, String> entry : nameEntries(deploymentName)) {
+            if (!isAbsent(entry.getKey().directory(hostId) + "/" + entry.getValue())) {
+                return false;
+            }
+        }
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), segment, false, seam)) {
+            if (!parent.dir().attributes(parent.name()).isDirectory()) {
+                return false;
+            }
+            try (SecureFiles.Dir dir = parent.dir().openSubdirectory(parent.name())) {
+                return dir.list().isEmpty();
+            }
+        } catch (NoSuchFileException missing) {
+            return true;
+        } catch (IOException | PathValidationException | DirectoryIteratorException e) {
+            return false;
+        }
+    }
+
+    /** A directory or entry {@link #detach} renamed away that has not been deleted completely. */
+    public record Leftover(UUID hostId, Location location, String name) {
+        /** The id the removed deployment had. */
+        public UUID deploymentId() {
+            Matcher matcher = LEFTOVER_NAME.matcher(name);
+            if (!matcher.matches()) {
+                throw new IllegalStateException("Not a leftover");
+            }
+            return UUID.fromString(matcher.group(1));
+        }
+    }
+
+    /** Lists the leftovers in every {@link Location} of every UUID-named host (read-only; links never followed). */
+    public List<Leftover> listLeftovers() {
+        List<Leftover> result = new ArrayList<>();
+        if (!Files.isDirectory(baseDir, LinkOption.NOFOLLOW_LINKS)) {
+            return result;
+        }
+        Set<UUID> hosts = new LinkedHashSet<>();
+        for (String directory : List.of("", GitObjectStore.DIRECTORY + "/")) {
+            listIfPresent(directory).stream().map(ComposeFileRepository::parseUuid).filter(Objects::nonNull)
+                    .forEach(hosts::add);
+        }
+        for (UUID hostId : hosts) {
+            for (Location location : Location.values()) {
+                listIfPresent(location.directory(hostId) + "/").stream()
+                        .filter(n -> LEFTOVER_NAME.matcher(n).matches())
+                        .forEach(n -> result.add(new Leftover(hostId, location, n)));
+            }
+        }
+        return result;
+    }
+
+    /** The entries of a directory below the base ({@code ""} or ending in a slash); empty if it cannot be listed. */
+    private List<String> listIfPresent(String directory) {
+        try (SecureFiles.Parent parent = SecureFiles.openParent(baseDir, directory + "x", false, seam)) {
+            return parent.dir().list();
+        } catch (NoSuchFileException missing) {
+            return List.of();
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not list the deployments directory {}: {}", directory, e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /** Deletes as much of a leftover as possible (no link followed); true if nothing of it is left. */
+    public boolean deleteLeftover(Leftover leftover) {
+        if (leftover.hostId() == null || !LEFTOVER_NAME.matcher(leftover.name()).matches()) {
+            throw new IllegalArgumentException("Not a leftover");
+        }
+        String segment = leftover.location().directory(leftover.hostId()) + "/" + leftover.name();
+        if (leftover.location() == Location.DEPLOYMENTS) {
+            return deleteOwnFilesFirst(segment, true);
+        }
+        boolean cleared = !isDirectory(segment) || clearEnv(segment); // a staging area holds an env file
+        return deleteAsFarAsPossible(segment) && cleared;
+    }
+
+    /**
+     * Deletes as much of a directory as possible. A renamed one loses Shipir's own files first; one still under its name
+     * keeps the compose file to the last, so it never looks free to a new deployment while it is being emptied, and only
+     * the empty directory is removed then. True if nothing is left and no env file kept its content.
+     */
+    private boolean deleteOwnFilesFirst(String dirSegment, boolean renamed) {
+        boolean cleared = clearEnv(dirSegment);
+        if (renamed) {
+            deleteComposeFiles(dirSegment);
+            return deleteAsFarAsPossible(dirSegment) && cleared;
+        }
+        try (SecureFiles.Parent parent = openDir(dirSegment, false)) {
+            for (String name : parent.dir().list()) {
+                if (!isOwnFile(name, COMPOSE_FILE)) {
+                    parent.dir().deleteTreeAsFarAsPossible(name);
+                }
+            }
+        } catch (IOException | PathValidationException | DirectoryIteratorException e) {
+            return false;
+        }
+        deleteComposeFiles(dirSegment);
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), dirSegment, false, seam)) {
+            parent.dir().deleteDirectory(parent.name()); // never recursive: a new deployment may be writing here
+            return cleared;
+        } catch (IOException | PathValidationException e) {
+            return false;
+        }
+    }
+
+    private void deleteComposeFiles(String dirSegment) {
+        try (SecureFiles.Parent parent = openDir(dirSegment, false)) {
+            for (String name : parent.dir().list()) {
+                if (isOwnFile(name, COMPOSE_FILE) || isOwnFile(name, ROLLBACK_OVERRIDE_FILE)) {
+                    deleteQuietly(parent.dir(), name);
+                }
+            }
+        } catch (IOException | PathValidationException | DirectoryIteratorException e) {
+            // the tree delete that follows reports what is left
+        }
+    }
+
+    /**
+     * Unlinks the env file and unfinished writes of it, or empties what cannot be unlinked. False if one of them may
+     * still hold text.
+     */
+    private boolean clearEnv(String dirSegment) {
+        try (SecureFiles.Parent parent = openDir(dirSegment, false)) {
+            boolean cleared = true;
+            for (String name : parent.dir().list()) {
+                if (!isOwnFile(name, ENV_FILE)) {
+                    continue;
+                }
+                try {
+                    parent.dir().deleteFileIfExists(name);
+                } catch (IOException denied) {
+                    cleared &= empty(parent.dir(), name);
+                }
+            }
+            return cleared;
+        } catch (NoSuchFileException missing) {
+            return true;
+        } catch (IOException | PathValidationException | DirectoryIteratorException e) {
+            return false;
+        }
+    }
+
+    private static boolean empty(SecureFiles.Dir dir, String name) {
+        try (SeekableByteChannel channel = dir.openExisting(name)) {
+            channel.truncate(0);
+            return true;
+        } catch (SecureFiles.NotRegularFileException | NoSuchFileException noText) {
+            return true;
+        } catch (IOException | PathValidationException e) {
+            return false;
+        }
+    }
+
+    /** Whether {@link #clearEnv} can work, without changing any env file. */
+    private boolean canClearEnv(String dirSegment) {
+        try (SecureFiles.Parent parent = openDir(dirSegment, false)) {
+            java.util.List<String> names = parent.dir().list().stream().filter(n -> isOwnFile(n, ENV_FILE)).toList();
+            if (names.isEmpty() || canUnlinkIn(parent.dir())) {
+                return true;
+            }
+            for (String name : names) {
+                try (SeekableByteChannel channel = parent.dir().openExisting(name)) {
+                    // writable
+                } catch (SecureFiles.NotRegularFileException noText) {
+                    // nothing to empty
+                }
+            }
+            return true;
+        } catch (IOException | PathValidationException | DirectoryIteratorException e) {
+            return false;
+        }
+    }
+
+    /** Creating and removing an entry needs the same permission on the directory as unlinking one. */
+    private static boolean canUnlinkIn(SecureFiles.Dir dir) {
+        String probe = ENV_FILE + "." + UUID.randomUUID() + ".tmp";
+        try {
+            dir.createNew(probe, FILE_PERMISSIONS).close();
+            dir.deleteFile(probe);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** The file itself or a temp file {@link #writeAtomically} left of it. */
+    private static boolean isOwnFile(String name, String file) {
+        return name.equals(file) || name.startsWith(file + ".") && name.endsWith(".tmp");
+    }
+
+    private boolean isAbsent(String dirSegment) {
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), dirSegment, false, seam)) {
+            parent.dir().attributes(parent.name());
+            return false;
+        } catch (NoSuchFileException missing) {
+            return true;
+        } catch (IOException | PathValidationException e) {
+            return false;
+        }
+    }
+
+    private boolean isDirectory(String segment) {
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), segment, false, seam)) {
+            return parent.dir().isDirectory(parent.name());
+        } catch (IOException | PathValidationException e) {
+            return false;
+        }
+    }
+
+    /** Renames the entry {@code dirSegment} within its parent; false if that is not possible. */
+    private boolean rename(String dirSegment, String newName) {
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), dirSegment, false, seam)) {
+            parent.dir().move(parent.name(), newName);
+            return true;
+        } catch (IOException | PathValidationException e) {
+            log.warn("Could not rename {} to {}: {}", dirSegment, newName, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private boolean deleteAsFarAsPossible(String dirSegment) {
+        try (SecureFiles.Parent parent = SecureFiles.openParent(existingBaseDir(), dirSegment, false, seam)) {
+            return parent.dir().deleteTreeAsFarAsPossible(parent.name());
+        } catch (NoSuchFileException gone) {
+            return true;
+        } catch (IOException | PathValidationException e) {
+            return false;
+        }
+    }
+
+    /** Runs one part of a removal; a failure (a refused link included) never stops the other parts. */
+    private static boolean attempt(java.util.function.BooleanSupplier deletion) {
+        try {
+            return deletion.getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean attempt(Runnable deletion) {
+        return attempt(() -> {
+            deletion.run();
+            return true;
+        });
     }
 
     /**
@@ -483,7 +912,7 @@ public class ComposeFileRepository {
      * Validated location of a Git deployment's compose file {@code <deploymentDir>/repo/<composePath>} (symlinks leaving the
      * checkout are rejected); working directory source for relative paths in the compose file.
      *
-     * @throws dev.bethge.shipir.common.util.PathValidationException for traversal, absolute or escaping paths
+     * @throws PathValidationException for traversal, absolute or escaping paths
      */
     public Path repoComposeFile(UUID hostId, String deploymentName, String composePath) {
         return PathValidationUtil.resolve(repoDir(hostId, deploymentName), composePath);
