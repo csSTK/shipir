@@ -130,3 +130,44 @@ test('switching the environment drops the setup run of the previous one', async 
   await expect(page.getByText(/port 80 or 443/i)).toBeVisible()
   await expect(page.getByRole('log', { name: 'Output lines' })).toHaveCount(0)
 })
+
+const ROUTE = {
+  id: 'r1', hostname: 'app.example.com', aliases: [], containerName: 'web', targetPort: 80, backendScheme: 'HTTP', pathPrefix: null,
+  entrypoint: null, certMode: 'ACME_HTTP', certificateId: null, redirectHttps: true, basicAuthUsers: [], responseHeaders: {},
+  advancedActive: false, containerState: 'running', detached: false,
+}
+
+function mockReady(api: import('./fixtures/api.ts').ApiMock, current: object) {
+  api.mock('GET', PATH, { body: { instance: current, setupBlockedReason: null } })
+  api.mock('GET', '/api/hosts/a/proxy/certificates', { body: [] })
+  api.mock('GET', '/api/hosts/a/proxy/routes', { body: [ROUTE] })
+  api.mock('GET', '/api/hosts/a/proxy/routes/status', { body: [] })
+  api.mock('GET', '/api/hosts/a/proxy/config', { body: { custom: '', generated: [] } })
+  api.mock('DELETE', PATH, { status: 204 })
+}
+
+for (const [state, current] of [
+  ['running', instance],
+  ['with a deleted deployment', { ...instance, deploymentId: null, deploymentStatus: null }],
+] as const) {
+  test(`an admin removes a proxy ${state} after confirming and sees the setup card again`, async ({ page, api }) => {
+    signIn(api, 'ADMIN')
+    mockReady(api, current)
+    await page.goto('/environments/a/domains')
+    await page.getByRole('button', { name: 'Remove proxy' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Remove the reverse proxy?' })
+    await expect(dialog).toContainText('app.example.com')
+    api.mock('GET', PATH, { body: { instance: null, setupBlockedReason: null } })
+    await dialog.getByRole('button', { name: 'Remove proxy' }).click()
+    await expect(page.getByRole('button', { name: 'Set up proxy' })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+  })
+}
+
+test('an operator cannot remove the proxy', async ({ page, api }) => {
+  signIn(api, 'OPERATOR')
+  mockReady(api, instance)
+  await page.goto('/environments/a/domains')
+  await expect(page.getByRole('heading', { name: 'Traefik' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove proxy' })).toHaveCount(0)
+})

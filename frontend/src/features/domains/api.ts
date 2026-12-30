@@ -68,6 +68,26 @@ export function useSetupProxy(hostId: string) {
   })
 }
 
+/**
+ * `DELETE /hosts/{id}/proxy/managed`: removes the proxy with its deployment, routes and settings. `onRemoved` runs even
+ * when the caller has unmounted meanwhile. The state is re-read after a failure too, which may have removed a part.
+ */
+export function useRemoveProxy(hostId: string, onRemoved: () => void) {
+  const queryClient = useQueryClient()
+  const refresh = () => queryClient.invalidateQueries({ queryKey: proxyKey(hostId) })
+  return useMutation({
+    mutationFn: () => apiFetch<void>(`/hosts/${hostId}/proxy/managed`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      await refresh()
+      // routes and raw configuration belonged to the removed proxy: a later setup must not show them
+      for (const part of ['routes', 'config']) queryClient.removeQueries({ queryKey: ['hosts', hostId, 'proxy', part] })
+      for (const list of ['deployments', 'managed-deployments']) void queryClient.invalidateQueries({ queryKey: ['hosts', hostId, list] })
+      onRemoved()
+    },
+    onError: () => void refresh(),
+  })
+}
+
 /** Re-reads the proxy state, e.g. after the setup run finished. */
 export function useRefreshProxy(hostId: string) {
   const queryClient = useQueryClient()

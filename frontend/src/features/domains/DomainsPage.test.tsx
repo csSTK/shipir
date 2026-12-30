@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
@@ -272,6 +272,105 @@ describe('DomainsPage', () => {
     renderPage()
     expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load/)
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  describe('removing the proxy', () => {
+    const route = { id: 'r1', hostname: 'app.example.com', aliases: ['www.example.com'], containerName: 'web', targetPort: 80, backendScheme: 'HTTP', pathPrefix: null, entrypoint: null, certMode: 'ACME_HTTP', certificateId: null, redirectHttps: true, basicAuthUsers: [], responseHeaders: {}, advancedActive: false, containerState: 'running', detached: false }
+
+    /** Serves a proxy that disappears once DELETE (or appears once POST) succeeds. */
+    function mockRemovable(role: string, options: { current?: unknown; failWith?: Error } = {}) {
+      let current: unknown = 'current' in options ? options.current : instance
+      apiFetch.mockImplementation((path: string, init?: { method?: string }) => {
+        if (path === '/auth/me') return Promise.resolve({ username: 'u', role, setupRequired: false })
+        if (init?.method === 'DELETE') {
+          if (options.failWith) return Promise.reject(options.failWith)
+          current = null
+          return Promise.resolve(undefined)
+        }
+        if (init?.method === 'POST') {
+          current = instance
+          return Promise.resolve({ instance, runId: 'run-5' })
+        }
+        if (path === '/hosts/h1/proxy/managed') return Promise.resolve({ instance: current, setupBlockedReason: null })
+        if (path === '/hosts/h1/proxy/routes') return Promise.resolve([route])
+        if (path === '/hosts/h1/proxy/routes/status' || path === '/hosts/h1/proxy/certificates') return Promise.resolve([])
+        return Promise.reject(new Error(`unexpected ${path}`))
+      })
+    }
+    const deleteCall = ['/hosts/h1/proxy/managed', { method: 'DELETE' }] as const
+
+    it('asks an admin to confirm, naming the affected domains, and then shows the setup card again', async () => {
+      mockRemovable('ADMIN')
+      renderPage()
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove proxy' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Remove the reverse proxy?' })
+      await waitFor(() => expect(within(dialog).getByText('app.example.com')).toBeInTheDocument())
+      expect(within(dialog).getByText('www.example.com')).toBeInTheDocument()
+      expect(dialog).toHaveTextContent(/containers keep running/i)
+      expect(dialog).toHaveTextContent(/custom proxy configuration/i)
+      expect(dialog).toHaveTextContent(/certificates you uploaded stay/i)
+      expect(apiFetch).not.toHaveBeenCalledWith(...deleteCall)
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove proxy' }))
+
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+      expect(apiFetch).toHaveBeenCalledWith(...deleteCall)
+    })
+
+    it('does nothing when the confirmation is cancelled', async () => {
+      mockRemovable('ADMIN')
+      renderPage()
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove proxy' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(apiFetch).not.toHaveBeenCalledWith(...deleteCall)
+    })
+
+    it('offers removal when the proxy deployment is missing', async () => {
+      mockRemovable('ADMIN', { current: { ...instance, deploymentId: null, deploymentStatus: null } })
+      renderPage()
+      expect(await screen.findByText('Deployment missing')).toBeInTheDocument()
+      expect(screen.getByText(/remove the proxy, then set it up again/i)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove proxy' }))
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog).toHaveTextContent(/deployment is already gone/i)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove proxy' }))
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+    })
+
+    it.each(['OPERATOR', 'VIEWER'])('does not offer removal to %s', async (role) => {
+      mockRemovable(role, { current: { ...instance, deploymentStatus: null } })
+      renderPage()
+      expect(await screen.findByText('Deployment missing')).toBeInTheDocument()
+      expect(screen.getByText(/ask an administrator/i)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove proxy' })).not.toBeInTheDocument()
+    })
+
+    it.each([
+      [new ApiError(502, 'x', 'COMPOSE_DOWN_FAILED'), /could not stop the proxy/i],
+      [new ApiError(409, 'x', 'DEPLOYMENT_IN_PROGRESS'), /being deployed/i],
+      [new ApiError(403, 'x'), /only administrators/i],
+      [new ApiError(500, 'x'), /could not be removed/i],
+    ])('keeps the dialog open and explains a failed removal (%#)', async (failWith, message) => {
+      mockRemovable('ADMIN', { failWith })
+      renderPage()
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove proxy' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove proxy' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(message)
+    })
+
+    it('leaves the finished setup run behind after removing the freshly set up proxy', async () => {
+      mockRemovable('ADMIN', { current: null })
+      renderPage()
+      fireEvent.change(await screen.findByLabelText('E-mail for Let’s Encrypt'), { target: { value: 'ops@example.com' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Set up proxy' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'finish run' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove proxy' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove proxy' }))
+      expect(await screen.findByRole('button', { name: 'Set up proxy' })).toBeInTheDocument()
+      expect(screen.queryByText('output of run run-5')).not.toBeInTheDocument()
+    })
   })
 
   describe('advanced mode', () => {

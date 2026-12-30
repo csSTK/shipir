@@ -34,3 +34,19 @@ export function describeProxyError(error: unknown): string {
   }
   return i18n.t('domains:errors.generic')
 }
+
+/** Failures of removing the managed proxy. */
+export function describeRemoveError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return i18n.t('domains:removeErrors.forbidden')
+    switch (error.code) {
+      case 'PROXY_NOT_FOUND':
+        return i18n.t('domains:removeErrors.alreadyRemoved')
+      case 'DEPLOYMENT_IN_PROGRESS':
+        return i18n.t('domains:removeErrors.busy')
+      case 'COMPOSE_DOWN_FAILED':
+        return i18n.t('domains:removeErrors.stopFailed')
+    }
+  }
+  return i18n.t('domains:removeErrors.generic')
+}

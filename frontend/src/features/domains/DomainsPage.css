@@ -38,6 +38,16 @@
   align-items: center;
   gap: var(--space-3);
 }
+.domains__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.domains__removed {
+  margin: 0;
+  padding-left: var(--space-5);
+  overflow-wrap: anywhere;
+}
 .domains__icon {
   align-self: flex-start;
   display: inline-flex;

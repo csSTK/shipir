@@ -301,5 +301,22 @@
   "ProxyConfigEditor.notSetUp": "Der Reverse-Proxy ist in dieser Umgebung noch nicht eingerichtet.",
   "ProxyConfigEditor.failed": "Das hat nicht geklappt. Versuche es erneut.",
   "ProxyConfigEditor.invalid": "Die Konfiguration ist nicht gültig.",
-  "ProxyConfigEditor.versionGone": "Diese Version gibt es nicht mehr. Die Liste wurde aktualisiert."
+  "ProxyConfigEditor.versionGone": "Diese Version gibt es nicht mehr. Die Liste wurde aktualisiert.",
+  "DomainsPage.remove": "Proxy entfernen",
+  "DomainsPage.missingText": "Das Deployment dieses Proxys wurde gelöscht, der Proxy läuft daher nicht mehr. Entferne den Proxy und richte ihn danach neu ein.",
+  "DomainsPage.missingTextReader": "Das Deployment dieses Proxys wurde gelöscht, der Proxy läuft daher nicht mehr. Bitte einen Administrator, ihn zu entfernen und neu einzurichten.",
+  "RemoveProxyDialog.title": "Reverse-Proxy entfernen?",
+  "RemoveProxyDialog.confirm": "Proxy entfernen",
+  "RemoveProxyDialog.intro": "Der Proxy wird gestoppt und sein Deployment gelöscht. Deine Container laufen weiter, sind aber nicht mehr über ihre Domains erreichbar.",
+  "RemoveProxyDialog.introMissing": "Das Proxy-Deployment ist bereits weg. Beim Entfernen wird gelöscht, was Shipir noch über den Proxy gespeichert hat. Deine Container laufen weiter.",
+  "RemoveProxyDialog.routes": "Diese veröffentlichten Domains werden entfernt:",
+  "RemoveProxyDialog.routesAll": "Alle veröffentlichten Domains dieser Umgebung werden entfernt.",
+  "RemoveProxyDialog.routesNone": "Es sind keine Domains veröffentlicht.",
+  "RemoveProxyDialog.deleted": "Auch die Proxy-Einstellungen, gespeicherte DNS-Zugangsdaten und deine eigene Proxy-Konfiguration samt früheren Versionen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+  "RemoveProxyDialog.kept": "Von dir hochgeladene Zertifikate bleiben in Shipir. Das Proxy-Netzwerk und die Volumes mit den Zertifikaten, die der Proxy selbst bezogen hat, bleiben auf dem Docker-Host.",
+  "removeErrors.forbidden": "Nur Administratoren können den Reverse-Proxy hier entfernen.",
+  "removeErrors.alreadyRemoved": "Der Proxy wurde bereits entfernt.",
+  "removeErrors.busy": "Der Proxy wird gerade bereitgestellt. Warte, bis das abgeschlossen ist, und versuche es dann erneut.",
+  "removeErrors.stopFailed": "Docker konnte den Proxy nicht stoppen, er wurde daher nicht entfernt. Prüfe, ob die Umgebung erreichbar ist, und versuche es erneut.",
+  "removeErrors.generic": "Der Proxy konnte nicht entfernt werden. Versuche es erneut."
 }

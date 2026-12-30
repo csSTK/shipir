@@ -15,6 +15,7 @@ import { CERTIFICATES_ID } from './routes/PublishDialog.tsx'
 import { CertificatesSection } from './certificates/CertificatesSection.tsx'
 import { RoutesList } from './routes/RoutesList.tsx'
 import { ProxySetupCard } from './ProxySetupCard.tsx'
+import { RemoveProxyDialog } from './RemoveProxyDialog.tsx'
 import './DomainsPage.css'
 
 const STATUS_TONE: Record<string, BadgeTone> = { RUNNING: 'ok', STOPPED: 'muted', ERROR: 'bad' }
@@ -50,14 +51,24 @@ function ReadOnlyNotice() {
   )
 }
 
-function Ready({ instance, hostId, isAdmin, canPublish }: { instance: ProxyInstance; hostId: string; isAdmin: boolean; canPublish: boolean }) {
+interface ReadyProps {
+  instance: ProxyInstance
+  hostId: string
+  isAdmin: boolean
+  canPublish: boolean
+  onRemoved: () => void
+}
+
+function Ready({ instance, hostId, isAdmin, canPublish, onRemoved }: ReadyProps) {
   const { t } = useTranslation('domains')
   const [advanced] = useAdvancedMode()
   const { hash } = useLocation()
   useEffect(() => {
     if (hash === `#${CERTIFICATES_ID}`) document.getElementById(CERTIFICATES_ID)?.scrollIntoView({ block: 'start' })
   }, [hash])
+  const [removing, setRemoving] = useState(false)
   const status = instance.deploymentStatus
+  const missingText = isAdmin ? t('DomainsPage.missingText') : t('DomainsPage.missingTextReader')
   return (
     <>
       <Card className="domains__panel">
@@ -65,20 +76,28 @@ function Ready({ instance, hostId, isAdmin, canPublish }: { instance: ProxyInsta
           <h2 className="domains__panel-title">{instance.type === 'TRAEFIK' ? t('ProxySetupCard.traefik') : t('ProxySetupCard.caddy')}</h2>
           {status ? <Badge tone={STATUS_TONE[status] ?? 'muted'}>{t(`DomainsPage.status.${status}`)}</Badge> : <Badge tone="warn">{t('DomainsPage.status.MISSING')}</Badge>}
         </div>
-        <p className="domains__panel-text">{t('DomainsPage.readyText')}</p>
+        <p className="domains__panel-text">{status ? t('DomainsPage.readyText') : missingText}</p>
         {instance.redeployNeeded && (
           <p role="status" className="domains__pending">
             {t('DomainsPage.redeployNeeded')}
           </p>
         )}
-        {status && (
-          <div>
-            <Button asChild>
-              <Link to={`/environments/${hostId}/deployments/${instance.deploymentId}`}>{t('DomainsPage.openDeployment')}</Link>
-            </Button>
+        {(status || isAdmin) && (
+          <div className="domains__actions">
+            {status && (
+              <Button asChild>
+                <Link to={`/environments/${hostId}/deployments/${instance.deploymentId}`}>{t('DomainsPage.openDeployment')}</Link>
+              </Button>
+            )}
+            {isAdmin && (
+              <Button variant="danger" onClick={() => setRemoving(true)}>
+                {t('DomainsPage.remove')}
+              </Button>
+            )}
           </div>
         )}
       </Card>
+      {removing && <RemoveProxyDialog hostId={hostId} deploymentMissing={!status} onClose={() => setRemoving(false)} onRemoved={onRemoved} />}
       <RoutesList hostId={hostId} canPublish={canPublish} />
       {advanced && isAdmin && <ProxySettingsPanel hostId={hostId} instance={instance} />}
       {isAdmin && <ProxyConfigEditor hostId={hostId} />}
@@ -110,6 +129,13 @@ function EnvironmentDomains({ id }: { id: string }) {
   const [advanced, setAdvanced, advancedReady] = useAdvancedMode()
   const isAdmin = user?.role === 'ADMIN'
   const canPublish = isAdmin || user?.role === 'OPERATOR'
+  // after a removal nothing of an earlier setup run or attempt is left on the page
+  const forgetSetup = () => {
+    setRunId(null)
+    setRunFinished(false)
+    setRunFailed(false)
+    setup.reset()
+  }
 
   let body
   if (isPending) {
@@ -146,11 +172,11 @@ function EnvironmentDomains({ id }: { id: string }) {
             {t('DomainsPage.setupFailed')}
           </p>
         )}
-        {runFinished && data.instance && <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} />}
+        {runFinished && data.instance && <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} onRemoved={forgetSetup} />}
       </>
     )
   } else if (data.instance) {
-    body = <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} />
+    body = <Ready instance={data.instance} hostId={id} isAdmin={isAdmin} canPublish={canPublish} onRemoved={forgetSetup} />
   } else if (data.setupBlockedReason && data.setupBlockedReason !== 'UNKNOWN') {
     body = <Blocked reason={data.setupBlockedReason} hostId={id} />
   } else if (!isAdmin) {
