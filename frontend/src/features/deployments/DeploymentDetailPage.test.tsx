@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
@@ -72,9 +72,9 @@ function Where() {
   return <p data-testid="where">{useLocation().pathname}</p>
 }
 
-function renderPage() {
+function renderPage(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/environments/h1/deployments/s1']}>
         <Routes>
           <Route path="/environments/:id/deployments/:deploymentId" element={<DeploymentDetailPage />} />
@@ -513,7 +513,7 @@ describe('DeploymentDetailPage', () => {
       fireEvent.change(await screen.findByLabelText('Compose file'), { target: { value: 'services: {}' } })
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       // The edit-pause hint is also a status region while the save is pending, so wait for the saved text itself.
-      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved as a draft'))
+      expect((await screen.findByText(/Saved as a draft/)).closest('[role="status"]')).not.toBeNull()
       expect(apiFetch).toHaveBeenCalledWith(BASE, { method: 'PUT', body: { yaml: 'services: {}', env: null } })
     })
 
@@ -538,9 +538,10 @@ describe('DeploymentDetailPage', () => {
     it('announces the edit-pause hint through a live status region', async () => {
       serve('OPERATOR')
       await startEdit()
-      expect(await screen.findByRole('status')).toHaveTextContent(/Deploy and pull actions are paused/)
+      const region = (await screen.findByText(/Deploy and pull actions are paused/)).closest('[role="status"]')!
+      expect(region).not.toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-      await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+      await waitFor(() => expect(region).toBeEmptyDOMElement())
     })
 
     it('blocks Pull & update while editing', async () => {
@@ -626,5 +627,93 @@ describe('DeploymentDetailPage', () => {
     })
     renderPage()
     expect(await screen.findByRole('link', { name: 'Critical 2, 2 vulnerabilities in shop, open the vulnerability report' })).toHaveAttribute('href', '/environments/h1/vulnerabilities?deployment=s1')
+  })
+})
+
+describe('DeploymentDetailPage after a failed background refetch', () => {
+  const NOTICE = /could not refresh/i
+  let failure: ApiError | null = null
+
+  async function setup(role = 'OPERATOR') {
+    failure = null
+    serve(role, {
+      [`GET ${BASE}`]: () => failure ?? deployment,
+      [`POST ${BASE}/deploy`]: () => ({ runId: 'd-42', versionId: 'v3' }),
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPage(client)
+    await screen.findByRole('heading', { name: 'shop' })
+    return () => act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] }))
+  }
+
+  it('keeps the typed draft and shows a notice that Retry clears', async () => {
+    const refetch = await setup()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const editor = await screen.findByLabelText('Compose file')
+    fireEvent.change(editor, { target: { value: 'services: {typed: 1}' } })
+    editor.focus()
+
+    failure = new ApiError(502, 'bad gateway')
+    await refetch()
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(screen.getByLabelText('Compose file')).toBe(editor)
+    expect(editor).toHaveValue('services: {typed: 1}')
+    expect(editor).toHaveFocus()
+
+    failure = null
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument())
+    expect(editor).toBeInTheDocument()
+    expect(editor).toHaveValue('services: {typed: 1}')
+  })
+
+  it('keeps running deploy output mounted', async () => {
+    const refetch = await setup()
+    fireEvent.click(await deployButton())
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Deploy changes' })).getByRole('button', { name: 'Deploy' }))
+    const output = await screen.findByLabelText('Deployment output')
+
+    failure = new ApiError(502, 'bad gateway')
+    await refetch()
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(screen.getByLabelText('Deployment output')).toBe(output)
+  })
+
+  it('replaces the page when the deployment is gone', async () => {
+    const refetch = await setup()
+    failure = new ApiError(404, 'x', 'DEPLOYMENT_NOT_FOUND')
+    await refetch()
+    expect(await screen.findByRole('heading', { name: 'Deployment not found' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Deploy' })).not.toBeInTheDocument()
+  })
+
+  it('replaces the page when access is revoked', async () => {
+    const refetch = await setup()
+    failure = new ApiError(403, 'Access denied', 'FORBIDDEN')
+    await refetch()
+    await waitFor(() => expect(screen.queryByLabelText('Compose file')).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Deploy' })).not.toBeInTheDocument()
+  })
+
+  it('shows the saved text, and edits from it, when the refetch after a save fails', async () => {
+    let saved = false
+    serve('OPERATOR', {
+      [`GET ${BASE}`]: () => (saved ? new ApiError(502, 'bad gateway') : deployment),
+      [`PUT ${BASE}`]: () => {
+        saved = true
+        return { ...deployment, canOperate: true, profiles: [], yaml: 'services: {saved: 1}' }
+      },
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    fireEvent.change(await screen.findByLabelText('Compose file'), { target: { value: 'services: {saved: 1}' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    expect(screen.getByLabelText('Compose file')).toHaveValue('services: {saved: 1}')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByLabelText('Compose file')).toHaveValue('services: {saved: 1}')
   })
 })

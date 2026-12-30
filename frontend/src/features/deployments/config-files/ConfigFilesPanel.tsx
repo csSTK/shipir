@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import '../editor/editor.css'
 import {
   describeConfigError,
@@ -15,7 +15,8 @@ import {
   type Deletion,
 } from './api.ts'
 import './ConfigFilesPanel.css'
-import { Button, Card, ConfirmDialog } from '../../../shared/ui/index.ts'
+import { ApiError } from '../../../shared/api/client.ts'
+import { blockingError, Button, Card, ConfirmDialog, StaleNotice } from '../../../shared/ui/index.ts'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '../../../shared/i18n/Trans.tsx'
 import { formatDateTime, formatNumber, ONE_DECIMAL } from '../../../shared/i18n/format.ts'
@@ -110,6 +111,22 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
   }
 
   const files = tree.data?.filter((e) => !e.directory) ?? []
+  const treeError = blockingError(tree)
+  // The queries of the open file, watched here too so the panel has one notice for all three. Disabled: the view
+  // below loads them, and a second loading observer would request them twice.
+  const openFile = useConfigFile(hostId, deploymentId, selected, false)
+  const openBackups = useConfigBackups(hostId, deploymentId, selected, false)
+  const stale = [tree, openFile, openBackups].filter((q) => q.error && !blockingError(q))
+  const notice = (
+    <StaleNotice
+      query={{
+        error: stale[0]?.error ?? null,
+        data: stale,
+        isFetching: stale.some((q) => q.isFetching),
+        refetch: () => Promise.all(stale.map((q) => q.refetch())),
+      }}
+    />
+  )
 
   return (
     <Card className="cf sd-panel" role="region" aria-labelledby={`cf-${deploymentId}`}>
@@ -196,16 +213,16 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
 
       {tree.isPending ? (
         <p className="sd-muted">{t('ConfigFilesPanel.loadingFiles')}</p>
-      ) : tree.error ? (
+      ) : treeError || !tree.data ? (
         <div>
           <p role="alert" className="ui-error">
-            {describeConfigError(tree.error, t('ConfigFilesPanel.couldNotLoadTheFiles'))}
+            {describeConfigError(treeError, t('ConfigFilesPanel.couldNotLoadTheFiles'))}
           </p>
           <Button variant="secondary" onClick={() => void tree.refetch()}>
             {t('ConfigFilesPanel.retry')}
           </Button>
         </div>
-      ) : files.length === 0 ? (
+      ) : files.length === 0 && !selected ? (
         <p className="sd-muted">{t('ConfigFilesPanel.noConfigFilesYet')}{canWrite ? t('ConfigFilesPanel.createOneWithNewFile') : ''}</p>
       ) : (
         <div className="cf-body">
@@ -235,6 +252,7 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
                 deploymentId={deploymentId}
                 path={selected}
                 canWrite={canWrite}
+                notice={notice}
                 onDirty={(value) => {
                   dirty.current = value
                 }}
@@ -251,6 +269,9 @@ export function ConfigFilesPanel({ hostId, deploymentId, canWrite }: Props) {
           </div>
         </div>
       )}
+
+      {/* With an open file the notice sits below its editor instead. */}
+      {!(selected && tree.data && !treeError) && notice}
 
       {pending && (
         <ConfirmDialog
@@ -303,7 +324,7 @@ function UndoDelete({
   const undo = useUndoDeleteConfigFile(hostId, deploymentId, onReplaced)
   const [done, setDone] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [replace, setReplace] = useState<{ losesEdits: boolean } | null>(null)
+  const [replace, setReplace] = useState<{ exists: boolean; losesEdits: boolean } | null>(null)
   const running = useRef(false)
   const undoButton = useRef<HTMLButtonElement>(null)
 
@@ -321,14 +342,15 @@ function UndoDelete({
     running.current = true
     setProblem(null)
     undo.mutate(
-      { ...deletion, overwrite },
+      { ...deletion, overwrite, losesEdits },
       {
         onSuccess: (result) => {
           if (result === 'restored') {
             setReplace(null)
             setDone(true)
-          } else if (result === 'exists') setReplace({ losesEdits: losesEdits() })
-          else setProblem(t(result === 'noBackup' ? 'ConfigFilesPanel.noBackupToRestore' : 'ConfigFilesPanel.unknownBackup'))
+          } else if (result === 'exists') setReplace({ exists: true, losesEdits: losesEdits() })
+          else if (result === 'unsavedEdits') setReplace({ exists: false, losesEdits: true })
+          else setProblem(result === 'noBackup' ? t('ConfigFilesPanel.noBackupToRestore') : t('ConfigFilesPanel.unknownBackup'))
         },
         onError: (err) => setProblem(describeConfigError(err, t('ConfigFilesPanel.couldNotRestoreTheBackup'))),
         onSettled: () => {
@@ -365,8 +387,8 @@ function UndoDelete({
       )}
       {canWrite && replace && (
         <ConfirmDialog
-          title={t('ConfigFilesPanel.replaceFile')}
-          confirmLabel={t('ConfigFilesPanel.replace')}
+          title={replace.exists ? t('ConfigFilesPanel.replaceFile') : t('ConfigFilesPanel.restoreBackup')}
+          confirmLabel={replace.exists ? t('ConfigFilesPanel.replace') : t('ConfigFilesPanel.restore')}
           danger
           // Stays open while restoring: the editor behind it must not take input that the restore would overwrite.
           loading={undo.isPending}
@@ -379,8 +401,12 @@ function UndoDelete({
             setProblem(null)
           }}
         >
-          <Trans t={t} i18nKey="ConfigFilesPanel.pathExistsAgain" values={{ path: deletion.path }} components={{ strong: <strong /> }} />
-          {replace.losesEdits && ` ${t('ConfigFilesPanel.unsavedEditsAreLost')}`}
+          {replace.exists ? (
+            <Trans t={t} i18nKey="ConfigFilesPanel.pathExistsAgain" values={{ path: deletion.path }} components={{ strong: <strong /> }} />
+          ) : (
+            <Trans t={t} i18nKey="ConfigFilesPanel.restoringReplacesUnsaved" values={{ path: deletion.path }} components={{ strong: <strong /> }} />
+          )}
+          {replace.exists && replace.losesEdits && ` ${t('ConfigFilesPanel.unsavedEditsAreLost')}`}
         </ConfirmDialog>
       )}
     </>
@@ -392,6 +418,7 @@ function FileView({
   deploymentId,
   path,
   canWrite,
+  notice,
   onDirty,
   onDeleted,
 }: {
@@ -399,24 +426,56 @@ function FileView({
   deploymentId: string
   path: string
   canWrite: boolean
+  notice: ReactNode
   onDirty: (dirty: boolean) => void
   onDeleted: (backup: Omit<Deletion, 'path'>) => void
 }) {
   const { t } = useTranslation('deployments')
   const file = useConfigFile(hostId, deploymentId, path)
-  if (file.isPending) return <p className="sd-muted">{t('ConfigFilesPanel.loadingFile')}</p>
-  if (file.error)
+  /** `modifiedAt` of the content that has unsaved edits. */
+  const [edited, setEdited] = useState<string | null>(null)
+  if (file.isPending)
     return (
-      <div>
-        <p role="alert" className="ui-error">
-          {describeConfigError(file.error, t('ConfigFilesPanel.couldNotLoadTheFile'))}
-        </p>
-        <Button variant="secondary" onClick={() => void file.refetch()}>
-          {t('ConfigFilesPanel.retry')}
-        </Button>
-      </div>
+      <>
+        <p className="sd-muted">{t('ConfigFilesPanel.loadingFile')}</p>
+        {notice}
+      </>
     )
-  return <FileEditor key={file.data.modifiedAt} hostId={hostId} deploymentId={deploymentId} file={file.data} canWrite={canWrite} onDirty={onDirty} onDeleted={onDeleted} />
+  const loadError = blockingError(file)
+  // Deleted elsewhere while being edited: the editor stays, or the typed text would be gone.
+  const gone = file.error instanceof ApiError && file.error.code === 'FILE_NOT_FOUND'
+  const keptDraft = gone && edited !== null && edited === file.data?.modifiedAt
+  if ((loadError && !keptDraft) || !file.data)
+    return (
+      <>
+        <div>
+          <p role="alert" className="ui-error">
+            {describeConfigError(loadError, t('ConfigFilesPanel.couldNotLoadTheFile'))}
+          </p>
+          <Button variant="secondary" onClick={() => void file.refetch()}>
+            {t('ConfigFilesPanel.retry')}
+          </Button>
+        </div>
+        {notice}
+      </>
+    )
+  const { modifiedAt } = file.data
+  return (
+    <FileEditor
+      key={modifiedAt}
+      hostId={hostId}
+      deploymentId={deploymentId}
+      file={file.data}
+      canWrite={canWrite}
+      gone={keptDraft}
+      notice={notice}
+      onDirty={(value) => {
+        setEdited(value ? modifiedAt : null)
+        onDirty(value)
+      }}
+      onDeleted={onDeleted}
+    />
+  )
 }
 
 function FileEditor({
@@ -424,6 +483,8 @@ function FileEditor({
   deploymentId,
   file,
   canWrite,
+  gone,
+  notice,
   onDirty,
   onDeleted,
 }: {
@@ -431,6 +492,9 @@ function FileEditor({
   deploymentId: string
   file: ConfigFile
   canWrite: boolean
+  /** The file was deleted elsewhere: the text only exists here until it is saved again. */
+  gone: boolean
+  notice: ReactNode
   onDirty: (dirty: boolean) => void
   onDeleted: (backup: Omit<Deletion, 'path'>) => void
 }) {
@@ -445,11 +509,11 @@ function FileEditor({
   const [dialogError, setDialogError] = useState<string | null>(null)
 
   const readOnly = !canWrite || file.readOnly
-  const dirty = draft !== file.content
+  const dirty = gone || draft !== file.content
 
   function change(value: string) {
     setDraft(value)
-    onDirty(value !== file.content)
+    onDirty(gone || value !== file.content)
   }
 
   function submit() {
@@ -500,15 +564,22 @@ function FileEditor({
             <Button variant="primary" onClick={submit} disabled={!dirty || save.isPending}>
               {t('ConfigFilesPanel.save')}
             </Button>
-            <Button variant="danger" onClick={() => setDialog('delete')}>
-              {t('ConfigFilesPanel.delete')}
-            </Button>
+            {!gone && (
+              <Button variant="danger" onClick={() => setDialog('delete')}>
+                {t('ConfigFilesPanel.delete')}
+              </Button>
+            )}
           </div>
         )}
       </div>
       {problem && (
         <p role="alert" className="ui-error">
           {problem}
+        </p>
+      )}
+      {gone && (
+        <p role="alert" className="ui-error">
+          {readOnly ? t('ConfigFilesPanel.fileGone') : t('ConfigFilesPanel.fileGoneSaveCreatesIt')}
         </p>
       )}
       <div className="ed-yaml__frame cf-editor">
@@ -525,10 +596,12 @@ function FileEditor({
         </Suspense>
       </div>
 
+      {notice}
+
       <h4 className="cf-sub">{t('ConfigFilesPanel.backups')}</h4>
       {backups.isPending ? (
         <p className="sd-muted">{t('ConfigFilesPanel.loadingBackups')}</p>
-      ) : backups.error ? (
+      ) : blockingError(backups) || !backups.data ? (
         <p role="alert" className="ui-error">
           {describeConfigError(backups.error, t('ConfigFilesPanel.couldNotLoadTheBackups'))}
         </p>

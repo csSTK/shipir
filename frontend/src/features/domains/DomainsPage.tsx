@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Lock } from 'lucide-react'
-import { Badge, Button, Card, PageHeader, Skeleton, Switch, type BadgeTone } from '../../shared/ui/index.ts'
+import { Badge, blockingError, Button, Card, PageHeader, Skeleton, StaleNotice, Switch, type BadgeTone } from '../../shared/ui/index.ts'
 import { ApiError } from '../../shared/api/client.ts'
 import { useCurrentUser } from '../auth/index.ts'
 import { DeployOutput } from '../deployments/deploy-output/DeployOutput.tsx'
@@ -94,7 +94,9 @@ export function DomainsPage() {
   const { t } = useTranslation('domains')
   const { id = '' } = useParams()
   const { data: user } = useCurrentUser()
-  const { data, isPending, isError, refetch } = useManagedProxy(id)
+  const proxy = useManagedProxy(id)
+  const { data, isPending, refetch } = proxy
+  const loadFailed = blockingError(proxy) !== null
   const setup = useSetupProxy(id)
   const refresh = useRefreshProxy(id)
   const [runId, setRunId] = useState<string | null>(null)
@@ -111,7 +113,7 @@ export function DomainsPage() {
         <Skeleton height="10rem" />
       </div>
     )
-  } else if (isError) {
+  } else if (loadFailed || !data) {
     body = (
       <div className="domains__stack">
         <p role="alert" className="domains__error">
@@ -171,9 +173,10 @@ export function DomainsPage() {
       <PageHeader
         title={t('DomainsPage.title')}
         subtitle={t('DomainsPage.subtitle')}
-        actions={data?.instance && advancedReady ? <Switch label={t('DomainsPage.advancedMode')} checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> : undefined}
+        actions={!loadFailed && data?.instance && advancedReady ? <Switch label={t('DomainsPage.advancedMode')} checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} /> : undefined}
       />
       {body}
+      <StaleNotice query={proxy} sticky />
     </section>
   )
 }

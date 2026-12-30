@@ -1,0 +1,50 @@
+/* Empty, it takes no space (not even a flex gap) but stays in the accessibility tree. */
+.stale-notice:empty {
+  position: absolute;
+}
+.stale-notice--sticky:not(:empty) {
+  position: sticky;
+  bottom: var(--space-4);
+  z-index: var(--z-sticky);
+}
+.stale-notice__box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-warn-soft);
+  box-shadow: var(--shadow-md);
+  animation: stale-notice-in var(--duration-base) var(--ease-out);
+}
+.stale-notice__icon {
+  flex: none;
+  color: var(--color-warn);
+}
+.stale-notice .ui-btn__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.stale-notice__text {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-warn);
+  font-size: var(--text-small-size);
+}
+@keyframes stale-notice-in {
+  from {
+    opacity: 0;
+  }
+}
+/* Keep clear of the floating assistant button in the bottom corner. */
+@media (max-width: 720px) {
+  .stale-notice--sticky:not(:empty) {
+    bottom: calc(var(--space-7) + var(--space-5) + var(--safe-bottom));
+  }
+}

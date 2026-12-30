@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../shared/api/client.ts'
 import { ProxyConfigEditor } from './ProxyConfigEditor.tsx'
@@ -45,10 +45,10 @@ afterEach(() => {
   apiFetch.mockReset()
 })
 
-function renderEditor(advanced = true) {
+function renderEditor(advanced = true, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   localStorage.setItem('shipir.domains.advanced.u', advanced ? '1' : '0')
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <ProxyConfigEditor hostId="h1" />
     </QueryClientProvider>,
   )
@@ -165,5 +165,95 @@ describe('ProxyConfigEditor', () => {
     fireEvent.change(await screen.findByLabelText('custom.yml'), { target: { value: 'secret-ish: 1' } })
     expect(JSON.stringify({ ...localStorage })).not.toContain('secret-ish')
     expect(JSON.stringify({ ...sessionStorage })).not.toContain('secret-ish')
+  })
+})
+
+describe('ProxyConfigEditor after a failed background refetch', () => {
+  let failure: ApiError | null = null
+
+  async function setup() {
+    failure = null
+    const serve = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) =>
+      path === '/hosts/h1/proxy/config' && failure ? Promise.reject(failure) : serve(path, options),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderEditor(true, client)
+    const editor = await screen.findByLabelText('custom.yml')
+    fireEvent.change(editor, { target: { value: 'typed: 1' } })
+    return { editor, refetch: () => act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] })) }
+  }
+
+  it('keeps the typed draft and shows a notice that Retry clears', async () => {
+    const { editor, refetch } = await setup()
+    failure = new ApiError(502, 'bad gateway')
+    await refetch()
+    expect(await screen.findByText(/could not refresh/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('custom.yml')).toBe(editor)
+    expect(editor).toHaveValue('typed: 1')
+
+    failure = null
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(/could not refresh/i)).not.toBeInTheDocument())
+    expect(editor).toBeInTheDocument()
+    expect(editor).toHaveValue('typed: 1')
+  })
+
+  it.each([
+    ['save', 'PUT', '/hosts/h1/proxy/config/custom'],
+    ['restore', 'POST', '/hosts/h1/proxy/config/custom/restore/v1'],
+  ])('shows the new text, and edits from it, when the refetch after a %s fails', async (action, method, url) => {
+    const { editor } = await setup()
+    const serve = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === url && options?.method === method) {
+        failure = new ApiError(502, 'bad gateway')
+        return Promise.resolve(config({ custom: 'new: 1' }))
+      }
+      return serve(path, options)
+    })
+    if (action === 'save') {
+      fireEvent.change(editor, { target: { value: 'new: 1' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }))
+    } else {
+      fireEvent.click((await screen.findAllByRole('button', { name: /Restore/ }))[1])
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Restore' }))
+    }
+
+    expect(await screen.findByText(/could not refresh/i)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('custom.yml')).toHaveValue('new: 1')
+    fireEvent.change(screen.getByLabelText('custom.yml'), { target: { value: 'new: 2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(await within(await screen.findByRole('dialog')).findByTestId('diff-original')).toHaveTextContent('new: 1')
+  })
+
+  it('shows the notice directly below the editor, above the actions', async () => {
+    const { editor, refetch } = await setup()
+    failure = new ApiError(502, 'bad gateway')
+    await refetch()
+    const notice = await screen.findByText(/could not refresh/i)
+    const review = screen.getByRole('button', { name: 'Review changes' })
+    expect(editor.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(notice.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('replaces the editor when the refetch answers 404', async () => {
+    const { refetch } = await setup()
+    failure = new ApiError(404, 'x', 'NOT_FOUND')
+    await refetch()
+    await waitFor(() => expect(screen.queryByLabelText('custom.yml')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('shows the error screen when the first load fails', async () => {
+    apiFetch.mockImplementation((path: string) =>
+      path === '/auth/me' ? Promise.resolve({ username: 'u', role: 'ADMIN', setupRequired: false }) : Promise.reject(new ApiError(502, 'bad gateway')),
+    )
+    renderEditor()
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('custom.yml')).not.toBeInTheDocument()
+    expect(screen.queryByText(/could not refresh/i)).not.toBeInTheDocument()
   })
 })

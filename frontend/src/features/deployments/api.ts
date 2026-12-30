@@ -191,11 +191,16 @@ export interface UpdateDeploymentInput {
 
 /** Saves a draft version (PUT). Does not deploy. */
 export function useUpdateDeployment(hostId: string) {
+  const queryClient = useQueryClient()
   const invalidate = useInvalidateDeployments(hostId)
   return useMutation({
     mutationFn: ({ deploymentId, yaml, env }: UpdateDeploymentInput) =>
       apiFetch<ManagedDeploymentDetail>(`${managedBase(hostId)}/${deploymentId}`, { method: 'PUT', body: { yaml, env } }),
-    onSuccess: () => void invalidate(),
+    // The answer is the new detail: show it even when the refetch that follows fails.
+    onSuccess: (detail, { deploymentId }) => {
+      queryClient.setQueryData([...managedKey(hostId), deploymentId], detail)
+      void invalidate()
+    },
   })
 }
 

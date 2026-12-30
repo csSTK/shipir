@@ -155,7 +155,7 @@ test('operator edits the Compose file and variables of a deployment and saves a 
   await page.getByRole('button', { name: 'Show values' }).click()
   await expect(page.getByLabel('Variable 1 value')).toHaveValue('secret')
   await page.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('status')).toContainText('Saved as a draft')
+  await expect(page.getByText('Saved as a draft')).toBeVisible()
 })
 
 test('viewer has no Edit button', async ({ page, api }) => {
@@ -247,4 +247,25 @@ test('jumping to another deployment with Ctrl+K leaves the open editor behind', 
   await expect(page.getByLabel('Variable 1 value')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Save' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+})
+
+test('a failed background refetch keeps the typed Compose draft and offers a retry', async ({ page, api }) => {
+  mockCommon(api, 'OPERATOR')
+  await page.goto('/environments/a/deployments/s1')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await typeYaml(page, 'services:\n  typed-draft: {}')
+
+  // The window regains focus after the data went stale, and the backend is restarting.
+  api.mock('GET', `${BASE}/s1`, { status: 502 })
+  await page.clock.setFixedTime(Date.now() + 60_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+
+  const notice = page.getByText('Could not refresh.')
+  await expect(notice).toBeVisible()
+  await expect(page.locator('.view-lines').first()).toContainText('typed-draft')
+
+  api.mock('GET', `${BASE}/s1`, { body: deployment })
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(notice).toBeHidden()
+  await expect(page.locator('.view-lines').first()).toContainText('typed-draft')
 })

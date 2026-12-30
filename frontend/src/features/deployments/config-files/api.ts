@@ -48,19 +48,19 @@ export function useStagedConfigTree(hostId: string, deploymentId: string, commit
   })
 }
 
-export function useConfigFile(hostId: string, deploymentId: string, path: string | null) {
+export function useConfigFile(hostId: string, deploymentId: string, path: string | null, enabled = true) {
   return useQuery({
     queryKey: [...filesKey(hostId, deploymentId), 'file', path],
     queryFn: () => apiFetch<ConfigFile>(withPath(hostId, deploymentId, path ?? '')),
-    enabled: path !== null,
+    enabled: enabled && path !== null,
   })
 }
 
-export function useConfigBackups(hostId: string, deploymentId: string, path: string | null) {
+export function useConfigBackups(hostId: string, deploymentId: string, path: string | null, enabled = true) {
   return useQuery({
     queryKey: [...filesKey(hostId, deploymentId), 'backups', path],
     queryFn: () => apiFetch<ConfigFileBackup[]>(withPath(hostId, deploymentId, path ?? '', '/backups')),
-    enabled: path !== null,
+    enabled: enabled && path !== null,
   })
 }
 
@@ -69,13 +69,23 @@ function useInvalidateFiles(hostId: string, deploymentId: string) {
   return () => queryClient.invalidateQueries({ queryKey: filesKey(hostId, deploymentId) })
 }
 
+/** A write answers with the new file: show it even when the refetch that follows fails. */
+function useStoreFile(hostId: string, deploymentId: string) {
+  const queryClient = useQueryClient()
+  const invalidate = useInvalidateFiles(hostId, deploymentId)
+  return (path: string, file: ConfigFile) => {
+    queryClient.setQueryData([...filesKey(hostId, deploymentId), 'file', path], file)
+    void invalidate()
+  }
+}
+
 /** Writes (creates or overwrites) a file; the server backs up the previous content. */
 export function useSaveConfigFile(hostId: string, deploymentId: string) {
-  const invalidate = useInvalidateFiles(hostId, deploymentId)
+  const store = useStoreFile(hostId, deploymentId)
   return useMutation({
     mutationFn: ({ path, content }: { path: string; content: string }) =>
       apiFetch<ConfigFile>(withPath(hostId, deploymentId, path), { method: 'PUT', body: { content } }),
-    onSuccess: () => void invalidate(),
+    onSuccess: (file, { path }) => store(path, file),
   })
 }
 
@@ -102,11 +112,11 @@ export function useDeleteConfigFile(hostId: string, deploymentId: string) {
 }
 
 export function useRestoreConfigFile(hostId: string, deploymentId: string) {
-  const invalidate = useInvalidateFiles(hostId, deploymentId)
+  const store = useStoreFile(hostId, deploymentId)
   return useMutation({
     mutationFn: ({ path, backupId }: { path: string; backupId: string }) =>
       apiFetch<ConfigFile>(withPath(hostId, deploymentId, path, '/restore'), { method: 'POST', body: { backupId } }),
-    onSuccess: () => void invalidate(),
+    onSuccess: (file, { path }) => store(path, file),
   })
 }
 
@@ -122,7 +132,7 @@ async function fileExists(hostId: string, deploymentId: string, path: string): P
   }
 }
 
-export type UndoDeleteResult = 'restored' | 'noBackup' | 'unknownBackup' | 'exists'
+export type UndoDeleteResult = 'restored' | 'noBackup' | 'unknownBackup' | 'exists' | 'unsavedEdits'
 
 export interface Deletion {
   path: string
@@ -133,14 +143,14 @@ export interface Deletion {
 }
 
 /**
- * Restores the backup a deletion made, never another one. A file created at the path meanwhile is only replaced with
- * `overwrite`. `onReplaced` runs right before the restored content reaches the open editor.
+ * Restores the backup a deletion made, never another one. A file created at the path meanwhile, or unsaved edits of
+ * the path (`losesEdits`), are only replaced with `overwrite`. `onReplaced` runs right before the restored content
+ * reaches the open editor.
  */
 export function useUndoDeleteConfigFile(hostId: string, deploymentId: string, onReplaced: () => void) {
-  const queryClient = useQueryClient()
-  const invalidate = useInvalidateFiles(hostId, deploymentId)
+  const store = useStoreFile(hostId, deploymentId)
   return useMutation({
-    mutationFn: async ({ path, backupId, knownIds, overwrite }: Deletion & { overwrite: boolean }): Promise<UndoDeleteResult> => {
+    mutationFn: async ({ path, backupId, knownIds, overwrite, losesEdits }: Deletion & { overwrite: boolean; losesEdits: () => boolean }): Promise<UndoDeleteResult> => {
       let id = backupId
       if (id === null) {
         const backups = await listBackups(hostId, deploymentId, path)
@@ -150,15 +160,18 @@ export function useUndoDeleteConfigFile(hostId: string, deploymentId: string, on
         if (added.length !== 1) return 'unknownBackup'
         id = added[0].id
       }
-      if (!overwrite && (await fileExists(hostId, deploymentId, path))) return 'exists'
+      if (!overwrite) {
+        if (await fileExists(hostId, deploymentId, path)) return 'exists'
+        // The file can be gone again while its editor still holds typed text.
+        if (losesEdits()) return 'unsavedEdits'
+      }
       const restored = await apiFetch<ConfigFile>(withPath(hostId, deploymentId, path, '/restore'), {
         method: 'POST',
         body: { backupId: id },
       })
       onReplaced()
-      // Replaces the cached "file not found" of the deleted file, so reopening it does not flash an error.
-      queryClient.setQueryData([...filesKey(hostId, deploymentId), 'file', path], restored)
-      void invalidate()
+      // Also replaces the cached "file not found" of the deleted file, so reopening it does not flash an error.
+      store(path, restored)
       return 'restored'
     },
   })

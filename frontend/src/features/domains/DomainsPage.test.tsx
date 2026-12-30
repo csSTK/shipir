@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
@@ -50,9 +50,9 @@ function mockApi(role: string, managed: unknown, post?: unknown) {
   })
 }
 
-function renderPage() {
+function renderPage(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/environments/h1/domains']}>
         <Routes>
           <Route path="/environments/:id/domains" element={<DomainsPage />} />
@@ -312,5 +312,57 @@ describe('DomainsPage', () => {
       await screen.findByText('Set up the reverse proxy')
       expect(screen.queryByRole('switch', { name: 'Advanced mode' })).not.toBeInTheDocument()
     })
+  })
+})
+
+describe('DomainsPage after a failed background refetch', () => {
+  let failure: ApiError | null = null
+
+  async function setup() {
+    failure = null
+    mockApi('ADMIN', { instance: null, setupBlockedReason: null })
+    const serve = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string, options?: { method?: string }) =>
+      path === '/hosts/h1/proxy/managed' && failure ? Promise.reject(failure) : serve(path, options),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPage(client)
+    const email = await screen.findByLabelText(/e-mail for let/i)
+    fireEvent.change(email, { target: { value: 'typed@example.com' } })
+    return { email, refetch: () => act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] })) }
+  }
+
+  it('keeps the typed setup input and shows a notice that Retry clears', async () => {
+    const { email, refetch } = await setup()
+    failure = new ApiError(502, 'bad gateway')
+    await refetch()
+    expect(await screen.findByText(/could not refresh/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/e-mail for let/i)).toBe(email)
+    expect(email).toHaveValue('typed@example.com')
+
+    failure = null
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(/could not refresh/i)).not.toBeInTheDocument())
+    expect(email).toBeInTheDocument()
+    expect(email).toHaveValue('typed@example.com')
+  })
+
+  it('replaces the content when the refetch answers 403', async () => {
+    const { refetch } = await setup()
+    failure = new ApiError(403, 'Access denied', 'FORBIDDEN')
+    await refetch()
+    await waitFor(() => expect(screen.queryByLabelText(/e-mail for let/i)).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('shows the error screen when the first load fails', async () => {
+    mockApi('ADMIN', null)
+    const serve = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation((path: string) =>
+      path === '/hosts/h1/proxy/managed' ? Promise.reject(new ApiError(502, 'bad gateway')) : serve(path),
+    )
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByText(/could not refresh/i)).not.toBeInTheDocument()
   })
 })

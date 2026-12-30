@@ -28,5 +28,9 @@
   "ErrorBoundary.title": "Etwas ist schiefgelaufen",
   "ErrorBoundary.description": "Diese Seite konnte nicht angezeigt werden. Deine Daten sind sicher. Versuche es erneut oder geh zurück zur Startseite.",
   "ErrorBoundary.retry": "Erneut versuchen",
-  "ErrorBoundary.home": "Zurück zum Start"
+  "ErrorBoundary.home": "Zurück zum Start",
+  "StaleNotice.text": "Aktualisieren fehlgeschlagen. Du siehst den zuletzt geladenen Stand.",
+  "StaleNotice.retry": "Erneut versuchen",
+  "StaleNotice.retrying": "Neuer Versuch läuft…",
+  "StaleNotice.stillFailing": "Aktualisieren erneut fehlgeschlagen. Du siehst den zuletzt geladenen Stand."
 }

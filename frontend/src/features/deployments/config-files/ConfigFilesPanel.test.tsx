@@ -327,6 +327,46 @@ describe('undoing a delete', () => {
     expect(await screen.findByRole('dialog')).toHaveTextContent('Unsaved changes are lost')
   })
 
+  it('asks before replacing unsaved edits of a recreated file that was deleted again elsewhere', async () => {
+    // Like the server, reads answer with the restored file (and its new timestamp) once it was restored.
+    let current = file
+    const restore = vi.fn(() => {
+      state.exists = true
+      current = { ...file, modifiedAt: '2026-10-01T12:00:00Z' }
+      return current
+    })
+    const { state } = serveDeletable({
+      [`GET ${FILE}`]: () => (state.exists ? current : new ApiError(404, 'x', 'FILE_NOT_FOUND')),
+      [`POST ${RESTORE}`]: restore,
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <ConfigFilesPanel hostId="h1" deploymentId="d1" canWrite />
+      </QueryClientProvider>,
+    )
+    const undo = await deleteFile()
+    state.exists = true
+    await act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] }))
+    fireEvent.click(await screen.findByRole('button', { name: 'app.conf' }))
+    const editor = await screen.findByLabelText('Contents of conf/app.conf')
+    fireEvent.change(editor, { target: { value: 'typed' } })
+    state.exists = false
+    await act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] }))
+    await screen.findByText(/no longer exists on the server/i)
+
+    fireEvent.click(undo)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(/unsaved changes/i)
+    expect(dialog).not.toHaveTextContent(/exists again/i)
+    expect(restore).not.toHaveBeenCalled()
+    expect(editor).toHaveValue('typed')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(screen.getByLabelText('Contents of conf/app.conf')).toHaveValue('a=1\n'))
+    expect(restore).toHaveBeenCalledTimes(1)
+  })
+
   it('asks before leaving another file that has unsaved edits', async () => {
     const other = `${BASE}?path=repo%2Fro.txt`
     const { restore } = serveDeletable({ [`GET ${other}`]: () => ({ ...file, path: 'repo/ro.txt' }) })
@@ -526,5 +566,110 @@ describe('ConfigFilesPanel env-like files', () => {
     renderPanel(false)
     fireEvent.click(await screen.findByRole('button', { name: 'db.env' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/operate access/i)
+  })
+})
+
+describe('ConfigFilesPanel after a failed background refetch', () => {
+  const NOTICE = /could not refresh/i
+  const GONE = /no longer exists on the server/i
+  const EDITOR = 'Contents of conf/app.conf'
+  const BACKUPS = `${BASE}/backups?path=conf%2Fapp.conf`
+  const gateway = () => new ApiError(502, 'bad gateway')
+  const notFound = () => new ApiError(404, 'x', 'FILE_NOT_FOUND')
+
+  async function open(initial: Record<string, Handler> = {}) {
+    const answers: Record<string, unknown> = { [BASE]: tree, [FILE]: file, [BACKUPS]: backups }
+    serve({ ...Object.fromEntries([BASE, FILE, BACKUPS].map((p) => [`GET ${p}`, () => answers[p]])), ...initial })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <ConfigFilesPanel hostId="h1" deploymentId="d1" canWrite />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'app.conf' }))
+    const editor = await screen.findByLabelText(EDITOR)
+    await screen.findByRole('list', { name: 'Backups' })
+    return { answers, editor, refetch: () => act(() => client.refetchQueries({ queryKey: ['hosts', 'h1'] })) }
+  }
+
+  it('keeps tree, draft and backups with one notice that Retry clears', async () => {
+    const { answers, editor, refetch } = await open()
+    fireEvent.change(editor, { target: { value: 'typed' } })
+    answers[BASE] = gateway()
+    answers[FILE] = gateway()
+    answers[BACKUPS] = gateway()
+    await refetch()
+
+    expect(await screen.findAllByText(NOTICE)).toHaveLength(1)
+    expect(screen.getByLabelText(EDITOR)).toBe(editor)
+    expect(editor).toHaveValue('typed')
+    expect(screen.getByRole('list', { name: 'Files' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Backups' })).toBeInTheDocument()
+
+    answers[BASE] = tree
+    answers[FILE] = file
+    answers[BACKUPS] = backups
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument())
+    expect(editor).toHaveValue('typed')
+  })
+
+  it('keeps the unsaved text of a file that was deleted elsewhere, also when it was the only one', async () => {
+    const { answers, editor, refetch } = await open()
+    fireEvent.change(editor, { target: { value: 'typed' } })
+    answers[BASE] = []
+    answers[FILE] = notFound()
+    await refetch()
+
+    expect(await screen.findByText(GONE)).toBeInTheDocument()
+    expect(screen.getByLabelText(EDITOR)).toBe(editor)
+    expect(editor).toHaveValue('typed')
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+    // Typing back the old content must not throw the editor away: the file is still gone.
+    fireEvent.change(editor, { target: { value: file.content } })
+    expect(screen.getByLabelText(EDITOR)).toBe(editor)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
+  it('replaces an untouched editor when the file was deleted elsewhere', async () => {
+    const { answers, refetch } = await open()
+    answers[FILE] = notFound()
+    await refetch()
+    expect(await screen.findByRole('alert')).toHaveTextContent('no longer exists')
+    expect(screen.queryByLabelText(EDITOR)).not.toBeInTheDocument()
+  })
+
+  it('replaces the editor when access to the file is revoked', async () => {
+    const { answers, editor, refetch } = await open()
+    fireEvent.change(editor, { target: { value: 'typed' } })
+    answers[FILE] = new ApiError(403, 'forbidden', 'FORBIDDEN')
+    await refetch()
+    await waitFor(() => expect(screen.queryByLabelText(EDITOR)).not.toBeInTheDocument())
+  })
+
+  it.each(['save', 'restore'])('shows the new text, and edits from it, when the refetch after a %s fails', async (action) => {
+    const written = { ...file, content: 'new=1', modifiedAt: '2026-10-02T10:00:00Z' }
+    let answers: Record<string, unknown> = {}
+    const write = () => {
+      answers[FILE] = gateway()
+      return written
+    }
+    const opened = await open({ [`PUT ${FILE}`]: write, [`POST ${BASE}/restore?path=conf%2Fapp.conf`]: write })
+    answers = opened.answers
+    if (action === 'save') {
+      fireEvent.change(opened.editor, { target: { value: 'new=1' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /Restore backup from/ }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restore' }))
+    }
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText(EDITOR)).toHaveValue('new=1'))
+    expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    // Nothing is left to discard, so another file opens without a question.
+    fireEvent.click(screen.getByRole('button', { name: /ro\.txt/ }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

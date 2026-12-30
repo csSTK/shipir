@@ -28,5 +28,9 @@
   "ErrorBoundary.title": "Something went wrong",
   "ErrorBoundary.description": "This page could not be displayed. Your data is safe. Try again or go back to the start page.",
   "ErrorBoundary.retry": "Try again",
-  "ErrorBoundary.home": "Back to start"
+  "ErrorBoundary.home": "Back to start",
+  "StaleNotice.text": "Could not refresh. You are seeing what was loaded last.",
+  "StaleNotice.retry": "Retry",
+  "StaleNotice.retrying": "Trying again…",
+  "StaleNotice.stillFailing": "Still could not refresh. You are seeing what was loaded last."
 }

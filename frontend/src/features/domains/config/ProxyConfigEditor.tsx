@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../../shared/api/client.ts'
-import { Button, Card, ConfirmDialog, Tabs } from '../../../shared/ui/index.ts'
+import { blockingError, Button, Card, ConfirmDialog, StaleNotice, Tabs } from '../../../shared/ui/index.ts'
 import { formatDateTime } from '../../../shared/i18n/format.ts'
 import { useCurrentUser } from '../../auth/index.ts'
 import { YamlDiffEditor } from '../../deployments/editor/index.ts'
@@ -27,7 +27,7 @@ function Pane({ value, onChange, readOnly, label, path }: { value: string; onCha
   )
 }
 
-function Editor({ hostId, config }: { hostId: string; config: ProxyConfig }) {
+function Editor({ hostId, config, query }: { hostId: string; config: ProxyConfig; query: ReturnType<typeof useProxyConfig> }) {
   const { t } = useTranslation('domains')
   const versions = useCustomConfigVersions(hostId, true)
   const save = useSaveCustomConfig(hostId)
@@ -83,6 +83,7 @@ function Editor({ hostId, config }: { hostId: string; config: ProxyConfig }) {
   const generated = (
     <div className="pce__stack">
       <p className="pce__note">{t('ProxyConfigEditor.generatedNote', { file: config.customFileName })}</p>
+      <StaleNotice query={query} />
       {config.managed.map((file) => (
         <div key={file.name} className="pce__stack">
           <h4 className="pce__file">{file.name}</h4>
@@ -96,6 +97,8 @@ function Editor({ hostId, config }: { hostId: string; config: ProxyConfig }) {
     <div className="pce__stack">
       <p className="pce__note">{t(`ProxyConfigEditor.customNote_${typeKey}`, { file: config.customFileName })}</p>
       <Pane value={value} onChange={(v) => { setDraft(v); setSaved(false) }} label={config.customFileName} path={`inmemory://shipir/proxy/custom/${config.customFileName}`} />
+      {/* Directly below the editor: in view while typing, and not sticky, so it never competes with the page's notice. */}
+      <StaleNotice query={query} />
       {problem && (
         <p role="alert" className="pce__error">
           {problem}
@@ -175,6 +178,7 @@ function Editor({ hostId, config }: { hostId: string; config: ProxyConfig }) {
 function Loaded({ hostId }: { hostId: string }) {
   const { t } = useTranslation('domains')
   const config = useProxyConfig(hostId, true)
+  const loadError = blockingError(config)
   return (
     <Card className="pce">
       <h2 className="pce__title">{t('ProxyConfigEditor.title')}</h2>
@@ -183,17 +187,17 @@ function Loaded({ hostId }: { hostId: string }) {
         <p role="status" className="pce__note">
           {t('ProxyConfigEditor.loading')}
         </p>
-      ) : config.isError ? (
+      ) : loadError || !config.data ? (
         <div className="pce__stack">
           <p role="alert" className="pce__error">
-            {describeConfigError(config.error)}
+            {describeConfigError(loadError)}
           </p>
           <div>
             <Button onClick={() => void config.refetch()}>{t('DomainsPage.retry')}</Button>
           </div>
         </div>
       ) : (
-        <Editor hostId={hostId} config={config.data} />
+        <Editor hostId={hostId} config={config.data} query={config} />
       )}
     </Card>
   )

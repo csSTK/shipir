@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../../shared/api/client.ts'
 import { SeverityBadge, useVulnerabilitySummary } from '../vulnerabilities/index.ts'
-import { Badge, Button, Card, ConfirmDialog, PageHeader, Skeleton } from '../../shared/ui/index.ts'
+import { Badge, blockingError, Button, Card, ConfirmDialog, PageHeader, Skeleton, StaleNotice } from '../../shared/ui/index.ts'
 import { useCurrentUser } from '../auth/index.ts'
 import {
   useDeleteDeployment,
@@ -103,7 +103,10 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
     )
   }
 
-  if (deployment.error instanceof ApiError && deployment.error.status === 403) {
+  // A failed refetch keeps the page (and every draft on it) unless access is revoked or the deployment is gone.
+  const loadError = blockingError(deployment)
+
+  if (loadError instanceof ApiError && loadError.status === 403) {
     // Only the managed proxy deployment answers 403 on its detail (ADMIN only): it is operated through Domains.
     return (
       <section className="ui-page sd">
@@ -121,8 +124,8 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
     )
   }
 
-  if (deployment.error) {
-    const notFound = deployment.error instanceof ApiError && deployment.error.code === 'DEPLOYMENT_NOT_FOUND'
+  if (loadError || deployment.data === undefined) {
+    const notFound = loadError instanceof ApiError && loadError.code === 'DEPLOYMENT_NOT_FOUND'
     return (
       <section className="ui-page sd">
         <Link className="sd-back" to={listPath}>
@@ -130,7 +133,7 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
         </Link>
         <PageHeader title={notFound ? t('DeploymentDetailPage.deploymentNotFound') : t('DeploymentDetailPage.couldNotLoadTheDeployment')} />
         <p role="alert" className="sd-muted">
-          {notFound ? t('DeploymentDetailPage.thisDeploymentDoesNotExist') : describeDeploymentError(deployment.error, t('DeploymentDetailPage.somethingWentWrongTryAgain'))}
+          {notFound ? t('DeploymentDetailPage.thisDeploymentDoesNotExist') : describeDeploymentError(loadError, t('DeploymentDetailPage.somethingWentWrongTryAgain'))}
         </p>
         {!notFound && (
           <div>
@@ -487,6 +490,7 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
           <Trans t={t} i18nKey="DeploymentDetailPage.redeployNameWithTheVersion" values={{ name: data.name, date: formatDate(dialog.version.createdAt) }} components={{ strong: <strong /> }} />
         </ConfirmDialog>
       )}
+      <StaleNotice query={deployment} sticky />
     </section>
   )
 }

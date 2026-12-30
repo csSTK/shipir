@@ -5,6 +5,7 @@
 - frontend/src/shared/ui/{Button,IconButton,Menu,Dialog,Badge,Card,PageHeader,EmptyState,Skeleton,Tabs,Tooltip,SearchField}.{tsx,css}: design-system components on tokens (Radix primitives)
 - frontend/src/shared/ui/{FormField,Select,Switch,Checkbox}.{tsx,css}, frontend/src/shared/ui/TextField.tsx: form controls with label, help and error wiring
 - frontend/src/shared/ui/{ResourceTable.tsx,ResourceTable.css,ResourceTable.test.tsx}: list table on TanStack Table: sort, resize, hide columns, row actions, phone layout
+- frontend/src/shared/ui/{StaleNotice.tsx,StaleNotice.css,StaleNotice.test.tsx,blockingError.ts}: failed refetch: when it replaces content, else a notice with Retry
 - frontend/src/shared/ui/{Sparkline.tsx,Sparkline.css,Sparkline.test.tsx}: dependency-free SVG sparkline
 - frontend/src/shared/ui/{FormLayout.css,Page.css}: shared form and dialog layout classes; shared page container
 - frontend/src/shared/ui/{index.ts,motion.ts,motion.test.ts}: exports of the shared components; spring motion helpers with reduced-motion handling
