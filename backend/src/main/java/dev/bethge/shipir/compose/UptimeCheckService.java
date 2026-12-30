@@ -3,12 +3,16 @@ package dev.bethge.shipir.compose;
 import dev.bethge.shipir.audit.Auditable;
 import dev.bethge.shipir.compose.dto.UptimeCheckRequest;
 import dev.bethge.shipir.compose.dto.UptimeCheckResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -28,6 +32,8 @@ import java.util.UUID;
 @EnableConfigurationProperties(UptimeProperties.class)
 public class UptimeCheckService {
 
+    private static final Logger log = LoggerFactory.getLogger(UptimeCheckService.class);
+
     static final int MAX_CHECKS_PER_DEPLOYMENT = 10;
     private static final int RECENT_RESULTS = 20;
 
@@ -37,15 +43,18 @@ public class UptimeCheckService {
     private final ApplicationEventPublisher events;
     private final UptimeProperties properties;
     private final Clock clock;
+    private final TransactionTemplate transaction;
 
     UptimeCheckService(UptimeCheckRepository checks, UptimeResultRepository results, DeploymentService deployments,
-                       ApplicationEventPublisher events, UptimeProperties properties, Clock clock) {
+                       ApplicationEventPublisher events, UptimeProperties properties, Clock clock,
+                       PlatformTransactionManager transactionManager) {
         this.checks = checks;
         this.results = results;
         this.deployments = deployments;
         this.events = events;
         this.properties = properties;
         this.clock = clock;
+        this.transaction = new TransactionTemplate(transactionManager);
     }
 
     @Transactional(readOnly = true)
@@ -94,23 +103,42 @@ public class UptimeCheckService {
 
     /**
      * Stores one probe result and applies the state machine; publishes {@link UptimeStateChangedEvent} on DOWN (after the
-     * configured consecutive failures) and on recovery. A check deleted meanwhile is ignored.
+     * configured consecutive failures) and on recovery. A check deleted or disabled meanwhile is ignored.
+     *
+     * <p>Not transactional on purpose: the event is published after the storing transaction has committed and given back
+     * its connection. The listeners need connections of their own; publishing inside the transaction (or in an
+     * AFTER_COMMIT phase, which still holds the connection) lets parallel callers exhaust the pool and wait on each other.
+     * A failing listener is logged and never undoes the stored result.
      */
-    @Transactional
     void record(UUID checkId, UptimeProbe.ProbeResult result, Instant at) {
-        UptimeCheck check = checks.findById(checkId).orElse(null);
-        if (check == null) {
+        UptimeStateChangedEvent changed = transaction.execute(status -> store(checkId, result, at));
+        if (changed == null) {
             return;
+        }
+        try {
+            events.publishEvent(changed);
+        } catch (RuntimeException e) {
+            // only the id and the exception type: the message could contain a URL
+            log.warn("Uptime check {}: the state change could not be fully announced: {}", checkId,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** @return the event to publish once this transaction is over, or null */
+    private UptimeStateChangedEvent store(UUID checkId, UptimeProbe.ProbeResult result, Instant at) {
+        UptimeCheck check = checks.findById(checkId).orElse(null);
+        if (check == null || !check.isEnabled()) {
+            return null;
         }
         results.save(new UptimeResult(checkId, at, result.ok(), result.statusCode(), result.latencyMs(), result.errorCode()));
         UptimeCheck.State changed = check.apply(result.ok(), at, properties.failureThreshold());
         if (changed == null) {
-            return;
+            return null;
         }
         Deployment deployment = deployments.requireDeployment(check.getDeploymentId());
-        events.publishEvent(new UptimeStateChangedEvent(deployment.getHostId(), hostName(deployment.getHostId()),
+        return new UptimeStateChangedEvent(deployment.getHostId(), hostName(deployment.getHostId()),
                 deployment.getId(), deployment.getName(), check.getName(), changed == UptimeCheck.State.DOWN,
-                changed == UptimeCheck.State.DOWN ? publicErrorCode(result.errorCode()) : null, at));
+                changed == UptimeCheck.State.DOWN ? publicErrorCode(result.errorCode()) : null, at);
     }
 
     /**
