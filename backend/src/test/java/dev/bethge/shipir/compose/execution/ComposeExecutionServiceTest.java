@@ -93,6 +93,7 @@ class ComposeExecutionServiceTest {
     void buildsArgumentsForOtherCommands() {
         assertThat(argsOf(ComposeCommand.DOWN)).endsWith(" down --remove-orphans");
         assertThat(argsOf(ComposeCommand.PULL)).endsWith(" pull");
+        assertThat(argsOf(ComposeCommand.BUILD)).endsWith(" build");
         assertThat(argsOf(ComposeCommand.CONFIG)).endsWith(" config --quiet");
     }
 

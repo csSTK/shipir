@@ -96,6 +96,9 @@ abstract class DeploymentTestBase {
     protected boolean downFails;
     protected volatile boolean upFails;
     protected volatile boolean pullFails;
+    protected volatile boolean buildFails;
+    /** Runs while {@code build} runs; replaced per test. */
+    protected volatile Runnable duringBuild = () -> { };
     /** Makes {@code up} throw (compose cannot be run) instead of returning a result. */
     protected volatile boolean upThrows;
     /** Blocks every {@code up} until counted down; replaced per test. */
@@ -121,6 +124,8 @@ abstract class DeploymentTestBase {
         downFails = false;
         upFails = false;
         pullFails = false;
+        buildFails = false;
+        duringBuild = () -> { };
         upThrows = false;
         upGate = new java.util.concurrent.CountDownLatch(0);
         composeFiles.clear();
@@ -186,6 +191,11 @@ abstract class DeploymentTestBase {
                 java.util.function.Consumer<String> onLine = inv.getArgument(4);
                 onLine.accept("web Pulling");
                 return pullFails ? new ComposeProcessResult(1, false, List.of("Error: pull denied"))
+                        : new ComposeProcessResult(0, false, List.of());
+            }
+            if (command == ComposeCommand.BUILD) {
+                duringBuild.run();
+                return buildFails ? new ComposeProcessResult(1, false, List.of("failed to solve"))
                         : new ComposeProcessResult(0, false, List.of());
             }
             if (command == ComposeCommand.RESTART) {

@@ -25,6 +25,7 @@ import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.compose.dto.GitPullResponse;
 import dev.bethge.shipir.compose.dto.GitRedeployRequest;
 import dev.bethge.shipir.compose.file.ComposeGraphHasher;
+import dev.bethge.shipir.compose.validation.ComposeSecurityPolicy;
 import dev.bethge.shipir.compose.validation.ComposeValidationService;
 import dev.bethge.shipir.compose.validation.ValidationResult;
 import dev.bethge.shipir.git.GitCheckout;
@@ -74,6 +75,23 @@ public class DeploymentRunService {
 
     /** How the pull and up of an automatic image update ended; {@code failedStep} is the compose step or ERROR. */
     record PullUpdateOutcome(boolean success, String failedStep) {
+    }
+
+    /**
+     * What a run that may build needs around {@code up}: the build takes long, so the run policy is asked again right before
+     * {@code up}; a refusal then takes the run back ({@code undo}), like a refusal before it.
+     */
+    record RunGate(Runnable recheck, Runnable undo) {
+    }
+
+    /** The compose steps of a run; {@code gate} is null for a run that does not build. */
+    record RunPlan(List<ComposeCommand> steps, RunGate gate) {
+        RunPlan {
+            int build = steps.indexOf(ComposeCommand.BUILD);
+            if (build >= 0 && steps.lastIndexOf(ComposeCommand.UP) > build && gate == null) {
+                throw new IllegalArgumentException("A run that builds before up needs a gate");
+            }
+        }
     }
 
     private final DeploymentService deploymentService;
@@ -315,7 +333,7 @@ public class DeploymentRunService {
             List<String> runServices = services;
             Thread.ofVirtual().name("deploy-" + runId).start(
                     () -> run(deployment, version, endpoint, runId, sink, userId, username,
-                            resultAction, aiMarker, steps, done, lockHeld, runServices));
+                            resultAction, aiMarker, new RunPlan(steps, null), done, lockHeld, runServices));
             started = true;
             return new DeploymentRunResponse(runId, version.getId());
         } finally {
@@ -516,13 +534,18 @@ public class DeploymentRunService {
         });
     }
 
-    /** Override compose file pinning services to digests; entries that do not look like a service name / digest reference are dropped. */
+    /**
+     * Override compose file pinning services to digests; entries that do not look like a service name / digest reference are
+     * dropped. A pinned service loses its {@code build:}: compose would otherwise try to build under the digest reference
+     * (e.g. {@code pull_policy: build}), which fails.
+     */
     private static String rollbackOverride(Map<String, String> pinnedImages) {
         StringBuilder yaml = new StringBuilder("services:\n");
         boolean any = false;
         for (Map.Entry<String, String> pin : new java.util.TreeMap<>(pinnedImages).entrySet()) {
             if (PIN_SERVICE.matcher(pin.getKey()).matches() && PIN_IMAGE.matcher(pin.getValue()).matches()) {
-                yaml.append("  \"").append(pin.getKey()).append("\":\n    image: \"").append(pin.getValue()).append("\"\n");
+                yaml.append("  \"").append(pin.getKey()).append("\":\n    image: \"").append(pin.getValue()).append("\"\n")
+                        .append("    build: !reset null\n");
                 any = true;
             }
         }
@@ -629,6 +652,12 @@ public class DeploymentRunService {
     private boolean enforceRunPolicy(Deployment deployment, DockerEndpoint endpoint, String username, UUID authorId,
                                      DeploymentVersion approved) {
         boolean unrestricted = unrestricted(username, authorId, deployment, endpoint, approved);
+        applyRunPolicy(deployment, endpoint, username, unrestricted);
+        return unrestricted;
+    }
+
+    /** The checks of {@link #enforceRunPolicy} for a caller whose trust is already decided (also asked again before up). */
+    private void applyRunPolicy(Deployment deployment, DockerEndpoint endpoint, String username, boolean unrestricted) {
         try {
             deploymentService.enforcePolicy(deployment.getHostId(), deployment.getName(), endpoint,
                     deploymentService.composeFileOf(deployment), unrestricted);
@@ -640,7 +669,6 @@ public class DeploymentRunService {
             }
             throw e;
         }
-        return unrestricted;
     }
 
     /**
@@ -713,6 +741,8 @@ public class DeploymentRunService {
                 throw filesChanged();
             }
             boolean approved = enforceRunPolicy(deployment, endpoint, username, userId, source);
+            UUID previousVersionId = deployment.getCurrentVersionId();
+            String previousCommitSha = deployment.getLastCommitSha();
             // an ADMIN deploy that references paths the hash skips (.shipir-backups, repo/.git) vouches for nothing: no hash
             String graphHash = approved && graphHashBeforeGate != null
                     && !deploymentService.referencesUnhashedPaths(hostId, deployment.getName(), endpoint, deploymentService.composeFileOf(deployment))
@@ -738,9 +768,31 @@ public class DeploymentRunService {
             Map<String, Object> aiMarker = AiInvocationContext.active() ? aiMarker() : Map.of();
             streams.registerRun(runId, hostId, deployment.getId());
             Consumer<String> sink = streams.start(runId);
+            UUID actor = SYSTEM_USER.equals(username) ? null : userId;
+            DeploymentVersion restored = source;
+            RunGate gate = new RunGate(
+                    () -> applyRunPolicy(deployment, endpoint, username, approved),
+                    () -> {
+                        tx.executeWithoutResult(status -> {
+                            deployments.findById(deployment.getId()).ifPresent(d -> {
+                                d.setCurrentVersionId(previousVersionId);
+                                d.setLastCommitSha(previousCommitSha);
+                                deployments.saveAndFlush(d);
+                            });
+                            versions.deleteById(version.getId());
+                        });
+                        if (pullGit) {
+                            restoreAfterFailedPull(deployment, restored, envText, actor, username);
+                        } else {
+                            restoreDisk(deployment, diskBefore, actor, username);
+                        }
+                    });
+            // A deploy or rollback can bring new sources, and up alone builds only a missing image. A step of its own, so
+            // a failed build ends the run before any container is touched and gets the compose timeout for itself.
+            RunPlan plan = new RunPlan(List.of(ComposeCommand.BUILD, ComposeCommand.UP), gate);
             Thread.ofVirtual().name("deploy-" + runId).start(
-                    () -> run(deployment, version, endpoint, runId, sink, SYSTEM_USER.equals(username) ? null : userId,
-                            username, resultAction, aiMarker));
+                    () -> run(deployment, version, endpoint, runId, sink, actor, username, resultAction, aiMarker, plan,
+                            null, false, null));
             started = true;
             return new DeploymentRunResponse(runId, version.getId());
         } catch (RuntimeException e) {
@@ -932,19 +984,12 @@ public class DeploymentRunService {
 
     private void run(Deployment deployment, DeploymentVersion version, DockerEndpoint endpoint, String runId,
                      Consumer<String> sink, UUID userId, String username, String resultAction,
-                     Map<String, Object> aiMarker) {
-        run(deployment, version, endpoint, runId, sink, userId, username, resultAction, aiMarker, List.of(ComposeCommand.UP), null, false,
-                null);
-    }
-
-    private void run(Deployment deployment, DeploymentVersion version, DockerEndpoint endpoint, String runId,
-                     Consumer<String> sink, UUID userId, String username, String resultAction,
-                     Map<String, Object> aiMarker, List<ComposeCommand> steps,
+                     Map<String, Object> aiMarker, RunPlan plan,
                      CompletableFuture<PullUpdateOutcome> done, boolean lockHeld, List<String> services) {
         boolean[] lockReleased = {false};
         PullUpdateOutcome outcome = new PullUpdateOutcome(false, "ERROR");
         try {
-            outcome = runSteps(deployment, version, endpoint, runId, sink, userId, username, resultAction, aiMarker, steps,
+            outcome = runSteps(deployment, version, endpoint, runId, sink, userId, username, resultAction, aiMarker, plan,
                     done != null, lockHeld, lockReleased, services);
         } finally {
             // every path (also an Error) frees the lock and completes the waiting scheduler
@@ -959,7 +1004,7 @@ public class DeploymentRunService {
 
     private PullUpdateOutcome runSteps(Deployment deployment, DeploymentVersion version, DockerEndpoint endpoint,
                                        String runId, Consumer<String> sink, UUID userId, String username,
-                                       String resultAction, Map<String, Object> aiMarker, List<ComposeCommand> steps,
+                                       String resultAction, Map<String, Object> aiMarker, RunPlan plan,
                                        boolean automatic, boolean lockHeld, boolean[] lockReleased,
                                        List<String> services) {
         boolean success = false;
@@ -974,10 +1019,55 @@ public class DeploymentRunService {
             details.put("service", services.get(0));
         }
         ComposeCommand current = null;
+        boolean built = false;
+        RuntimeException refusal = null;
         try {
-            for (ComposeCommand step : steps) {
+            for (ComposeCommand step : plan.steps()) {
+                if (step == ComposeCommand.UP && built) {
+                    try {
+                        plan.gate().recheck().run();
+                    } catch (RuntimeException e) {
+                        refusal = e;
+                        success = false;
+                        break;
+                    }
+                }
                 current = step;
-                ComposeProcessResult result = deploymentService.runCompose(deployment, step, endpoint, sink, null, services);
+                List<String> stepServices = services;
+                ComposeProcessResult result = null;
+                if (step == ComposeCommand.BUILD) {
+                    ComposeProcessResult config = deploymentService.runCompose(deployment, ComposeCommand.CONFIG_JSON,
+                            endpoint, line -> { }, null, null);
+                    if (!config.success()) {
+                        config.output().forEach(sink);
+                        result = config;
+                    } else {
+                        BuildTargets targets = BuildTargets.of(ComposeSecurityPolicy.parse(config.output()),
+                                files.deploymentDir(deployment.getHostId(), deployment.getName()));
+                        targets.skipped().forEach(name -> sink.accept("Not building " + name
+                                + ": its build sources are not there, the image is used"));
+                        BuildTargets.Build build = targets.build();
+                        if (build instanceof BuildTargets.Nothing) {
+                            continue;
+                        }
+                        if (build instanceof BuildTargets.Unnameable unnameable) {
+                            sink.accept("Cannot build " + String.join(", ", unnameable.services()) + ": a service that is "
+                                    + "built next to one that is left out must have at most 63 characters and must not start "
+                                    + "with '.' or '-'. Rename it, or add the missing build sources");
+                            runError = "BUILD_SERVICE_NAME";
+                            details.put("error", runError);
+                            details.put("failedStep", step.name());
+                            failedStep = step.name();
+                            success = false;
+                            break;
+                        }
+                        stepServices = build instanceof BuildTargets.Only only ? only.services() : null;
+                        built = true;
+                    }
+                }
+                if (result == null) {
+                    result = deploymentService.runCompose(deployment, step, endpoint, sink, null, stepServices);
+                }
                 success = result.success();
                 details.put("exitCode", result.exitCode());
                 details.put("timedOut", result.timedOut());
@@ -1000,14 +1090,24 @@ public class DeploymentRunService {
             runError = "COMPOSE_UNAVAILABLE";
             sink.accept("docker compose could not be run");
         }
-        if (current != null) {
+        if (refusal != null) {
+            runError = refusal instanceof DeploymentException e ? e.code() : "COMPOSE_UNAVAILABLE";
+            details.put("error", runError);
+            log.warn("Deployment run {} refused before up: {}", runId, runError);
+            sink.accept(refusal instanceof DeploymentException e ? e.getMessage() : "docker compose could not be run");
+            try {
+                plan.gate().undo().run();
+            } catch (RuntimeException e) {
+                log.error("Could not take back refused run {}: {}", runId, e.toString());
+            }
+        } else if (current != null) {
             publishRunCompleted(deployment); // containers may be recreated whatever the outcome
         }
         try {
             boolean ok = success;
             // An automatic update whose pull failed touched no container: the deployment keeps its status.
             // A single-service action says nothing about the deployment as a whole: its status stays as it was.
-            boolean untouched = automatic && "PULL".equals(failedStep) || services != null;
+            boolean untouched = refusal != null || automatic && "PULL".equals(failedStep) || services != null;
             tx.executeWithoutResult(status -> deployments.findById(deployment.getId()).ifPresent(s -> {
                 if (untouched) {
                     return;

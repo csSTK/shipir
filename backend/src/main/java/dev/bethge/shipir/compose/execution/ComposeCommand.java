@@ -11,6 +11,8 @@ public enum ComposeCommand {
     /** Up for single services: no {@code --remove-orphans}, which would remove every service not named. */
     UP_SERVICE("up", "-d"),
     PULL("pull"),
+    /** Builds the images of services with {@code build:}; does nothing for a file without one. */
+    BUILD("build"),
     RESTART("restart"),
     CONFIG("config", "--quiet"),
     /** Fully resolved configuration as JSON, for the ADMIN-only feature check (anchors, extends and include are expanded). */

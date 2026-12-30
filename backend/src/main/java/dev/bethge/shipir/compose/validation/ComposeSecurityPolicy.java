@@ -491,7 +491,7 @@ public class ComposeSecurityPolicy {
      * config (an object with {@code name}, which {@code config --format json} always emits) is accepted, so a decoy
      * {@code {}} line or trailing noise cannot hide the real config. Anything else fails closed.
      */
-    static JsonNode parse(List<String> output) {
+    public static JsonNode parse(List<String> output) {
         for (int start = 0; start < output.size(); start++) {
             if (!output.get(start).startsWith("{")) {
                 continue;
