@@ -1,8 +1,10 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.DockerSupport;
+import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.web.servlet.MvcResult;
@@ -10,6 +12,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
@@ -17,12 +20,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Needs a Docker daemon: LOCAL connection tests run against it. Encryption key is configured here. */
 @ExtendWith(OutputCaptureExtension.class)
 class HostApiTest extends HostApiTestBase {
+
+    @Autowired
+    private DockerHostConnectionManager connections;
 
     private static final String LOCAL = "{\"name\":\"%s\",\"connectionType\":\"LOCAL\"}";
 
@@ -62,6 +69,35 @@ class HostApiTest extends HostApiTestBase {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SETUP_REQUIRED"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
+    }
+
+    @Test
+    void renameAndTagChangesKeepTheHostsDockerClient() throws Exception {
+        DockerSupport.assumeAvailable();
+        Login admin = login("admin");
+        UUID id = UUID.fromString(createLocal(admin, "Local"));
+        // the client running pulls, builds and consoles share; closing it would abort them
+        var client = connections.client(id, connections.localEndpoint());
+
+        mvc.perform(admin.write(patch("/api/hosts/" + id)).contentType(APPLICATION_JSON)
+                        .content("{\"name\":\"Renamed\"}"))
+                .andExpect(status().isOk());
+        assertThat(connections.client(id, connections.localEndpoint())).as("after rename").isSameAs(client);
+
+        mvc.perform(admin.write(patch("/api/hosts/" + id)).contentType(APPLICATION_JSON)
+                        .content("{\"name\":\"Renamed\",\"tags\":[\"prod\"]}"))
+                .andExpect(status().isOk());
+        assertThat(connections.client(id, connections.localEndpoint())).as("after edit of tags").isSameAs(client);
+
+        mvc.perform(admin.write(put("/api/hosts/" + id + "/tags")).contentType(APPLICATION_JSON)
+                        .content("{\"tags\":[]}"))
+                .andExpect(status().isOk());
+        assertThat(connections.client(id, connections.localEndpoint())).as("after tag change").isSameAs(client);
+
+        mvc.perform(admin.write(delete("/api/hosts/" + id))).andExpect(status().isOk());
+        var afterDelete = connections.client(id, connections.localEndpoint());
+        connections.evict(id);
+        assertThat(afterDelete).as("after delete").isNotSameAs(client);
     }
 
     @Test

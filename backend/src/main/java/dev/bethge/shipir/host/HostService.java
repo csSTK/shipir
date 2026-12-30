@@ -195,7 +195,7 @@ public class HostService {
         if (normalizedTags != null) {
             replaceTags(id, normalizedTags);
         }
-        connections.evict(id);
+        // the cached Docker client stays: a rename cannot change the endpoint, and closing it aborts running work
         return toResponse(host, tags.tagsOf(id));
     }
 
