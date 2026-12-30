@@ -16,13 +16,14 @@ final class LogStreamSupport {
     private LogStreamSupport() {
     }
 
-    /** {@code tail} header: 100, 500, 1000 or all (-1); null = {@code defaultTail}. Anything else is refused. */
+    /** {@code tail} header: 100, 200, 500, 1000 or all (-1); null = {@code defaultTail}. Anything else is refused. */
     static int parseTail(String header, int defaultTail) {
         if (header == null) {
             return defaultTail;
         }
         return switch (header) {
             case "100" -> 100;
+            case "200" -> 200;
             case "500" -> 500;
             case "1000" -> 1000;
             case "all" -> -1;

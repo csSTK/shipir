@@ -14,6 +14,8 @@ import dev.bethge.shipir.host.DockerHostRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -318,15 +320,14 @@ class LogStreamTest {
         return q;
     }
 
-    @Test
-    void tailHeaderIsPassedToDocker() throws Exception {
+    /** Every value of the frontend TailOption list (logStream.ts). */
+    @ParameterizedTest
+    @CsvSource({"100, 100", "200, 200", "500, 500", "1000, 1000", "all, -1"})
+    void tailHeaderIsPassedToDocker(String header, int tail) throws Exception {
         StompSession s = connect();
-        subscribe(s, topic("tail500"), "tail", "500");
+        subscribe(s, topic("tail" + header), "tail", header);
         await().atMost(5, TimeUnit.SECONDS).until(() -> follows.get() == 1);
-        verify(logService).follow(any(), any(DockerEndpoint.class), eq("tail500"), eq(500), eq(false), any(), any());
-        subscribe(s, topic("tailall"), "tail", "all");
-        await().atMost(5, TimeUnit.SECONDS).until(() -> follows.get() == 2);
-        verify(logService).follow(any(), any(DockerEndpoint.class), eq("tailall"), eq(-1), eq(false), any(), any());
+        verify(logService).follow(any(), any(DockerEndpoint.class), eq("tail" + header), eq(tail), eq(false), any(), any());
         s.disconnect();
     }
 
