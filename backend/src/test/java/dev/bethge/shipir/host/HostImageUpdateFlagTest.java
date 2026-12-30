@@ -1,6 +1,10 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.common.stream.RunOutput;
+import dev.bethge.shipir.common.stream.RunStatus;
 import dev.bethge.shipir.compose.execution.RegistryAuthSource;
+import dev.bethge.shipir.docker.DockerConnectionException;
+import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.DockerSystemService;
 import dev.bethge.shipir.docker.client.ImageService;
@@ -8,6 +12,7 @@ import dev.bethge.shipir.docker.dto.ContainerDto;
 import dev.bethge.shipir.docker.dto.DeploymentSummaryDto;
 import dev.bethge.shipir.docker.dto.ImageDto;
 import dev.bethge.shipir.host.dto.HostDeploymentResponse;
+import dev.bethge.shipir.host.dto.PullImageRequest;
 import dev.bethge.shipir.permission.CurrentAccess;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +24,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** {@code updateAvailable} on images and deployments is filled from the update store (stubbed ports, no Spring). */
@@ -29,6 +38,7 @@ class HostImageUpdateFlagTest {
     private final ImageUpdateStore store = new ImageUpdateStore();
     private final ContainerService containers = mock(ContainerService.class);
     private final ImageService images = mock(ImageService.class);
+    private final RunOutput streams = mock(RunOutput.class);
     private final HostResourcesService service;
 
     HostImageUpdateFlagTest() {
@@ -43,8 +53,10 @@ class HostImageUpdateFlagTest {
         when(access.canView(hostId)).thenReturn(true);
         when(access.hostFullyVisible(hostId)).thenReturn(true);
         when(access.visibleDeploymentIds(hostId)).thenReturn(java.util.Optional.empty());
+        when(access.canOperate(hostId)).thenReturn(true);
+        when(streams.start(any())).thenReturn(line -> { });
         service = new HostResourcesService(hosts, endpoints, containers, images, null, null, managed, access,
-                null, mock(RegistryAuthSource.class), store, mock(DockerSystemService.class), null, mock(SystemManagedGuard.class),
+                streams, mock(RegistryAuthSource.class), store, mock(DockerSystemService.class), null, mock(SystemManagedGuard.class),
                 event -> { });
     }
 
@@ -99,5 +111,47 @@ class HostImageUpdateFlagTest {
         when(containers.listContainers(any(), any())).thenReturn(List.of(container("nginx", "web")));
         assertThat(service.deployments(hostId)).extracting(HostDeploymentResponse::updateAvailable)
                 .containsExactly(false);
+    }
+
+    private void pull(String reference, RunStatus expected) {
+        service.pullImage(hostId, new PullImageRequest(reference));
+        verify(streams, timeout(5000)).complete(any(), eq(expected));
+    }
+
+    private void flaggedNginx(UUID host) {
+        store.replace(host, Set.of("docker.io/library/nginx:latest"), Instant.EPOCH);
+        when(images.list(any(), any())).thenReturn(List.of(new ImageDto("a", List.of("nginx:latest"), 1L, null, true)));
+    }
+
+    @Test
+    void successfulPullDropsTheFlagOfThatHostOnly() {
+        UUID otherHost = UUID.randomUUID();
+        flaggedNginx(hostId);
+        flaggedNginx(otherHost);
+
+        pull("docker.io/library/nginx", RunStatus.DONE);
+
+        assertThat(service.images(hostId)).extracting(ImageDto::updateAvailable).containsExactly(false);
+        assertThat(store.hasUpdate(otherHost, "docker.io/library/nginx:latest")).isTrue();
+    }
+
+    @Test
+    void failedPullKeepsTheFlag() {
+        flaggedNginx(hostId);
+        doThrow(new DockerConnectionException(DockerErrorCode.PULL_FAILED, "denied", null))
+                .when(images).pull(any(), any(), any(), any(), any());
+
+        pull("nginx", RunStatus.FAILED);
+
+        assertThat(service.images(hostId)).extracting(ImageDto::updateAvailable).containsExactly(true);
+    }
+
+    @Test
+    void pullByDigestKeepsTheFlagOfTheTag() {
+        flaggedNginx(hostId);
+
+        pull("nginx:latest@sha256:" + "a".repeat(64), RunStatus.DONE);
+
+        assertThat(service.images(hostId)).extracting(ImageDto::updateAvailable).containsExactly(true);
     }
 }

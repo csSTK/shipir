@@ -1,5 +1,6 @@
 # Code map: backend common
 
+- backend/src/main/java/dev/bethge/shipir/common/event/ImagesPulledEvent.java: images just pulled on a host; host/ drops their update flag
 - backend/src/main/java/dev/bethge/shipir/common/config/SecurityConfig.java, backend/src/test/java/dev/bethge/shipir/common/config/{SecurityHeadersTest,SecureCookiesHttpsTest}.java: session filter chain (cookie CSRF, JSON 401/403, role matchers, setup gate), CSP and security headers, HSTS/Secure cookies with shipir.security.https
 - backend/src/main/java/dev/bethge/shipir/common/config/PasswordEncoderConfig.java, backend/src/test/java/dev/bethge/shipir/common/config/PasswordEncoderConfigTest.java: Argon2id PasswordEncoder (DelegatingPasswordEncoder, bcrypt match-only)
 - backend/src/main/java/dev/bethge/shipir/common/config/OpenApiConfig.java, backend/src/test/java/dev/bethge/shipir/common/config/{OpenApiTest,OpenApiDisabledTest}.java: springdoc spec and Swagger UI under /api (login required), switchable via shipir.openapi.enabled

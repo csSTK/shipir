@@ -1078,6 +1078,10 @@ public class DeploymentRunService {
                     timedOut = result.timedOut();
                     break;
                 }
+                // an automatic update marks its own images after the health check: a rolled back one keeps its flag
+                if (step == ComposeCommand.PULL && !automatic) {
+                    events.publishEvent(new PulledImageFlags.ImagesPulled(deployment, endpoint, services));
+                }
             }
         } catch (RuntimeException e) {
             log.warn("Deployment {} could not run: {}", runId, e.toString());

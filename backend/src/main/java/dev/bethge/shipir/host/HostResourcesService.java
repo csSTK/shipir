@@ -464,6 +464,7 @@ public class HostResourcesService {
         try {
             sink.accept("Pulling " + reference);
             images.pull(hostId, endpoint, reference, login, sink);
+            imageUpdates.markPulled(hostId, List.of(reference));
             sink.accept("Pulled " + reference);
             status = RunStatus.DONE;
         } catch (DockerConnectionException e) {

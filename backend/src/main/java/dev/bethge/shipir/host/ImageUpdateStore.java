@@ -1,5 +1,7 @@
 package dev.bethge.shipir.host;
 
+import dev.bethge.shipir.common.event.ImagesPulledEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -69,6 +71,17 @@ class ImageUpdateStore implements ImageUpdates {
             remaining.keySet().removeAll(keys);
             return new Result(Map.copyOf(remaining), r.checkedAt());
         });
+    }
+
+    @EventListener
+    void on(ImagesPulledEvent event) {
+        markPulled(event.hostId(), event.references());
+    }
+
+    /** Drops the flags of the tags that were just pulled. A pull by digest moves no tag, so it clears nothing. */
+    void markPulled(UUID hostId, Collection<String> references) {
+        markApplied(hostId, references.stream().filter(r -> !r.contains("@")).map(ImageReference::parse)
+                .filter(ref -> ref != null).map(ImageReference::key).collect(Collectors.toSet()));
     }
 
     boolean isEmpty(UUID hostId) {
