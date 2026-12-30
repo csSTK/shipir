@@ -375,6 +375,15 @@ class HostContainerEditTest extends HostApiTestBase {
     }
 
     @Test
+    void removingASetLimitIs409AndAuditedAsFailure() throws Exception {
+        org.mockito.Mockito.doThrow(new DockerConnectionException(DockerErrorCode.LIMIT_NOT_REMOVABLE, "x", null))
+                .when(containers).updateResources(any(), any(), any(), any());
+        mvc.perform(resources(login("operator"), "web1", "{'memoryBytes':0}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESOURCE_LIMIT_NOT_REMOVABLE"));
+        assertThat(audit("CONTAINER_UPDATE")).containsExactly("FAILURE:web1");
+    }
+
+    @Test
     void viewerForbiddenCsrfRequiredAndHostGrantEnforced() throws Exception {
         Login viewer = login("viewer");
         mvc.perform(recreate(viewer, "web1", "recreate", "{'image':'busybox'}")).andExpect(status().isForbidden());

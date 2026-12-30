@@ -902,12 +902,23 @@ public class ContainerServiceImpl implements ContainerService {
     @Override
     public void updateResources(UUID hostId, DockerEndpoint endpoint, String id, ContainerResourcesSpec spec) {
         calls.call(hostId, endpoint, client -> {
-            var cmd = client.updateContainerCmd(id);
-            if (spec.memoryBytes() != null) {
-                cmd.withMemory(spec.memoryBytes()).withMemorySwap(spec.memoryBytes() == 0 ? -1L : spec.memoryBytes());
+            Long memory = spec.memoryBytes();
+            Long nanoCpus = spec.nanoCpus();
+            if (isZero(memory) || isZero(nanoCpus)) {
+                refuseRemovingSetLimits(client.inspectContainerCmd(id).exec().getHostConfig(), memory, nanoCpus);
+                // no such limit is set: 0 changes nothing, so it is not sent (and swap is left alone)
+                memory = isZero(memory) ? null : memory;
+                nanoCpus = isZero(nanoCpus) ? null : nanoCpus;
+                if (memory == null && nanoCpus == null && spec.restartPolicy() == null) {
+                    return null;
+                }
             }
-            if (spec.nanoCpus() != null) {
-                cmd.withNanoCPUs(spec.nanoCpus());
+            var cmd = client.updateContainerCmd(id);
+            if (memory != null) {
+                cmd.withMemory(memory).withMemorySwap(memory);
+            }
+            if (nanoCpus != null) {
+                cmd.withNanoCPUs(nanoCpus);
             }
             if (spec.restartPolicy() != null) {
                 cmd.withRestartPolicy(RestartPolicy.parse(spec.restartPolicy()));
@@ -928,6 +939,27 @@ public class ContainerServiceImpl implements ContainerService {
             }
             return null;
         });
+    }
+
+    /** The daemon ignores 0 on update and keeps the old limit, so removing one is refused before anything is sent. */
+    private static void refuseRemovingSetLimits(HostConfig current, Long memory, Long nanoCpus) {
+        if (current == null) {
+            return;
+        }
+        boolean memorySet = isZero(memory) && positive(current.getMemory());
+        boolean cpuSet = isZero(nanoCpus) && (positive(current.getNanoCPUs()) || positive(current.getCpuQuota()));
+        if (memorySet || cpuSet) {
+            throw new DockerConnectionException(DockerErrorCode.LIMIT_NOT_REMOVABLE,
+                    "A limit cannot be removed from an existing container.", null);
+        }
+    }
+
+    private static boolean isZero(Long value) {
+        return value != null && value == 0;
+    }
+
+    private static boolean positive(Long value) {
+        return value != null && value > 0;
     }
 
     /** Daemon-side runtime/OS failures that mention limits but are not a refusal of the requested values. */

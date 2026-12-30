@@ -15,20 +15,25 @@ interface ResourcesForm {
   policy: RestartPolicy
 }
 
-/** Field problems and the request body; a field equal to its prefilled value or left blank stays unchanged, 0 removes the limit. */
+/**
+ * Field problems and the request body; a field equal to its prefilled value or left blank stays unchanged. Docker cannot
+ * remove a set limit, so 0 is a problem for one and changes nothing otherwise.
+ */
 function build(form: ResourcesForm, original: ResourcesForm): { spec: ResourcesSpec; problems: Record<string, string> } {
   const problems: Record<string, string> = {}
   const spec: ResourcesSpec = { memoryBytes: null, cpus: null, restartPolicy: form.policy === original.policy ? null : form.policy }
   const memory = form.memory.trim()
   if (memory && memory !== original.memory) {
     const mib = Number(memory)
-    if (!Number.isFinite(mib) || (mib !== 0 && mib < MIN_MEMORY_MIB)) problems.memory = i18n.t('containers:ContainerResourcesDialog.use0UnlimitedOrAt', { MIN_MEMORY_MIB })
+    if (mib === 0 && original.memory) problems.memory = i18n.t('containers:ContainerResourcesDialog.limitCannotBeRemoved')
+    else if (!Number.isFinite(mib) || (mib !== 0 && mib < MIN_MEMORY_MIB)) problems.memory = i18n.t('containers:ContainerResourcesDialog.useAtLeast', { MIN_MEMORY_MIB })
     else spec.memoryBytes = Math.round(mib * MIB)
   }
   const cpus = form.cpus.trim()
   if (cpus && cpus !== original.cpus) {
     const n = Number(cpus)
-    if (!Number.isFinite(n) || (n !== 0 && (n < 0.01 || n > 1024))) problems.cpus = i18n.t('containers:ContainerResourcesDialog.use0UnlimitedOr0')
+    if (n === 0 && original.cpus) problems.cpus = i18n.t('containers:ContainerResourcesDialog.limitCannotBeRemoved')
+    else if (!Number.isFinite(n) || (n !== 0 && (n < 0.01 || n > 1024))) problems.cpus = i18n.t('containers:ContainerResourcesDialog.useCpuRange')
     else spec.cpus = n
   }
   if (Object.keys(problems).length === 0 && spec.memoryBytes === null && spec.cpus === null && spec.restartPolicy === null) {

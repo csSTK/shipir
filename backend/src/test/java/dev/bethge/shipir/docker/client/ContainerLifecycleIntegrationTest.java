@@ -2,11 +2,13 @@ package dev.bethge.shipir.docker.client;
 
 import dev.bethge.shipir.DockerSupport;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.HostConfig;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.DockerProperties;
+import dev.bethge.shipir.docker.dto.ContainerResourcesSpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -107,6 +109,39 @@ class ContainerLifecycleIntegrationTest {
         assertThatThrownBy(() -> service.unpauseContainer(hostId, endpoint, id)).satisfies(e -> assertCode(e, DockerErrorCode.INVALID_STATE));
         service.pauseContainer(hostId, endpoint, id);
         assertThatThrownBy(() -> service.pauseContainer(hostId, endpoint, id)).satisfies(e -> assertCode(e, DockerErrorCode.INVALID_STATE));
+    }
+
+    @Test
+    void removingASetLimitIsRefusedAndChangesNothing() {
+        replaceContainer(HostConfig.newHostConfig().withMemory(64L << 20).withMemorySwap(128L << 20).withNanoCPUs(500_000_000L));
+
+        assertThatThrownBy(() -> service.updateResources(hostId, endpoint, id, new ContainerResourcesSpec(0L, 0L, "always")))
+                .satisfies(e -> assertCode(e, DockerErrorCode.LIMIT_NOT_REMOVABLE));
+
+        var host = docker.inspectContainerCmd(id).exec().getHostConfig();
+        assertThat(host.getMemory()).isEqualTo(64L << 20);
+        assertThat(host.getMemorySwap()).isEqualTo(128L << 20);
+        assertThat(host.getNanoCPUs()).isEqualTo(500_000_000L);
+        assertThat(host.getRestartPolicy().getName()).isIn("", "no");
+    }
+
+    @Test
+    void zeroWithoutASetLimitAppliesTheRestAndLeavesSwapAlone() {
+        var before = docker.inspectContainerCmd(id).exec().getHostConfig();
+
+        service.updateResources(hostId, endpoint, id, new ContainerResourcesSpec(0L, 0L, "always"));
+
+        var after = docker.inspectContainerCmd(id).exec().getHostConfig();
+        assertThat(after.getMemory()).isZero();
+        assertThat(after.getNanoCPUs()).isZero();
+        assertThat(after.getMemorySwap()).isEqualTo(before.getMemorySwap());
+        assertThat(after.getRestartPolicy().getName()).isEqualTo("always");
+    }
+
+    private void replaceContainer(HostConfig host) {
+        docker.removeContainerCmd(id).withForce(true).exec();
+        id = docker.createContainerCmd(IMAGE).withName("shipir-it-life-" + UUID.randomUUID().toString().substring(0, 8))
+                .withHostConfig(host).withCmd("sleep", "300").exec().getId();
     }
 
     @Test

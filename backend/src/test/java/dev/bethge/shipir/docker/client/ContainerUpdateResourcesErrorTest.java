@@ -3,6 +3,7 @@ package dev.bethge.shipir.docker.client;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.BadRequestException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
+import com.github.dockerjava.api.model.HostConfig;
 import dev.bethge.shipir.docker.DockerConnectionException;
 import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
@@ -18,7 +19,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** updateResources error mapping: refused limits are UPDATE_REJECTED, a genuine daemon failure is not. */
@@ -88,5 +93,55 @@ class ContainerUpdateResourcesErrorTest {
         assertThatThrownBy(() -> service.updateResources(hostId, ENDPOINT, "c1", SPEC))
                 .isInstanceOf(DockerConnectionException.class)
                 .hasCauseInstanceOf(InternalServerErrorException.class);
+    }
+
+    private HostConfig limits(long memory, long nanoCpus, long cpuQuota) {
+        HostConfig host = HostConfig.newHostConfig().withMemory(memory).withNanoCPUs(nanoCpus).withCpuQuota(cpuQuota);
+        when(client.inspectContainerCmd("c1").exec().getHostConfig()).thenReturn(host);
+        return host;
+    }
+
+    private void assertRefusedWithoutUpdate(ContainerResourcesSpec spec) {
+        assertThatThrownBy(() -> service.updateResources(hostId, ENDPOINT, "c1", spec))
+                .isInstanceOfSatisfying(DockerConnectionException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.LIMIT_NOT_REMOVABLE));
+        verify(client, never()).updateContainerCmd(anyString());
+    }
+
+    @Test
+    void removingASetMemoryLimitIsRefusedBeforeAnythingIsSent() {
+        limits(64L << 20, 0, 0);
+        assertRefusedWithoutUpdate(new ContainerResourcesSpec(0L, 500_000_000L, "always"));
+    }
+
+    @Test
+    void removingASetCpuLimitIsRefusedWhetherItIsNanoCpusOrAQuota() {
+        limits(0, 500_000_000L, 0);
+        assertRefusedWithoutUpdate(new ContainerResourcesSpec(64L << 20, 0L, null));
+        limits(0, 0, 50_000);
+        assertRefusedWithoutUpdate(new ContainerResourcesSpec(null, 0L, null));
+    }
+
+    @Test
+    void zeroWithoutASetLimitSendsNeitherValueNorSwap() {
+        limits(0, 0, 0);
+        var cmd = client.updateContainerCmd("c1");
+        org.mockito.Mockito.clearInvocations(cmd);
+
+        service.updateResources(hostId, ENDPOINT, "c1", new ContainerResourcesSpec(0L, 0L, "always"));
+
+        verify(cmd, never()).withMemory(anyLong());
+        verify(cmd, never()).withMemorySwap(anyLong());
+        verify(cmd, never()).withNanoCPUs(anyLong());
+        verify(cmd).exec();
+    }
+
+    @Test
+    void onlyZeroValuesWithoutASetLimitSendNothing() {
+        limits(0, 0, 0);
+
+        service.updateResources(hostId, ENDPOINT, "c1", new ContainerResourcesSpec(0L, 0L, null));
+
+        verify(client, never()).updateContainerCmd(anyString());
     }
 }

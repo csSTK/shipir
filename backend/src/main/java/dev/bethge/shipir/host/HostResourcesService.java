@@ -720,7 +720,7 @@ public class HostResourcesService {
     private static final long MIN_MEMORY_BYTES = 6L * 1024 * 1024;
     private static final long MAX_MEMORY_BYTES = 1L << 40;
 
-    /** Changes memory, CPU limit and restart policy in place (no restart). 400 INVALID_RESOURCES, 409 RESOURCES_REJECTED. */
+    /** Changes memory, CPU limit and restart policy in place (no restart). 400 INVALID_RESOURCES, 409 RESOURCES_REJECTED or RESOURCE_LIMIT_NOT_REMOVABLE. */
     @Auditable(action = "CONTAINER_UPDATE", targetType = "CONTAINER", targetId = "#containerId",
             details = "{memoryBytes: #request?.memoryBytes(), cpus: #request?.cpus(), restartPolicy: #request?.restartPolicy()}")
     void updateContainerResources(UUID hostId, String containerId, UpdateContainerResourcesRequest request) {
@@ -742,10 +742,10 @@ public class HostResourcesService {
         }
         if (r.memoryBytes() != null && r.memoryBytes() != 0
                 && (r.memoryBytes() < MIN_MEMORY_BYTES || r.memoryBytes() > MAX_MEMORY_BYTES)) {
-            v.add("memoryBytes: 0 (unlimited) or between 6 MiB and 1 TiB");
+            v.add("memoryBytes: 0 (only if no limit is set) or between 6 MiB and 1 TiB");
         }
         if (r.cpus() != null && r.cpus() != 0 && !(r.cpus() >= 0.01 && r.cpus() <= 1024)) {
-            v.add("cpus: 0 (unlimited) or between 0.01 and 1024");
+            v.add("cpus: 0 (only if no limit is set) or between 0.01 and 1024");
         }
         String restart = r.restartPolicy() == null || r.restartPolicy().isBlank() ? null : r.restartPolicy();
         if (restart != null && !RESTART_POLICIES.contains(restart)) {
@@ -1037,6 +1037,11 @@ public class HostResourcesService {
             if (e.getCode() == DockerErrorCode.UPDATE_REJECTED) {
                 throw new HostException(HttpStatus.CONFLICT, "RESOURCES_REJECTED",
                         "The Docker daemon refused the new limits (e.g. memory below current usage)");
+            }
+            if (e.getCode() == DockerErrorCode.LIMIT_NOT_REMOVABLE) {
+                throw new HostException(HttpStatus.CONFLICT, "RESOURCE_LIMIT_NOT_REMOVABLE",
+                        "Docker cannot remove a limit from an existing container; nothing was changed."
+                                + " A newly created container (e.g. via Duplicate) has none");
             }
             if (e.getCode() == DockerErrorCode.INVALID_STATE) {
                 throw new HostException(HttpStatus.CONFLICT, "INVALID_CONTAINER_STATE",

@@ -113,7 +113,8 @@ public interface ContainerService {
 
     /**
      * Applies resource limits to an existing container without restarting it ({@code docker update}). Throws
-     * {@code DockerConnectionException}: NOT_FOUND, UPDATE_REJECTED (the daemon refused the values).
+     * {@code DockerConnectionException}: NOT_FOUND, UPDATE_REJECTED (the daemon refused the values),
+     * LIMIT_NOT_REMOVABLE (0 for a limit that is set; nothing was changed). 0 for an unset limit is ignored.
      */
     void updateResources(UUID hostId, DockerEndpoint endpoint, String id, ContainerResourcesSpec spec);
 

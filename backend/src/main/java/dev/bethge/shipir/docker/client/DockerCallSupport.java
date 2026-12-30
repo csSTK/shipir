@@ -111,6 +111,7 @@ class DockerCallSupport {
             case RECREATE_AUTO_REMOVE -> "An auto-removed container cannot be recreated.";
             case IMAGE_CHANGED -> "The image changed while the container was being created.";
             case UPDATE_REJECTED -> "The daemon refused the new resource limits.";
+            case LIMIT_NOT_REMOVABLE -> "A limit cannot be removed from an existing container.";
             case INVALID_VOLUME_NAME -> "The volume name is not valid.";
             case INVALID_ARCHIVE -> "The archive is not a safe archive.";
             case BUILD_FAILED -> "The image could not be built.";

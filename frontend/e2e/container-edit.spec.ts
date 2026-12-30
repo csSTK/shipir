@@ -111,6 +111,9 @@ test('resource limits dialog starts with the current limits', async ({ page, api
   const dialog = page.getByRole('dialog', { name: 'Resource limits' })
   await expect(dialog.getByLabel('Memory limit (MiB)')).toHaveValue('512')
   await expect(dialog.getByLabel('CPUs')).toHaveValue('1.5')
+  await dialog.getByLabel('Memory limit (MiB)').fill('0')
+  await dialog.getByRole('button', { name: 'Apply limits' }).click()
+  await expect(dialog.getByText(/cannot be removed from an existing container/)).toBeVisible()
 })
 
 test('viewers get no change actions; compose-managed containers show why they are disabled', async ({ page, api }) => {

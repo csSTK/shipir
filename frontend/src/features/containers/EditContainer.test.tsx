@@ -173,7 +173,7 @@ describe('CreateContainerDialog host address', () => {
 })
 
 describe('ContainerResourcesDialog', () => {
-  it('sends memory in bytes, cpus and a changed restart policy, 0 meaning unlimited', async () => {
+  it('sends memory in bytes, cpus and a changed restart policy, 0 passed on where no limit is set', async () => {
     apiFetch.mockResolvedValue(undefined)
     const onClose = vi.fn()
     wrap(<ContainerResourcesDialog hostId="h1" container={sample} onClose={onClose} />)
@@ -230,13 +230,38 @@ describe('ContainerResourcesDialog', () => {
     expect(call('PATCH')).toBeUndefined()
   })
 
+  it('refuses 0 for a set limit without a request and points to Duplicate', () => {
+    wrap(<ContainerResourcesDialog hostId="h1" container={{ ...sample, memoryBytes: 512 * 1024 * 1024, cpus: 1.5 }} onClose={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Memory limit (MiB)'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('CPUs'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply limits' }))
+    expect(screen.getAllByText(/cannot be removed.*Duplicate/)).toHaveLength(2)
+    expect(call('PATCH')).toBeUndefined()
+  })
+
+  it('does not promise that 0 removes a limit', () => {
+    wrap(<ContainerResourcesDialog hostId="h1" container={sample} onClose={() => {}} />)
+    expect(screen.getByText(/Docker cannot remove a limit/)).toBeInTheDocument()
+    expect(screen.queryByText(/enter 0 to remove/)).toBeNull()
+  })
+
+  it('explains a server refusal to remove a limit', async () => {
+    apiFetch.mockRejectedValue(new ApiError(409, 'x', 'RESOURCE_LIMIT_NOT_REMOVABLE'))
+    const onClose = vi.fn()
+    wrap(<ContainerResourcesDialog hostId="h1" container={sample} onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('CPUs'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply limits' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/nothing was changed/)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('rejects memory below 6 MiB and an empty change without a request', () => {
     wrap(<ContainerResourcesDialog hostId="h1" container={sample} onClose={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: 'Apply limits' }))
     expect(screen.getByText('Change at least one value.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Memory limit (MiB)'), { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply limits' }))
-    expect(screen.getByText('Use 0 (unlimited) or at least 6 MiB.')).toBeInTheDocument()
+    expect(screen.getByText('Use at least 6 MiB.')).toBeInTheDocument()
     expect(call('PATCH')).toBeUndefined()
   })
 })

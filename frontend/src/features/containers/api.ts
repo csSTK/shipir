@@ -151,7 +151,7 @@ export function describeEditError(error: unknown, operation: 'recreate' | 'dupli
   return describeCreateError(error, 'container', 'INVALID_CONTAINER_SPEC', operation)
 }
 
-/** Fields of `PATCH /hosts/{h}/containers/{cid}/resources`: null = unchanged, 0 = unlimited. */
+/** Fields of `PATCH /hosts/{h}/containers/{cid}/resources`: null = unchanged; 0 is refused for a set limit and ignored otherwise. */
 export interface ResourcesSpec {
   memoryBytes: number | null
   cpus: number | null
@@ -174,6 +174,8 @@ export function describeResourcesError(error: unknown): string {
         return [i18n.t('containers:api.theLimitsAreInvalid'), ...(error.details ?? [])].join(' ')
       case 'RESOURCES_REJECTED':
         return i18n.t('containers:api.dockerRejectedTheseLimitsFor')
+      case 'RESOURCE_LIMIT_NOT_REMOVABLE':
+        return i18n.t('containers:api.aLimitCannotBeRemoved')
       case 'MANAGED_BY_COMPOSE':
         return i18n.t('containers:api.thisContainerIsManagedBy')
     }

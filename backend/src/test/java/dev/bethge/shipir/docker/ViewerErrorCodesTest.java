@@ -25,6 +25,8 @@ class ViewerErrorCodesTest {
             DockerErrorCode.UNREACHABLE, DockerErrorCode.TIMEOUT, DockerErrorCode.TLS_ERROR,
             DockerErrorCode.PERMISSION_DENIED, DockerErrorCode.INVALID_TLS_MATERIAL, DockerErrorCode.INVALID_RESPONSE,
             DockerErrorCode.NOT_FOUND, DockerErrorCode.VOLUME_NOT_OWNED,
+            // answered by the resources endpoint with its own code, never through this filter
+            DockerErrorCode.LIMIT_NOT_REMOVABLE,
             // answered by the recreate endpoint with their own codes, never through this filter
             DockerErrorCode.RECREATE_RESTORE_FAILED, DockerErrorCode.RECREATE_AUTO_REMOVE);
 

@@ -40,6 +40,8 @@ public enum DockerErrorCode {
     IMAGE_CHANGED,
     /** The daemon refused new resource limits (e.g. memory below current usage or below the minimum). */
     UPDATE_REJECTED,
+    /** Refused before changing anything: Docker ignores 0 on update, so a limit that is set cannot be removed. */
+    LIMIT_NOT_REMOVABLE,
     /** The volume name is not a plain Docker volume name (could otherwise be read as a host path by the daemon). */
     INVALID_VOLUME_NAME,
     /** A volume archive was refused: not a tar, unsafe entry (traversal, absolute, escaping link, device) or empty. */
