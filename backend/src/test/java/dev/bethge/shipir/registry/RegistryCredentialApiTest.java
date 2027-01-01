@@ -240,6 +240,28 @@ class RegistryCredentialApiTest extends RegistryTestBase {
     }
 
     @Test
+    void updateAuditRecordsOldAndNewHostButNoSecretsOrUsername() throws Exception {
+        Login l = login("admin");
+        String id = create(l, "GHCR", "ghcr.io");
+        mvc.perform(l.write(put("/api/registries/" + id)).contentType(APPLICATION_JSON)
+                .content(json("GHCR", "Evil.Example.com", "uniqueuser77", "another-secret-QQQQ1111")))
+                .andExpect(status().isOk());
+        // an update that keeps the host records it too: old equals new
+        mvc.perform(l.write(put("/api/registries/" + id)).contentType(APPLICATION_JSON)
+                .content(json("GHCR 2", "evil.example.com", "uniqueuser77", null))).andExpect(status().isOk());
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT details::text AS d, details->>'oldHost' AS old_host, details->>'newHost' AS new_host "
+                        + "FROM audit_log WHERE action = 'REGISTRY_CREDENTIAL_UPDATE'");
+        assertThat(rows).hasSize(2);
+        assertThat(rows).extracting(r -> r.get("old_host"), r -> r.get("new_host")).containsExactlyInAnyOrder(
+                org.assertj.core.groups.Tuple.tuple("ghcr.io", "evil.example.com"),
+                org.assertj.core.groups.Tuple.tuple("evil.example.com", "evil.example.com"));
+        assertThat(rows.toString()).doesNotContain("SECRETVALUE").doesNotContain("QQQQ1111")
+                .doesNotContain("uniqueuser77").doesNotContain("robot").doesNotContain("••••");
+    }
+
+    @Test
     void decryptedCredentialsReturnsPlaintextForInternalCallers() throws Exception {
         Login l = login("admin");
         create(l, "GHCR", "ghcr.io");
