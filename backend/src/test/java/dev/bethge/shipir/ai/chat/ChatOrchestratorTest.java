@@ -1284,6 +1284,29 @@ class ChatOrchestratorTest {
                 .allSatisfy(c -> assertThat(c).contains("Chat host"));
     }
 
+
+    @Test
+    void unansweredToolCallsGetASyntheticResultSoEveryCallHasExactlyOne() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, content) VALUES (?::uuid, 1, 'USER', 'List hosts')", id);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, tool_calls) VALUES (?::uuid, 2, 'ASSISTANT', "
+                + "'[{\"id\":\"call-1\",\"name\":\"list_hosts\",\"arguments\":\"{}\"},"
+                + "{\"id\":\"call-2\",\"name\":\"list_hosts\",\"arguments\":\"{}\"}]'::jsonb)", id);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, content, tool_call_id) "
+                + "VALUES (?::uuid, 3, 'TOOL', 'Chat host', 'call-1')", id);
+        llm.answer("Back again.");
+        say(l, id, "Are you still there?");
+
+        List<LlmMessage> sent = llm.conversations.getLast();
+        assertThat(sent).extracting(LlmMessage::role).containsExactly(LlmMessage.Role.SYSTEM, LlmMessage.Role.USER,
+                LlmMessage.Role.ASSISTANT, LlmMessage.Role.TOOL, LlmMessage.Role.TOOL, LlmMessage.Role.USER);
+        assertThat(sent.get(3).toolCallId()).isEqualTo("call-1");
+        assertThat(sent.get(3).content()).contains("Chat host");
+        assertThat(sent.get(4).toolCallId()).isEqualTo("call-2");
+        assertThat(sent.get(4).content()).isEqualTo(ChatOrchestrator.INTERRUPTED_TOOL_RESULT);
+        assertThat(messages(l, id)).extracting(m -> m.get("role").asString()).last().isEqualTo("ASSISTANT");
+    }
     @Test
     void aHighLimitDisablesTrimming() throws Exception {
         Object original = ReflectionTestUtils.getField(orchestrator, "properties");

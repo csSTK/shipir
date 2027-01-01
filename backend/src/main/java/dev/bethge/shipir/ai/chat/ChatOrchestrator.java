@@ -33,8 +33,10 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -85,6 +87,7 @@ public class ChatOrchestrator {
     static final String INTERRUPTED = "INTERRUPTED";
     static final String ENV_CIPHERTEXT = "envCiphertext";
     static final String OMITTED_TOOL_RESULT = "[older tool result omitted]";
+    static final String INTERRUPTED_TOOL_RESULT = "[interrupted, no result]";
     static final String REJECTED_OUTCOME = "The user rejected this action. It was not executed.";
     static final int MAX_TOOL_CALLS_PER_RESPONSE = 8;
     private static final String MAX_STEPS_TEXT =
@@ -521,20 +524,33 @@ public class ChatOrchestrator {
         int start = historyStart(all);
         List<ChatMessage> history = all.subList(start, all.size());
         long toolResults = history.stream().filter(m -> m.getRole() == ChatRole.TOOL).count();
-        long unanswered = 0;
+        long trailingResults = 0;
         for (int i = history.size() - 1; i >= 0 && history.get(i).getRole() == ChatRole.TOOL; i--) {
-            unanswered++;
+            trailingResults++;
         }
-        long stubbed = Math.max(0, toolResults - Math.max(unanswered, Math.max(0, properties.fullToolResults())));
+        long stubbed = Math.max(0, toolResults - Math.max(trailingResults, Math.max(0, properties.fullToolResults())));
         List<LlmMessage> out = new ArrayList<>();
         String system = start > 0 ? SYSTEM_PROMPT + TRUNCATED_NOTE : SYSTEM_PROMPT;
         String view = viewBlocks.get(sessionId);
         out.add(LlmMessage.system(view == null ? system : system + "\n" + view));
+        // Call ids of the newest assistant message without a stored result (run cut off between the calls' results).
+        // Providers reject a call without a result, so each gets a synthetic one, in call order, before the next
+        // non-result message or the end. A PENDING message is a stored result, so its call is never in here.
+        Set<String> unanswered = new LinkedHashSet<>();
         for (ChatMessage m : history) {
+            if (m.getRole() != ChatRole.TOOL) {
+                unanswered.forEach(id -> out.add(LlmMessage.tool(id, INTERRUPTED_TOOL_RESULT)));
+                unanswered.clear();
+            }
             switch (m.getRole()) {
                 case USER -> out.add(LlmMessage.user(m.getContent()));
-                case ASSISTANT -> out.add(LlmMessage.assistant(m.getContent(), parseCalls(m.getToolCalls())));
+                case ASSISTANT -> {
+                    List<LlmToolCall> calls = parseCalls(m.getToolCalls());
+                    out.add(LlmMessage.assistant(m.getContent(), calls));
+                    calls.forEach(c -> unanswered.add(c.id()));
+                }
                 case TOOL -> {
+                    unanswered.remove(m.getToolCallId());
                     boolean old = stubbed > 0;
                     if (old) {
                         stubbed--;
@@ -544,6 +560,7 @@ public class ChatOrchestrator {
                 }
             }
         }
+        unanswered.forEach(id -> out.add(LlmMessage.tool(id, INTERRUPTED_TOOL_RESULT)));
         return out;
     }
 
