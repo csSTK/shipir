@@ -71,7 +71,7 @@ public class ImageServiceImpl implements ImageService {
 
     @Override
     public void removeImage(UUID hostId, DockerEndpoint endpoint, String id) {
-        calls.call(hostId, endpoint, client -> {
+        calls.call(hostId, endpoint, DockerCallSupport.REMOVE_EXTRA, client -> {
             client.removeImageCmd(id).withForce(false).exec();
             return null;
         });

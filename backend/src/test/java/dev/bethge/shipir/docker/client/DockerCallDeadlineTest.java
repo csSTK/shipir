@@ -6,6 +6,7 @@ import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerErrorCode;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
 import dev.bethge.shipir.docker.DockerProperties;
+import dev.bethge.shipir.docker.dto.ContainerCreateSpec;
 import dev.bethge.shipir.docker.dto.DockerEventDto;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,8 @@ class DockerCallDeadlineTest {
     private final BlockingQueue<Request> requests = new LinkedBlockingQueue<>();
     private final CountDownLatch releaseVersion = new CountDownLatch(1);
     private volatile Duration diskUsageDelay;
+    /** How long the fake daemon takes for removals, container create and container list; null = never answers. */
+    private volatile Duration slowDelay = Duration.ZERO;
     private ServerSocketChannel server;
     private Path socket;
     private DockerEndpoint endpoint;
@@ -129,12 +132,37 @@ class DockerCallDeadlineTest {
             } else if (line.contains("/version")) {
                 releaseVersion.await();
                 json(channel, "{\"Version\":\"1.2.3\"}");
+            } else if (line.startsWith("DELETE ") && line.contains("/images/")) {
+                slow();
+                json(channel, "[]");
+            } else if (line.startsWith("DELETE ")) {
+                slow();
+                send(channel, "HTTP/1.1 204 No Content\r\n\r\n");
+            } else if (line.startsWith("GET ") && line.contains("/images/") && line.contains("/json")) {
+                json(channel, "{\"Id\":\"sha256:abc\",\"Config\":{}}");
+            } else if (line.startsWith("GET ") && line.contains("/containers/json")) {
+                slow();
+                json(channel, "[]");
+            } else if (line.startsWith("GET ") && line.contains("/containers/c1/json")) {
+                json(channel, "{\"Id\":\"c1\",\"Image\":\"sha256:abc\"}");
+            } else if (line.startsWith("POST ") && line.contains("/containers/create")) {
+                slow();
+                json(channel, "{\"Id\":\"c1\",\"Warnings\":[]}");
             } else if (line.contains("/system/df") && diskUsageDelay != null) {
                 Thread.sleep(diskUsageDelay);
                 json(channel, "{\"LayersSize\":7}");
             }
         } catch (IOException | InterruptedException ignored) {
             // the test is over or the client gave up
+        }
+    }
+
+    private void slow() throws InterruptedException {
+        Duration delay = slowDelay;
+        if (delay == null) {
+            new CountDownLatch(1).await(); // never answers; the client gives up
+        } else {
+            Thread.sleep(delay);
         }
     }
 
@@ -175,7 +203,7 @@ class DockerCallDeadlineTest {
     void stop() throws IOException {
         releaseVersion.countDown();
         for (SocketChannel c : accepted) c.close();
-        server.close();
+        if (server != null) server.close();
         if (socket != null) Files.deleteIfExists(socket);
     }
 
@@ -366,5 +394,88 @@ class DockerCallDeadlineTest {
         assertThat(stream.closed().await(5, TimeUnit.SECONDS)).as("stream").isTrue();
         assertThat(hanging.closed().await(5, TimeUnit.SECONDS)).as("in flight").isTrue();
         assertThatThrownBy(() -> inFlight.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(DockerConnectionException.class);
+    }
+
+    private static final Duration PAST_READ_TIMEOUT = READ_TIMEOUT.plusMillis(700);
+
+    private static ContainerCreateSpec createSpec() {
+        return new ContainerCreateSpec("web", "img:1", List.of(), java.util.Map.of(), List.of(), List.of(), List.of(),
+                null, false, false, false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void imageRemovalMayOutlastTheReadTimeout(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = PAST_READ_TIMEOUT;
+
+        new ImageServiceImpl(manager).removeImage(hostId, endpoint, "img1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void volumeRemovalMayOutlastTheReadTimeout(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = PAST_READ_TIMEOUT;
+
+        new VolumeServiceImpl(manager).removeVolume(hostId, endpoint, "vol1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void containerRemovalMayOutlastTheReadTimeout(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = PAST_READ_TIMEOUT;
+
+        new ContainerServiceImpl(manager).removeContainer(hostId, endpoint, "c1", false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void containerCreateMayOutlastTheReadTimeout(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = PAST_READ_TIMEOUT;
+
+        assertThat(new ContainerServiceImpl(manager).createContainer(hostId, endpoint, createSpec()).id()).isEqualTo("c1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aPlainReadStillFailsAtTheReadTimeout(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = PAST_READ_TIMEOUT;
+
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> calls.call(hostId, endpoint, client -> client.listContainersCmd().exec()))
+                .isInstanceOfSatisfying(DockerConnectionException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.TIMEOUT));
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(PAST_READ_TIMEOUT.plusMillis(500));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRemovalThatNeverAnswersStillTimesOutAfterTheExtra(boolean tcp) throws Exception {
+        start(tcp);
+        slowDelay = null;
+        Duration extra = Duration.ofSeconds(1);
+
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> calls.call(hostId, endpoint, extra, client -> {
+            client.removeVolumeCmd("vol1").exec();
+            return null;
+        })).isInstanceOfSatisfying(DockerConnectionException.class,
+                e -> assertThat(e.getCode()).isEqualTo(DockerErrorCode.TIMEOUT));
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(READ_TIMEOUT.plus(extra).minusMillis(100));
+    }
+
+    @Test
+    void theExtraDeadlinesStayBelowNginxsDefaultProxyReadTimeout() {
+        Duration defaultReadTimeout = Duration.ofSeconds(10); // DockerProperties default
+        Duration nginxProxyReadTimeout = Duration.ofSeconds(60);
+
+        assertThat(defaultReadTimeout.plus(DockerCallSupport.REMOVE_EXTRA)).isGreaterThan(Duration.ofSeconds(15))
+                .isLessThan(nginxProxyReadTimeout);
+        assertThat(defaultReadTimeout.plus(DockerCallSupport.CREATE_EXTRA)).isGreaterThan(Duration.ofSeconds(15))
+                .isLessThan(nginxProxyReadTimeout);
     }
 }

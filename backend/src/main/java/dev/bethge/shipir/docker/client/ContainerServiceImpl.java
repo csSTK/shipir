@@ -355,7 +355,7 @@ public class ContainerServiceImpl implements ContainerService {
 
     @Override
     public void removeContainer(UUID hostId, DockerEndpoint endpoint, String id, boolean force) {
-        calls.call(hostId, endpoint, client -> {
+        calls.call(hostId, endpoint, DockerCallSupport.REMOVE_EXTRA, client -> {
             client.removeContainerCmd(id).withForce(force).withRemoveVolumes(false).exec();
             return null;
         });
@@ -363,7 +363,7 @@ public class ContainerServiceImpl implements ContainerService {
 
     @Override
     public CreatedResourceDto createContainer(UUID hostId, DockerEndpoint endpoint, ContainerCreateSpec spec) {
-        return calls.call(hostId, endpoint, client -> {
+        return calls.call(hostId, endpoint, DockerCallSupport.CREATE_EXTRA, client -> {
             String id = createFrom(client, spec, spec.name(), HostConfig.newHostConfig(), null, null, null, null, null);
             if (spec.start()) {
                 try {

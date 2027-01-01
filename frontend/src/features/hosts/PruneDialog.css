@@ -57,6 +57,11 @@
   font-size: var(--text-small-size);
   color: var(--color-text-muted);
 }
+.prune__timeout {
+  display: block;
+  font-size: var(--text-small-size);
+  color: var(--color-warn);
+}
 .prune__error {
   margin: 0;
   font-size: var(--text-small-size);

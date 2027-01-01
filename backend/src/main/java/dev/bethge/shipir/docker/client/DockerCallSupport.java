@@ -35,6 +35,14 @@ class DockerCallSupport {
 
     private static final Logger log = LoggerFactory.getLogger(DockerCallSupport.class);
 
+    /**
+     * Extra deadline for removals (multi-GB image layers on a slow disk, a volume or container with much data) and for
+     * container create (image content is copied into a new volume). Read timeout (default 10 s) + 35 s = 45 s stays
+     * below nginx's default 60 s proxy_read_timeout, so the proxy never cuts a call off before the backend answers.
+     */
+    static final Duration REMOVE_EXTRA = Duration.ofSeconds(35);
+    static final Duration CREATE_EXTRA = Duration.ofSeconds(35);
+
     private final DockerHostConnectionManager manager;
 
     DockerCallSupport(DockerHostConnectionManager manager) {
