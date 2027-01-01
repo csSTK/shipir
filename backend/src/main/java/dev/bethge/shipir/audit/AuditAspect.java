@@ -9,6 +9,8 @@ import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.reflect.MethodSignature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.context.expression.MethodBasedEvaluationContext;
 import org.springframework.core.DefaultParameterNameDiscoverer;
 import org.springframework.expression.EvaluationContext;
@@ -36,6 +38,7 @@ import java.util.UUID;
  */
 @Aspect
 @Component
+@Order(Ordered.LOWEST_PRECEDENCE - 1)
 class AuditAspect {
 
     private static final Logger log = LoggerFactory.getLogger(AuditAspect.class);
@@ -52,6 +55,15 @@ class AuditAspect {
 
     @Around("@annotation(auditable)")
     Object audit(ProceedingJoinPoint pjp, Auditable auditable) throws Throwable {
+        AuditTransactionOutcome.open();
+        try {
+            return proceedAndRecord(pjp, auditable);
+        } finally {
+            AuditTransactionOutcome.close();
+        }
+    }
+
+    private Object proceedAndRecord(ProceedingJoinPoint pjp, Auditable auditable) throws Throwable {
         String before = authenticatedName();
         Object beforeState = captureBefore(pjp, auditable);
         Object result;
@@ -109,16 +121,20 @@ class AuditAspect {
     }
 
     /**
-     * The entry is built while the audited call's data is at hand, but written only once the surrounding
-     * transaction (if the audited method is transactional) has committed or rolled back. The write uses its own
-     * transaction with a foreign key to the acting user; if the audited method updated an indexed column of that
-     * user's own row, its still open transaction holds a lock the FK check would wait on forever (self-deadlock).
+     * This aspect runs outside the audited method's own transaction, so by now that transaction has committed or
+     * rolled back and returned its connection: the entry is written with a connection of its own, and a request never
+     * holds two. The write uses its own transaction with a foreign key to the acting user; if the audited method
+     * updated an indexed column of that user's own row, its still open transaction would hold a lock the FK check
+     * waits on forever (self-deadlock), hence never inside it. When the audited method joined a caller's transaction
+     * that is still open, the write waits for its completion instead (afterCompletion).
      * Trade-off: a success entry is written a moment after the commit instead of before it, so a crash in
      * between loses the entry; failure entries are kept because they are written after the rollback.
      */
     private void writeAfterTransaction(AuditRecord entry, AuditRecord notCommitted, String action) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            auditService.record(entry);
+            // The method returned normally but its transaction did not commit (rollback-only): the action did not
+            // happen, so record a failed attempt (no user id, no success details).
+            auditService.record(AuditTransactionOutcome.current().committed() ? entry : notCommitted);
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
