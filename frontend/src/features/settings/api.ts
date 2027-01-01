@@ -657,7 +657,11 @@ export function useSaveSecuritySettings() {
   return useMutation({
     mutationFn: (input: { require2faForAdmins: boolean }) =>
       apiFetch<SecuritySettings>(SECURITY_PATH, { method: 'PUT', body: input }),
-    onSuccess: (saved) => queryClient.setQueryData(SECURITY_KEY, saved),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(SECURITY_KEY, saved)
+      // The switch can put the caller's own account into the 2FA setup step; /auth/me (staleTime Infinity) must notice.
+      void queryClient.invalidateQueries({ queryKey: CURRENT_USER_KEY })
+    },
   })
 }
 

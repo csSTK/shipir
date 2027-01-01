@@ -11,14 +11,16 @@ import { VulnerabilitiesPage } from '../features/vulnerabilities/index.ts'
 import { VolumesPage } from '../features/volumes/index.ts'
 import { DeploymentDetailPage, DeploymentsPage } from '../features/deployments/index.ts'
 import { NotificationsPage } from '../features/notifications/index.ts'
-import { LoginPage, SetupPage, useCurrentUser, useLogout } from '../features/auth/index.ts'
+import { CURRENT_USER_KEY, LoginPage, SetupPage, useCurrentUser, useLogout } from '../features/auth/index.ts'
 import { AppShell } from './layout/AppShell.tsx'
 import { NotAllowedPage } from './layout/PlaceholderPages.tsx'
 import { useHostEvents } from '../shared/realtime/useHostEvents.ts'
 import { Providers } from './providers.tsx'
-import { Fragment, useLayoutEffect, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { applyLanguage, resolveLanguage } from '../shared/i18n/index.ts'
+import { ApiError } from '../shared/api/client.ts'
 
 /** Subscribes to docker events of the environment in the URL; leaving `/environments/:id/*` unsubscribes. */
 function HostEventsBridge() {
@@ -38,6 +40,33 @@ function ConsoleRoute() {
   const { allowed, pending } = useConsoleRouteAccess(hostId, cid)
   if (pending) return <div aria-busy="true" />
   return allowed ? <ContainerConsolePage /> : <NotAllowedPage />
+}
+
+function isSetupRequired(error: unknown) {
+  return error instanceof ApiError && error.status === 403 && error.code === 'SETUP_REQUIRED' && !error.path?.startsWith('/auth/')
+}
+
+/**
+ * The server answers every call of a user with a pending setup step (e.g. 2FA switched on for admins) with 403
+ * SETUP_REQUIRED. /auth/me is cached forever, so refetch it: AuthGate then shows the setup page. /auth/* answers
+ * are ignored to avoid a loop.
+ */
+function SetupRequiredWatcher() {
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: CURRENT_USER_KEY })
+    const unsubscribeQueries = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error' && isSetupRequired(event.action.error)) refresh()
+    })
+    const unsubscribeMutations = queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error' && isSetupRequired(event.action.error)) refresh()
+    })
+    return () => {
+      unsubscribeQueries()
+      unsubscribeMutations()
+    }
+  }, [queryClient])
+  return null
 }
 
 function AuthGate() {
@@ -119,6 +148,7 @@ export function App() {
   return (
     <Providers>
       <BrowserRouter>
+        <SetupRequiredWatcher />
         <LanguageBoundary>
           <AuthGate />
         </LanguageBoundary>

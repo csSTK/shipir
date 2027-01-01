@@ -296,3 +296,45 @@ describe('legacy stack URLs', () => {
     await waitFor(() => expect(window.location.pathname).toBe(to))
   })
 })
+
+describe('App setup gate', () => {
+  it('refetches the current user and shows the setup step when a call answers 403 SETUP_REQUIRED', async () => {
+    let setupPending = false
+    route({
+      'GET /auth/me': () =>
+        setupPending
+          ? { username: 'admin', role: 'ADMIN', setupRequired: false, setupStep: 'TWO_FACTOR' }
+          : { username: 'admin', role: 'ADMIN', setupRequired: false },
+      'GET /hosts/overview': () => {
+        setupPending = true
+        throw new ApiError(403, 'forbidden', 'SETUP_REQUIRED', undefined, undefined, undefined, undefined, '/hosts/overview')
+      },
+      'POST /auth/2fa/setup': () => ({ secret: 'JBSWY3DPEHPK3PXP', otpauthUri: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP' }),
+    })
+    render(<App />)
+
+    expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument()
+    expect(apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not refetch the current user for a SETUP_REQUIRED answer of an /auth call', async () => {
+    route({
+      'GET /auth/me': () => ({ username: 'admin', role: 'ADMIN', setupRequired: false }),
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    const before = apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+
+    await queryClient
+      .fetchQuery({
+        queryKey: ['x'],
+        queryFn: () => Promise.reject(new ApiError(403, 'forbidden', 'SETUP_REQUIRED', undefined, undefined, undefined, undefined, '/auth/2fa/confirm')),
+        retry: false,
+      })
+      .catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 50))
+
+    expect(apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length).toBe(before)
+  })
+})
