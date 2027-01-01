@@ -105,6 +105,19 @@ class HostImageUpdateFlagTest {
     }
 
     @Test
+    void tagPlusDigestPinnedContainerNeverFlagsItsDeployment() {
+        store.replace(hostId, Set.of("docker.io/library/nginx:1.27"), Instant.EPOCH);
+        when(containers.listDeployments(any(), any())).thenReturn(List.of(
+                new DeploymentSummaryDto("pinned", 1, 1, DeploymentSummaryDto.Status.RUNNING, null),
+                new DeploymentSummaryDto("tagged", 1, 1, DeploymentSummaryDto.Status.RUNNING, null)));
+        when(containers.listContainers(any(), any())).thenReturn(List.of(
+                container("nginx:1.27@sha256:" + "a".repeat(64), "pinned"), container("nginx:1.27", "tagged")));
+        assertThat(service.deployments(hostId)).extracting(HostDeploymentResponse::name,
+                HostDeploymentResponse::updateAvailable).containsExactly(
+                org.assertj.core.groups.Tuple.tuple("pinned", false), org.assertj.core.groups.Tuple.tuple("tagged", true));
+    }
+
+    @Test
     void deploymentsWithoutAnyUpdateStayUnflagged() {
         when(containers.listDeployments(any(), any())).thenReturn(List.of(
                 new DeploymentSummaryDto("web", 1, 1, DeploymentSummaryDto.Status.RUNNING, null)));

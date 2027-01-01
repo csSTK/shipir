@@ -149,7 +149,7 @@ public class HostResourcesService {
     }
 
     private boolean hasUpdate(UUID hostId, String image) {
-        ImageReference ref = ImageReference.parse(image);
+        ImageReference ref = ImageReference.isDigestPinned(image) ? null : ImageReference.parse(image);
         return ref != null && imageUpdates.hasUpdate(hostId, ref.key());
     }
 

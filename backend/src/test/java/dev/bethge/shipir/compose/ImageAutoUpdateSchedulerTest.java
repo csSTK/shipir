@@ -66,6 +66,7 @@ class ImageAutoUpdateSchedulerTest extends DeploymentTestBase {
     private ImageAutoUpdateScheduler scheduler;
     private volatile String health = "healthy";
     private volatile String state = "running";
+    private volatile List<String> containerImages = List.of("nginx:latest");
     private volatile Runnable duringWait;
     private final AtomicInteger listFailures = new AtomicInteger();
 
@@ -98,6 +99,7 @@ class ImageAutoUpdateSchedulerTest extends DeploymentTestBase {
         updates.checkedAt = clock.instant().minusSeconds(600);
         health = "healthy";
         state = "running";
+        containerImages = List.of("nginx:latest");
         listFailures.set(0);
         when(streams.start(any())).thenReturn((Consumer<String>) line -> { });
         when(containers.listContainers(any(), any())).thenAnswer(inv -> {
@@ -105,8 +107,9 @@ class ImageAutoUpdateSchedulerTest extends DeploymentTestBase {
                 throw new DockerConnectionException(DockerErrorCode.UNREACHABLE, "down", null);
             }
             return jdbc.queryForList("SELECT name FROM deployments", String.class).stream()
-                    .map(n -> new ContainerDto("c-" + n, "/" + n + "-web-1", "nginx:latest", state, "Up", health,
-                            clock.instant(), List.of(), n, "web"))
+                    .flatMap(n -> java.util.stream.IntStream.range(0, containerImages.size()).mapToObj(i ->
+                            new ContainerDto("c-" + n + i, "/" + n + "-web-" + i, containerImages.get(i), state, "Up",
+                                    health, clock.instant(), List.of(), n, i == 0 ? "web" : "svc" + i)))
                     .toList();
         });
         when(images.list(any(), any())).thenReturn(List.of(new ImageDto("sha256:img", List.of("nginx:latest"), 1L,
@@ -175,6 +178,31 @@ class ImageAutoUpdateSchedulerTest extends DeploymentTestBase {
                 .isEqualTo("RUNNING");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_versions WHERE deployment_id = ?", Integer.class, id))
                 .isEqualTo(versionsBefore); // pull-update records no new version
+    }
+
+    @Test
+    void skipsDeploymentWhoseOnlyContainersArePinnedByDigest() throws Exception {
+        UUID id = deployed("web", true);
+        containerImages = List.of("nginx:latest@sha256:" + "b".repeat(64));
+
+        scheduler.tick();
+
+        assertThat(commands).isEmpty();
+        assertThat(audit("IMAGE_AUTO_UPDATE")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT image_update_last_result FROM deployments WHERE id = ?", String.class, id))
+                .isNull();
+    }
+
+    @Test
+    void updatesDeploymentWithOnePinnedAndOneTaggedServiceAndMarksOnlyTheTaggedKey() throws Exception {
+        deployed("web", true);
+        containerImages = List.of("nginx:latest", "redis:7@sha256:" + "c".repeat(64));
+        updates.keys.add("docker.io/library/redis:7");
+
+        scheduler.tick();
+
+        assertThat(commands).containsExactly(ComposeCommand.PULL, ComposeCommand.UP);
+        assertThat(updates.keys).containsExactly("docker.io/library/redis:7"); // only the tagged key was marked applied
     }
 
     @Test

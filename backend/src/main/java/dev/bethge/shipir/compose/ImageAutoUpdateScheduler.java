@@ -157,9 +157,8 @@ class ImageAutoUpdateScheduler {
         if (own.stream().noneMatch(c -> hasUpdate(hostId, c.image()))) {
             return;
         }
-        Set<String> updatedKeys = own.stream().map(c -> ImageReference.parse(c.image()))
-                .filter(ref -> ref != null && updates.hasUpdate(hostId, ref.key()))
-                .map(ImageReference::key).collect(Collectors.toSet());
+        Set<String> updatedKeys = own.stream().filter(c -> hasUpdate(hostId, c.image()))
+                .map(c -> ImageReference.parse(c.image()).key()).collect(Collectors.toSet());
         Map<String, String> previous = previousDigests(hostId, endpoint, own);
         long services = own.stream().map(ContainerDto::composeService).filter(java.util.Objects::nonNull).distinct().count();
 
@@ -385,7 +384,7 @@ class ImageAutoUpdateScheduler {
     }
 
     private boolean hasUpdate(UUID hostId, String image) {
-        ImageReference ref = ImageReference.parse(image);
+        ImageReference ref = ImageReference.isDigestPinned(image) ? null : ImageReference.parse(image);
         return ref != null && updates.hasUpdate(hostId, ref.key());
     }
 
