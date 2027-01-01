@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CurrentUser } from '../../features/auth/index.ts'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from '../queryClient.ts'
@@ -152,5 +152,37 @@ describe('AppShell', () => {
     const links = within(nav).getAllByRole('link')
     expect(links.length).toBeGreaterThan(8)
     for (const l of links) expect(l.querySelector('svg')).not.toBeNull()
+  })
+
+  describe('phone drawer', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('opens as a modal dialog with focus inside, Escape closes it and focuses the Navigation button', async () => {
+      renderShell('VIEWER')
+      const button = screen.getByRole('button', { name: 'Navigation' })
+      button.focus()
+      fireEvent.click(button)
+      const dialog = await screen.findByRole('dialog', { name: 'Navigation' })
+      expect(dialog).toContainElement(screen.getByRole('navigation', { name: 'Main' }))
+      await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Navigation' })).not.toBeInTheDocument())
+      expect(screen.getByRole('button', { name: 'Navigation' })).toHaveFocus()
+    })
+
+    it('hides the page behind the open drawer from assistive technology', async () => {
+      renderShell('VIEWER')
+      fireEvent.click(screen.getByRole('button', { name: 'Navigation' }))
+      await screen.findByRole('dialog', { name: 'Navigation' })
+      expect(screen.queryByRole('button', { name: /^Search/ })).not.toBeInTheDocument()
+    })
   })
 })

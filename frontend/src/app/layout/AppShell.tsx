@@ -1,6 +1,7 @@
+import * as RadixDialog from '@radix-ui/react-dialog'
 import { Menu as MenuIcon, Search, Ship } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { AssistantDock } from '../../features/ai-chat/AssistantDock.tsx'
 import { ChatDockProvider } from '../../features/ai-chat/ChatDockProvider.tsx'
@@ -41,14 +42,17 @@ export function AppShell({ user, onSignOut, signingOut, children }: Props) {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((open) => !open)
-      } else if (e.key === 'Escape') {
-        setOpenAt(null)
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [])
   const drawerOpen = navOpen
+  // Controlled dialog has no Trigger: remember the menu button to restore focus on close.
+  const opener = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (drawerOpen) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }, [drawerOpen])
   return (
     <ChatDockProvider>
       <div className="shell">
@@ -83,29 +87,45 @@ export function AppShell({ user, onSignOut, signingOut, children }: Props) {
             </div>
           </main>
         </div>
-        <AnimatePresence>
-          {drawerOpen && (
-            <div className="shell__drawer-layer">
-              <motion.div
-                className="shell__scrim"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.12 }}
-                onClick={() => setNavOpen(false)}
-              />
-              <motion.div
-                className="shell__drawer"
-                initial={reduced ? { opacity: 0 } : { x: '-100%' }}
-                animate={reduced ? { opacity: 1 } : { x: 0 }}
-                exit={reduced ? { opacity: 0 } : { x: '-100%' }}
-                transition={reduced ? { duration: 0.12 } : springSmooth}
-              >
-                <Sidebar role={user.role} drawer onNavigate={() => setNavOpen(false)} />
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>
+        <RadixDialog.Root open={drawerOpen} onOpenChange={setNavOpen}>
+          <AnimatePresence>
+            {drawerOpen && (
+              <RadixDialog.Portal forceMount>
+                <div className="shell__drawer-layer">
+                  <RadixDialog.Overlay asChild forceMount>
+                    <motion.div
+                      className="shell__scrim"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.12 }}
+                    />
+                  </RadixDialog.Overlay>
+                  <RadixDialog.Content
+                    asChild
+                    forceMount
+                    aria-describedby={undefined}
+                    onCloseAutoFocus={(e) => {
+                      e.preventDefault()
+                      opener.current?.focus()
+                    }}
+                  >
+                    <motion.div
+                      className="shell__drawer"
+                      initial={reduced ? { opacity: 0 } : { x: '-100%' }}
+                      animate={reduced ? { opacity: 1 } : { x: 0 }}
+                      exit={reduced ? { opacity: 0 } : { x: '-100%' }}
+                      transition={reduced ? { duration: 0.12 } : springSmooth}
+                    >
+                      <RadixDialog.Title className="visually-hidden">{t('AppShell.navigation')}</RadixDialog.Title>
+                      <Sidebar role={user.role} drawer onNavigate={() => setNavOpen(false)} />
+                    </motion.div>
+                  </RadixDialog.Content>
+                </div>
+              </RadixDialog.Portal>
+            )}
+          </AnimatePresence>
+        </RadixDialog.Root>
         <AssistantDock isAdmin={user.role === 'ADMIN'} narrow={narrow} />
         <CommandPalette role={user.role} open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       </div>

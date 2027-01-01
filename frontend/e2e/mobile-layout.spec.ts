@@ -131,3 +131,20 @@ test('a long environment variable name wraps on the deployment page at 375px', a
   const width = page.viewportSize()!.width
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
 })
+
+test('navigation drawer at 375px traps focus, Escape closes it and focuses the Navigation button', async ({ page }) => {
+  await page.goto('/')
+  const menu = page.getByRole('button', { name: 'Navigation' })
+  await menu.focus()
+  await page.keyboard.press('Enter')
+  const drawer = page.getByRole('dialog', { name: 'Navigation' })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole('navigation', { name: 'Main' })).toBeVisible()
+  for (let i = 0; i < 25; i++) {
+    await page.keyboard.press('Tab')
+    expect(await drawer.evaluate((el) => el.contains(document.activeElement)), `Tab stop ${i + 1} is inside the drawer`).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await expect(menu).toBeFocused()
+})
