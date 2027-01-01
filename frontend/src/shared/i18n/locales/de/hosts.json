@@ -144,6 +144,7 @@
   "TagInput.upTo10TagsLowercase": "Bis zu 10 Tags. Kleinbuchstaben, Ziffern und Bindestriche. Zum Hinzufügen Enter oder Komma drücken.",
   "createResource.theKindSettingsAreInvalid": "Die {{kind}}-Einstellungen sind ungültig.",
   "createResource.onlyAdministratorsMayUseThese": "Nur Administratoren dürfen diese Optionen verwenden.",
+  "createResource.recreateNeedsAdministrator": "Dieser Container hat Einstellungen auf Host-Ebene. Nur ein Administrator kann ihn neu erstellen.",
   "createResource.reservedName": "Dieser Name ist für Shipir reserviert. Wähle einen anderen Namen oder frage einen Administrator.",
   "createResource.theImageOrNetworkWas": "Das Image oder das Netzwerk wurde in dieser Umgebung nicht gefunden. Pulle zuerst das Image.",
   "createResource.theImageChangedWhileThe": "Das Image hat sich geändert, während der Container erstellt wurde. Bitte versuche es erneut.",

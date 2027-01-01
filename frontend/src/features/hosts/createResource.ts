@@ -31,7 +31,7 @@ export function resourceNoun(kind: ResourceKind): string {
   return i18n.t(`hosts:kinds.${kind}`)
 }
 
-/** `operation` only changes the generic fallback text ("could not be created" / "recreated" / "duplicated"). */
+/** `operation` changes the generic fallback text ("could not be created" / "recreated" / "duplicated") and the ADMIN_REQUIRED text for 'recreate'. */
 export function describeCreateError(
   error: unknown,
   resourceKind: ResourceKind,
@@ -49,7 +49,9 @@ export function describeCreateError(
       case 'RESERVED_NAME':
         return i18n.t('hosts:createResource.reservedName')
       case 'ADMIN_REQUIRED':
-        return i18n.t('hosts:createResource.onlyAdministratorsMayUseThese')
+        return operation === 'recreate'
+          ? i18n.t('hosts:createResource.recreateNeedsAdministrator')
+          : i18n.t('hosts:createResource.onlyAdministratorsMayUseThese')
       case 'RESOURCE_NOT_FOUND':
         return i18n.t('hosts:createResource.theImageOrNetworkWas')
       case 'CONTAINER_IMAGE_CHANGED':
