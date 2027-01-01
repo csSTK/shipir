@@ -44,7 +44,8 @@ class ContainerCreateComposeLabelsTest {
     void setUp() {
         manager = mock(DockerHostConnectionManager.class);
         client = mock(DockerClient.class, Answers.RETURNS_DEEP_STUBS);
-        when(manager.readTimeout()).thenReturn(Duration.ofSeconds(2));
+        // The call deadline is not under test here; a short one makes the mocks race the clock under CPU load.
+        when(manager.readTimeout()).thenReturn(Duration.ofMinutes(1));
         DockerClientStubs.stubClient(manager, client);
         CreateContainerResponse created = mock(CreateContainerResponse.class);
         when(created.getId()).thenReturn("new1");
