@@ -2,6 +2,8 @@
   "App.couldNotReachTheServer": "Der Server ist nicht erreichbar.",
   "App.couldNotReachTheServerDescription": "Prüfe deine Verbindung oder warte einen Moment, falls der Server gerade neu startet, und versuche es dann erneut.",
   "App.tryAgain": "Erneut versuchen",
+  "App.signOutFailed": "Abmelden fehlgeschlagen. Du bist weiterhin angemeldet.",
+  "App.dismiss": "Schließen",
   "AppShell.navigation": "Navigation",
   "AppShell.shipir": "Shipir",
   "AppShell.search": "Suchen",

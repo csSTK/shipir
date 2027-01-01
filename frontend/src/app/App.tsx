@@ -25,6 +25,7 @@ import { applyLanguage, resolveLanguage } from '../shared/i18n/index.ts'
 import { ApiError } from '../shared/api/client.ts'
 import { Button } from '../shared/ui/index.ts'
 import './LoadFailedPage.css'
+import './SignOutFailedNotice.css'
 
 /** Subscribes to docker events of the environment in the URL; leaving `/environments/:id/*` unsubscribes. */
 function HostEventsBridge() {
@@ -97,6 +98,24 @@ function LoadFailedPage({ onRetry, retrying }: { onRetry: () => void; retrying: 
   )
 }
 
+/** Shown when signing out fails: the session is still open, so say so and offer a retry. */
+function SignOutFailedNotice({ onRetry, onDismiss, retrying }: { onRetry: () => void; onDismiss: () => void; retrying: boolean }) {
+  const { t } = useTranslation('app')
+  return (
+    <div className="signout-failed">
+      <p className="signout-failed__text" role="alert">
+        {t('App.signOutFailed')}
+      </p>
+      <Button variant="primary" size="sm" loading={retrying} onClick={onRetry}>
+        {t('App.tryAgain')}
+      </Button>
+      <Button size="sm" onClick={onDismiss}>
+        {t('App.dismiss')}
+      </Button>
+    </div>
+  )
+}
+
 function AuthGate() {
   const { data: user, isPending, isError, refetch, isFetching } = useCurrentUser()
   const logout = useLogout()
@@ -128,6 +147,7 @@ function AuthGate() {
   return (
     <AppShell user={user} onSignOut={() => logout.mutate()} signingOut={logout.isPending}>
       <HostEventsBridge />
+      {logout.isError && <SignOutFailedNotice onRetry={() => logout.mutate()} onDismiss={() => logout.reset()} retrying={logout.isPending} />}
       <Routes>
         <Route path="/" element={<EnvironmentsOverview role={user.role} />} />
         <Route path="/environments/:id" element={<EnvironmentDashboard />} />

@@ -1,0 +1,36 @@
+.signout-failed {
+  position: fixed;
+  inset-inline: calc(var(--space-4) + var(--safe-left)) calc(var(--space-4) + var(--safe-right));
+  bottom: calc(var(--space-4) + var(--safe-bottom));
+  /* Non-modal layer: above the page and nav, below dialogs and the drawer, which take over focus anyway. */
+  z-index: var(--z-nav);
+  margin-inline: auto;
+  max-width: 32rem;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-small-size);
+  animation: signout-failed-in var(--duration-base) var(--ease-out);
+}
+.signout-failed__text {
+  flex: 1;
+  margin: 0;
+  color: var(--color-bad);
+}
+@keyframes signout-failed-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
+}
+/* Keep clear of the floating assistant button and the open dock panel's input row. */
+@media (max-width: 720px) {
+  .signout-failed {
+    bottom: calc(var(--space-7) + var(--space-5) + var(--safe-bottom));
+  }
+}

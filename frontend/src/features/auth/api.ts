@@ -172,7 +172,11 @@ export function useDisableTwoFactor() {
 export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => apiFetch<void>("/auth/logout", { method: "POST" }),
+    // A 401 means the session is already gone: that is a sign-out too, not a failure.
+    mutationFn: () =>
+      apiFetch<void>("/auth/logout", { method: "POST" }).catch((error: unknown) => {
+        if (!(error instanceof ApiError && error.status === 401)) throw error;
+      }),
     onSuccess: () => {
       queryClient.clear();
       queryClient.setQueryData(CURRENT_USER_KEY, null);

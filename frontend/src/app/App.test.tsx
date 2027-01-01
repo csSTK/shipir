@@ -529,3 +529,69 @@ describe('App failed first load of the current user', () => {
     expect(attempts).toBe(2)
   })
 })
+
+describe('App failed sign-out', () => {
+  const me = { username: 'admin', role: 'ADMIN', setupRequired: false, locale: 'en' }
+
+  async function signOut() {
+    const trigger = await screen.findByRole('button', { name: /admin/ })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+  }
+
+  it('tells the user they are still signed in and signs out on retry', async () => {
+    let failing = true
+    let loggedIn = true
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        if (failing) throw new ApiError(500, 'boom')
+        loggedIn = false
+      },
+    })
+    render(<App />)
+    await signOut()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Signing out failed. You are still signed in.')
+
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+  })
+
+  it('treats a 401 from logout as signed out, without an alert', async () => {
+    let loggedIn = true
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        loggedIn = false
+        throw new ApiError(401, 'unauthorized', undefined, undefined, undefined, undefined, undefined, '/auth/logout')
+      },
+    })
+    render(<App />)
+    await signOut()
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText(/still signed in/)).not.toBeInTheDocument()
+  })
+
+  it('dismisses the alert', async () => {
+    route({
+      'GET /auth/me': () => me,
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        throw new ApiError(403, 'forbidden')
+      },
+    })
+    render(<App />)
+    await signOut()
+    await screen.findByRole('alert')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+})
