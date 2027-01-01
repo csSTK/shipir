@@ -11,6 +11,7 @@ import dev.bethge.shipir.auth.oidc.dto.OidcSettingsResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import dev.bethge.shipir.auth.oidc.dto.OidcTestResponse;
 import dev.bethge.shipir.common.security.EncryptionKeyMissingException;
+import dev.bethge.shipir.common.security.SecretDecryptionException;
 import dev.bethge.shipir.common.security.SecretCipher;
 import dev.bethge.shipir.common.util.EndpointUrls;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -150,6 +151,9 @@ class OidcSettingsService implements LocalLoginPolicy {
             secret = cipher.decrypt(s.getClientSecretCiphertext());
         } catch (EncryptionKeyMissingException e) {
             throw new OidcException("ENCRYPTION_KEY_MISSING", "The client secret cannot be decrypted");
+        } catch (SecretDecryptionException e) {
+            // stored under another key (key replaced, database restored elsewhere); never include the secret
+            throw new OidcException("SECRET_UNREADABLE", "The stored client secret cannot be read with this key");
         }
         return Optional.of(new OidcConfig(s.getIssuerUrl(), s.getClientId(), secret, s.getScopes(),
                 s.getGroupsClaim(), RoleMapping.parse(mapper, s.getRoleMapping()), s.isAutoProvision()));

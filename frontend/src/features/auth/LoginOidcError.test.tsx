@@ -51,4 +51,14 @@ describe('LoginPage oidc_error handling', () => {
     expect(replaceState).toHaveBeenCalledTimes(1)
     expect(alertTextAtClean[0]).toMatch(/groups do not give you access/)
   })
+
+  it('explains an unreadable stored client secret', async () => {
+    window.history.replaceState(null, '', '/?oidc_error=SECRET_UNREADABLE')
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <LoginPage />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(/stored client secret cannot be read/)).toBeInTheDocument()
+  })
 })

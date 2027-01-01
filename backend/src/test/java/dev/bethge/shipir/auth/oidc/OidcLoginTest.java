@@ -447,4 +447,51 @@ class OidcLoginTest extends OidcTestBase {
         c.put("azp", StubOidcProvider.CLIENT_ID);
         assertThat(signIn(c).callbackLocation()).isEqualTo("/");
     }
+
+    /** A secret stored under another key: the bytes are intact but the authentication tag no longer matches. */
+    private void breakStoredSecret() {
+        jdbc.update("UPDATE oidc_settings SET client_secret_ciphertext = set_byte(client_secret_ciphertext, 20, "
+                + "get_byte(client_secret_ciphertext, 20) # 1)");
+    }
+
+    @Test
+    void authorizeRedirectsWithACodeWhenTheStoredSecretCannotBeDecrypted() throws Exception {
+        configure(true, true);
+        breakStoredSecret();
+        MvcResult r = authorize().andReturn();
+        assertThat(r.getResponse().getStatus()).isEqualTo(302);
+        assertThat(r.getResponse().getHeader("Location")).isEqualTo("/?oidc_error=SECRET_UNREADABLE");
+    }
+
+    @Test
+    void reauthorizeRedirectsWithACodeWhenTheStoredSecretCannotBeDecrypted() throws Exception {
+        configure(true, true);
+        Login admin = login("admin");
+        breakStoredSecret();
+        MvcResult r = mvc.perform(get("/api/auth/oidc/reauthorize").session(admin.session())).andReturn();
+        assertThat(r.getResponse().getStatus()).isEqualTo(302);
+        assertThat(r.getResponse().getHeader("Location")).isEqualTo("/?oidc_error=SECRET_UNREADABLE");
+    }
+
+    @Test
+    void callbackRedirectsWithACodeWhenTheStoredSecretCannotBeDecrypted() throws Exception {
+        configure(true, true);
+        MvcResult authorize = authorize().andReturn();
+        Map<String, String> q = query(authorize.getResponse().getHeader("Location"));
+        provider.grant("c-broken", q.get("code_challenge"), q.get("nonce"), claims("sub-12", "kim", "ops"));
+        MockHttpSession session = (MockHttpSession) authorize.getRequest().getSession(false);
+        breakStoredSecret();
+
+        MvcResult cb = mvc.perform(get("/api/auth/oidc/callback").param("code", "c-broken")
+                .param("state", q.get("state")).session(session)).andReturn();
+        assertThat(cb.getResponse().getHeader("Location")).isEqualTo("/?oidc_error=SECRET_UNREADABLE");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE username = 'kim'", Integer.class)).isZero();
+    }
+
+    @Test
+    void localSignInStillWorksWhenTheStoredSecretCannotBeDecrypted() throws Exception {
+        configure(true, true);
+        breakStoredSecret();
+        assertThat(login("admin").session()).isNotNull();
+    }
 }
