@@ -47,7 +47,7 @@ class ToolDefinitionBudgetTest {
     /** Builds every {@code @Bean AiTool} of both configs with mocked services; the handlers are never run. */
     private static List<AiTool> allTools() throws Exception {
         List<AiTool> tools = new ArrayList<>();
-        for (Object config : List.of(new ReadToolsConfig(MAPPER), new WriteToolsConfig(MAPPER, Mockito.mock(TargetResolver.class)))) {
+        for (Object config : List.of(new ReadToolsConfig(MAPPER), new WriteToolsConfig(MAPPER, Mockito.mock(TargetResolver.class), new AiToolProperties(null)))) {
             for (Method m : config.getClass().getDeclaredMethods()) {
                 if (!m.isAnnotationPresent(Bean.class)) {
                     continue;

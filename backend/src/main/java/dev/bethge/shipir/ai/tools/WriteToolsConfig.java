@@ -51,10 +51,12 @@ class WriteToolsConfig {
 
     private final ObjectMapper mapper;
     private final TargetResolver targets;
+    private final int maxResultChars;
 
-    WriteToolsConfig(ObjectMapper mapper, TargetResolver targets) {
+    WriteToolsConfig(ObjectMapper mapper, TargetResolver targets, AiToolProperties properties) {
         this.mapper = mapper;
         this.targets = targets;
+        this.maxResultChars = properties.maxResultChars();
     }
 
     // ---- deployments (ADMIN and OPERATOR) ----
@@ -125,8 +127,25 @@ class WriteToolsConfig {
         props.put("yaml", Map.of("type", "string"));
         props.put("env", Map.of("type", "string", "description", ENV_DESCRIPTION + " Omit to keep."));
         return write("update_deployment", "Save new Compose YAML as a draft; run_deployment applies it.",
-                schema(props, "hostId", "deploymentId", "yaml"), Role.OPERATOR, a -> TargetResolver.withVariables(a, targets.deployment(a)), (a, c) -> deployments.update(uuid(a, "hostId"),
+                schema(props, "hostId", "deploymentId", "yaml"), Role.OPERATOR, a -> TargetResolver.withVariables(a, updatableTargets(deployments, a)), (a, c) -> deployments.update(uuid(a, "hostId"),
                         uuid(a, "deploymentId"), new DeploymentUpdateRequest((String) a.get("yaml"), env(a)), c.username()));
+    }
+
+    /**
+     * update_deployment replaces the whole file. The model reads the current one through get_managed_deployment, whose
+     * result is cut at {@code maxResultChars}; a file it could not read completely would come back without the unseen
+     * services. So such an update is refused while proposing (no card) and the user edits the file in the UI.
+     * Paging the YAML was the alternative; refusing is the smaller change and never lets a partial file through.
+     */
+    private Map<String, String> updatableTargets(DeploymentService deployments, Map<String, Object> args) {
+        Map<String, String> named = targets.deployment(args);
+        var current = deployments.get(uuid(args, "hostId"), uuid(args, "deploymentId"));
+        if (mapper.writeValueAsString(current).length() > maxResultChars) {
+            throw new ToolArgumentException("The current Compose file is too large for the assistant to read completely "
+                    + "(get_managed_deployment is cut at " + maxResultChars + " characters), so it cannot be replaced safely. "
+                    + "Tell the user to edit this deployment's YAML in the Shipir UI.");
+        }
+        return named;
     }
 
     @Bean
