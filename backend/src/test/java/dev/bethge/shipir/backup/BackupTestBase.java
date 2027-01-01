@@ -40,7 +40,6 @@ import java.util.zip.GZIPInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -102,10 +101,9 @@ abstract class BackupTestBase {
 
     /** POST /api/backup and return the fully streamed response bytes. */
     byte[] download(Login l, String passphrase) throws Exception {
-        MvcResult started = mvc.perform(l.write(post("/api/backup")).contentType(APPLICATION_JSON)
+        MvcResult done = mvc.perform(l.write(post("/api/backup")).contentType(APPLICATION_JSON)
                 .content("{\"passphrase\":\"%s\",\"stepUp\":{\"password\":\"%s\"}}".formatted(passphrase, PASSWORD))).andReturn();
-        assertThat(started.getResponse().getStatus()).isEqualTo(200);
-        MvcResult done = mvc.perform(asyncDispatch(started)).andReturn();
+        assertThat(done.getResponse().getStatus()).isEqualTo(200);
         return done.getResponse().getContentAsByteArray();
     }
 

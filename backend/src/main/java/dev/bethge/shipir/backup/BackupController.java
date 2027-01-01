@@ -3,11 +3,11 @@ package dev.bethge.shipir.backup;
 import dev.bethge.shipir.auth.stepup.StepUpService;
 import dev.bethge.shipir.backup.dto.BackupRequest;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -39,17 +40,22 @@ class BackupController {
         this.stepUp = stepUp;
     }
 
+    /**
+     * The archive is written on the request thread, like the log download: a {@code StreamingResponseBody} runs as an
+     * async request that Tomcat cuts after 30 s and then ends with a clean 200 (an archive without its HMAC trailer).
+     * A failure after the first byte is rethrown, so the container aborts the connection instead of ending the chunked
+     * body normally; the client sees a transport error, never a complete-looking file.
+     */
     @PostMapping
-    ResponseEntity<StreamingResponseBody> export(@Valid @RequestBody BackupRequest request, Authentication authentication,
-                                                  HttpServletRequest http) {
+    void export(@Valid @RequestBody BackupRequest request, Authentication authentication, HttpServletRequest http,
+                HttpServletResponse response) throws IOException {
         stepUp.require(authentication, http, request.stepUp());
         StreamingResponseBody body = service.export(request.passphrase().toCharArray());
         String filename = "shipir-backup-" + STAMP.format(clock.instant()) + ".tar.gz.enc";
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.attachment().filename(filename).build().toString())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(body);
+        response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename(filename).build().toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        body.writeTo(response.getOutputStream());
     }
 }
