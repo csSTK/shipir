@@ -26,6 +26,7 @@
   "ChatPane.deleteThisChat": "Delete this chat?",
   "ChatPane.theConversationAndItsHistory": "The conversation and its history are removed for good.",
   "ChatPane.delete": "Delete",
+  "ChatPane.couldNotDeleteTheChat": "Could not delete the chat. Try again.",
   "ChatPane.thisChatNoLongerExists": "This chat no longer exists.",
   "ChatPane.couldNotLoadThisChat": "Could not load this chat.",
   "ChatPane.using": "Using",

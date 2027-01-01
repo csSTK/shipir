@@ -69,7 +69,14 @@ function Header({ session }: { session: ChatSession }) {
               <Pencil size={16} strokeWidth={1.75} aria-hidden="true" />
               {t('ChatPane.rename')}
             </Button>
-            <Button size="sm" onClick={() => setConfirmingDelete(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                // A failure from an earlier attempt belongs to that attempt: a reopened dialog starts clean.
+                remove.reset()
+                setConfirmingDelete(true)
+              }}
+            >
               <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
               {t('ChatPane.deleteChat')}
             </Button>
@@ -83,7 +90,7 @@ function Header({ session }: { session: ChatSession }) {
         onChange={() => update.mutate({ sharedWithAdmin: !session.sharedWithAdmin })}
       />
       <p className="chat-muted">{t('ChatPane.adminsCanReadAShared')}</p>
-      {(update.isError || remove.isError) && (
+      {update.isError && (
         <p role="alert" className="chat-error">
           {t('ChatPane.couldNotSaveTheChange')}
         </p>
@@ -96,6 +103,7 @@ function Header({ session }: { session: ChatSession }) {
         confirmLabel={t('ChatPane.delete')}
         danger
         loading={remove.isPending}
+        error={remove.isError ? t('ChatPane.couldNotDeleteTheChat') : null}
         onConfirm={() =>
           remove.mutate(undefined, {
             onSuccess: () => {

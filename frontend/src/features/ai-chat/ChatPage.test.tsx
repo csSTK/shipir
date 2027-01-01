@@ -27,6 +27,7 @@ interface Env {
   messages: object[]
   send?: () => unknown
   confirm?: () => unknown
+  remove?: () => unknown
   list?: object[]
 }
 let env: Env
@@ -60,7 +61,7 @@ function route(p: string, method: string, body: unknown): unknown {
   if (method === 'POST' && p === '/ai/sessions/s1/messages') return env.send ? env.send() : { runId: RUN }
   if (method === 'POST' && p.startsWith('/ai/sessions/s1/actions/')) return env.confirm ? env.confirm() : { messageId: 'm2', status: 'CONFIRMED', error: false, result: 'ok' }
   if (method === 'PATCH' && p === '/ai/sessions/s1') return { ...session, ...(body as object) }
-  if (method === 'DELETE' && p === '/ai/sessions/s1') return null
+  if (method === 'DELETE' && p === '/ai/sessions/s1') return env.remove ? env.remove() : null
   return new Error(`unmocked ${method} ${p}`)
 }
 
@@ -294,5 +295,21 @@ describe('ChatPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(calls('DELETE')).toHaveLength(1))
+  })
+
+  it('shows a failed delete inside the dialog and clears it when the dialog is reopened', async () => {
+    env.remove = () => new Error('HTTP 500')
+    renderAt('/assistant/s1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete this chat?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not delete the chat. Try again.')
+    expect(screen.queryByText('Could not save the change. Try again.')).not.toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Delete chat' }))
+    const reopened = screen.getByRole('dialog', { name: 'Delete this chat?' })
+    expect(within(reopened).queryByRole('alert')).not.toBeInTheDocument()
   })
 })
