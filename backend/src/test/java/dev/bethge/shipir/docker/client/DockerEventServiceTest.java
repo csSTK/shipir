@@ -32,6 +32,29 @@ class DockerEventServiceTest {
     }
 
     @Test
+    void sinceIsPassedAsSecondsDotNanoseconds() {
+        var cmd = org.mockito.Mockito.mock(com.github.dockerjava.api.command.EventsCmd.class);
+        DockerEventServiceImpl.applySince(cmd, java.time.Instant.ofEpochSecond(1_735_689_600L, 123_456_789L));
+        org.mockito.Mockito.verify(cmd).withSince("1735689600.123456789");
+        DockerEventServiceImpl.applySince(cmd, java.time.Instant.ofEpochSecond(1_735_689_600L, 5_000L));
+        org.mockito.Mockito.verify(cmd).withSince("1735689600.000005000");
+    }
+
+    @Test
+    void eventWithoutDaemonTimeMapsToNullTime() {
+        Event event = new Event().withType(EventType.CONTAINER).withAction("die")
+                .withEventActor(new EventActor().withId("abc"));
+        assertThat(DockerEventServiceImpl.map(event).time()).isNull();
+    }
+
+    @Test
+    void nullSinceSetsNoSince() {
+        var cmd = org.mockito.Mockito.mock(com.github.dockerjava.api.command.EventsCmd.class);
+        DockerEventServiceImpl.applySince(cmd, null);
+        org.mockito.Mockito.verifyNoInteractions(cmd);
+    }
+
+    @Test
     void mapsExitCodeOfDieEvent() {
         assertThat(DockerEventServiceImpl.map(event(EventType.CONTAINER, "die", "abc",
                 Map.of("name", "web", "exitCode", "137"))).exitCode()).isEqualTo(137);

@@ -202,7 +202,7 @@ class DockerEventTopicTest {
         subscribe(s1, topic());
         subscribe(s2, topic());
         await().atMost(5, TimeUnit.SECONDS).until(() -> events.subscriberCount(hostId) == 2);
-        verify(eventService, times(1)).stream(eq(hostId), any(DockerEndpoint.class), any(), any());
+        verify(eventService, times(1)).stream(eq(hostId), any(DockerEndpoint.class), any(), any(), any());
 
         s1.disconnect();
         await().atMost(5, TimeUnit.SECONDS).until(() -> events.subscriberCount(hostId) == 1);
@@ -221,7 +221,7 @@ class DockerEventTopicTest {
             subscribe(s, bad);
             await().atMost(5, TimeUnit.SECONDS).until(() -> !s.isConnected());
         }
-        verify(eventService, never()).stream(any(), any(DockerEndpoint.class), any(), any());
+        verify(eventService, never()).stream(any(), any(DockerEndpoint.class), any(), any(), any());
     }
 
     /** Accepts any content type so the test sees the raw JSON bytes the server sent. */

@@ -53,6 +53,12 @@ class DockerEventStreamServiceTest {
         @Override
         public Closeable stream(UUID hostId, DockerEndpoint endpoint, Consumer<DockerEventDto> onEvent,
                                 Consumer<Throwable> onEnd) {
+            return stream(hostId, endpoint, null, onEvent, onEnd);
+        }
+
+        @Override
+        public Closeable stream(UUID hostId, DockerEndpoint endpoint, Instant since, Consumer<DockerEventDto> onEvent,
+                                Consumer<Throwable> onEnd) {
             connectTimes.add(Instant.now());
             if (!failures.isEmpty()) {
                 throw failures.remove(0);

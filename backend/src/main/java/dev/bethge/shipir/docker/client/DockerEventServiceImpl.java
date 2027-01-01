@@ -1,6 +1,7 @@
 package dev.bethge.shipir.docker.client;
 
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.EventsCmd;
 import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import dev.bethge.shipir.docker.DockerEndpoint;
@@ -36,13 +37,27 @@ public class DockerEventServiceImpl implements DockerEventService {
     @Override
     public Closeable stream(UUID hostId, DockerEndpoint endpoint, Consumer<DockerEventDto> onEvent,
                             Consumer<Throwable> onEnd) {
+        return stream(hostId, endpoint, null, onEvent, onEnd);
+    }
+
+    @Override
+    public Closeable stream(UUID hostId, DockerEndpoint endpoint, Instant since, Consumer<DockerEventDto> onEvent,
+                            Consumer<Throwable> onEnd) {
         // the events call is asynchronous and would hide an unreachable daemon, so reach it first
         calls.call(hostId, endpoint, client -> client.pingCmd().exec());
         EventCallback callback = new EventCallback(onEvent, onEnd, error -> calls.translate(
                 error instanceof Exception e ? e : new RuntimeException(error)));
-        return calls.stream(hostId, endpoint, client -> client.eventsCmd()
-                .withEventTypeFilter(EventType.CONTAINER, EventType.IMAGE, EventType.NETWORK, EventType.VOLUME)
+        return calls.stream(hostId, endpoint, client -> applySince(client.eventsCmd()
+                .withEventTypeFilter(EventType.CONTAINER, EventType.IMAGE, EventType.NETWORK, EventType.VOLUME), since)
                 .exec(callback));
+    }
+
+    /** Sets Docker's {@code since} as {@code seconds.nanoseconds} (e.g. 1735689600.123456789); null sets nothing. */
+    static EventsCmd applySince(EventsCmd cmd, Instant since) {
+        if (since == null) {
+            return cmd;
+        }
+        return cmd.withSince("%d.%09d".formatted(since.getEpochSecond(), since.getNano()));
     }
 
     /** Maps docker-java events to {@link DockerEventDto}; null for event types and actions we do not forward. */
@@ -65,7 +80,7 @@ public class DockerEventServiceImpl implements DockerEventService {
         String id = event.getActor() != null && event.getActor().getId() != null ? event.getActor().getId() : event.getId();
         Instant time = event.getTimeNano() != null
                 ? Instant.ofEpochSecond(0, event.getTimeNano())
-                : event.getTime() != null ? Instant.ofEpochSecond(event.getTime()) : Instant.now();
+                : event.getTime() != null ? Instant.ofEpochSecond(event.getTime()) : null;
         return new DockerEventDto(type, action, id, attributes == null ? null : attributes.get("name"),
                 attributes == null || attributes.get(COMPOSE_PROJECT_LABEL) == null || attributes.get(COMPOSE_PROJECT_LABEL).isBlank() ? null : attributes.get(COMPOSE_PROJECT_LABEL), time,
                 attributes == null ? null : parseInt(attributes.get("exitCode")),

@@ -254,6 +254,59 @@ class ReconnectingEventStreamTest {
         assertThat(probe.received).containsExactly(event);
     }
 
+    private static DockerEventDto at(String action, String id, Instant time) {
+        return new DockerEventDto(DockerEventDto.Type.CONTAINER, action, id, "web", null, time);
+    }
+
+    /** Starts the loop, delivers {@code first} on the first stream, ends it and waits for the second connect. */
+    private void dropAfter(DockerEventDto... first) {
+        start(Duration.ofMillis(10), Duration.ofMillis(10));
+        await().atMost(5, TimeUnit.SECONDS).until(() -> events.sinks.size() == 1);
+        for (DockerEventDto e : first) {
+            events.sinks.get(0).accept(e);
+        }
+        events.ends.get(0).accept(null);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> events.sinks.size() == 2);
+    }
+
+    @Test
+    void firstConnectAndReconnectBeforeAnyEventPassNoSince() {
+        dropAfter();
+        assertThat(events.sinces).containsExactly(Optional.empty(), Optional.empty());
+    }
+
+    @Test
+    void reconnectPassesTheDaemonTimeOfTheLastDeliveredEvent() {
+        Instant t1 = Instant.parse("2020-01-01T00:00:01.5Z");
+        Instant t2 = Instant.parse("2020-01-01T00:00:02.25Z");
+        dropAfter(at("start", "c1", t1), at("die", "c1", t2));
+        assertThat(events.sinces).containsExactly(Optional.empty(), Optional.of(t2));
+    }
+
+    @Test
+    void replayedEventsAlreadyDeliveredOrOlderAreDropped() {
+        Instant t1 = Instant.parse("2020-01-01T00:00:01Z");
+        Instant t2 = Instant.parse("2020-01-01T00:00:02Z");
+        dropAfter(at("start", "c1", t1), at("die", "c1", t2));
+        probe.received.clear();
+
+        events.sinks.get(1).accept(at("die", "c1", t2)); // same time, type, id, action: replay
+        events.sinks.get(1).accept(at("start", "c1", t1)); // older than the position
+        assertThat(probe.received).isEmpty();
+
+        events.sinks.get(1).accept(at("stop", "c1", t2)); // same time, different event
+        events.sinks.get(1).accept(at("die", "c1", Instant.parse("2020-01-01T00:00:03Z"))); // newer
+        assertThat(probe.received).extracting(DockerEventDto::action).containsExactly("stop", "die");
+    }
+
+    @Test
+    void eventsWithoutTimeAreDeliveredAndDoNotMoveThePosition() {
+        Instant t1 = Instant.parse("2020-01-01T00:00:01Z");
+        dropAfter(at("start", "c1", t1), at("start", "c2", null), at("start", "c2", null));
+        assertThat(probe.received).hasSize(3);
+        assertThat(events.sinces.get(1)).contains(t1);
+    }
+
     private static final class Probe implements ReconnectingEventStream.Listener {
         volatile Optional<DockerEndpoint> endpoint = Optional.of(ENDPOINT);
         final AtomicInteger endpointFailures = new AtomicInteger();
@@ -304,6 +357,7 @@ class ReconnectingEventStreamTest {
         final List<Instant> connectTimes = new CopyOnWriteArrayList<>();
         final List<Consumer<DockerEventDto>> sinks = new CopyOnWriteArrayList<>();
         final List<Consumer<Throwable>> ends = new CopyOnWriteArrayList<>();
+        final List<Optional<Instant>> sinces = new CopyOnWriteArrayList<>();
         final AtomicInteger closed = new AtomicInteger();
 
         @Override
@@ -315,10 +369,17 @@ class ReconnectingEventStreamTest {
         @Override
         public Closeable stream(UUID hostId, DockerEndpoint endpoint, Consumer<DockerEventDto> onEvent,
                                 Consumer<Throwable> onEnd) {
+            return stream(hostId, endpoint, null, onEvent, onEnd);
+        }
+
+        @Override
+        public Closeable stream(UUID hostId, DockerEndpoint endpoint, Instant since, Consumer<DockerEventDto> onEvent,
+                                Consumer<Throwable> onEnd) {
             connectTimes.add(Instant.now());
             if (!failures.isEmpty()) {
                 throw failures.remove(0);
             }
+            sinces.add(Optional.ofNullable(since));
             sinks.add(onEvent);
             ends.add(onEnd);
             return closed::incrementAndGet;

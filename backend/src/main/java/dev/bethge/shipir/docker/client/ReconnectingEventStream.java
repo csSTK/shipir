@@ -9,6 +9,9 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -27,6 +30,12 @@ import java.util.function.LongSupplier;
  * at least {@code max(initial, 10s)} (a daemon or proxy that accepts and drops at once must not cause a reconnect storm). {@link #stop()} is cooperative
  * (it wakes a wait on the monitor, the thread is never interrupted); an interrupt also ends the loop.
  * Listener callbacks never run under this object's monitor.
+ *
+ * <p>Replay: the instance remembers the daemon time of the last delivered event and the keys (type, id, action) seen
+ * at exactly that time. A reconnect asks the daemon for the events since that time (none before the first event), so
+ * what happened during the gap is not lost; the daemon sends events at exactly that time again, and events that are
+ * older than the position or already delivered at it are dropped. Events without a time are always delivered and do
+ * not move the position. Replay is best effort (the daemon keeps a limited history).
  */
 public final class ReconnectingEventStream {
 
@@ -71,6 +80,13 @@ public final class ReconnectingEventStream {
     private final Waiter waiter;
     private final LongSupplier nanoClock;
     private volatile boolean eventSeen;
+    /** Position in the daemon's event stream; written on Docker I/O threads, read by the loop. Guarded by {@code position}. */
+    private final Object position = new Object();
+    private Instant lastTime;
+    private final Set<EventKey> keysAtLastTime = new HashSet<>();
+
+    private record EventKey(DockerEventDto.Type type, String id, String action) {
+    }
     private final Object lock = new Object();
     private boolean stopped;
     private Closeable current;
@@ -132,7 +148,7 @@ public final class ReconnectingEventStream {
                     if (isStopped()) {
                         return; // stopped during the lookup: no stream is opened
                     }
-                    Closeable handle = events.stream(hostId, endpoint.get(), this::deliver, ended::complete);
+                    Closeable handle = events.stream(hostId, endpoint.get(), since(), this::deliver, ended::complete);
                     synchronized (lock) {
                         if (stopped) {
                             closeQuietly(handle);
@@ -189,8 +205,35 @@ public final class ReconnectingEventStream {
 
     /** Hands an event to the listener; a throwing listener must not break the Docker I/O thread. */
     private void deliver(DockerEventDto event) {
+        if (!accept(event)) {
+            return;
+        }
         eventSeen = true;
         guarded("onEvent", () -> listener.onEvent(event));
+    }
+
+    private Instant since() {
+        synchronized (position) {
+            return lastTime;
+        }
+    }
+
+    /** False for a replayed duplicate or an event older than the position; otherwise advances the position. */
+    private boolean accept(DockerEventDto event) {
+        Instant time = event.time();
+        if (time == null) {
+            return true;
+        }
+        synchronized (position) {
+            if (lastTime != null && time.isBefore(lastTime)) {
+                return false;
+            }
+            if (lastTime == null || time.isAfter(lastTime)) {
+                lastTime = time;
+                keysAtLastTime.clear();
+            }
+            return keysAtLastTime.add(new EventKey(event.type(), event.id(), event.action()));
+        }
     }
 
     /** Runs a listener callback; a failure is logged (class name only) and the loop carries on and retries. */
