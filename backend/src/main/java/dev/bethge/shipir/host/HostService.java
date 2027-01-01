@@ -149,7 +149,7 @@ public class HostService {
         UUID ownerId = users.findByUsername(username).orElseThrow().getId();
         DockerHost host = request.connectionType() == ConnectionType.LOCAL
                 ? DockerHost.local(request.name(), ownerId)
-                : DockerHost.tcp(request.name(), request.host(), request.port(),
+                : DockerHost.tcp(request.name(), ((DockerEndpoint.Tcp) endpoint).host(), request.port(),
                         cipher.encrypt(request.tlsCaPem()), cipher.encrypt(request.tlsCertPem()),
                         cipher.encrypt(request.tlsKeyPem()), ownerId);
         try {
