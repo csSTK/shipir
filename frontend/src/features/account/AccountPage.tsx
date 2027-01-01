@@ -205,7 +205,7 @@ function PreferencesSection() {
   )
 }
 
-function DisableForm({ onCancel }: { onCancel: () => void }) {
+function DisableForm({ onCancel, onDisabled }: { onCancel: () => void; onDisabled: () => void }) {
   const { t } = useTranslation('account')
   const disable = useDisableTwoFactor()
   const [password, setPassword] = useState('')
@@ -213,7 +213,12 @@ function DisableForm({ onCancel }: { onCancel: () => void }) {
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (disable.isPending || !password || !code.trim()) return
-    disable.mutate({ password, code: code.trim() }, { onSuccess: () => setPassword('') })
+    disable.mutate({ password, code: code.trim() }, {
+      onSuccess: () => {
+        setPassword('')
+        onDisabled()
+      },
+    })
   }
   return (
     <form className="account__form" onSubmit={onSubmit}>
@@ -269,7 +274,7 @@ function TwoFactorSection({ enabled }: { enabled: boolean }) {
             <span>{t('AccountPage.aCodeFromYourAuthenticator')}</span>
           </p>
           {disabling ? (
-            <DisableForm onCancel={() => setDisabling(false)} />
+            <DisableForm onCancel={() => setDisabling(false)} onDisabled={() => setDisabling(false)} />
           ) : (
             <div className="account__actions">
               <Button onClick={() => setDisabling(true)}>{t('AccountPage.disableTwoFactorAuthentication')}</Button>
