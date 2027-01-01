@@ -153,6 +153,13 @@ public class AiToolRegistry {
             return ProposalResult.rejected(ToolResult.error("NOT_A_WRITE_TOOL",
                     "'" + name + "' does not need confirmation; call it directly."));
         }
+        Map<String, String> targets;
+        try {
+            targets = runAs(ctx, () -> p.tool.targets(p.args, ctx));
+        } catch (RuntimeException e) {
+            // the target is unknown or not visible to this user: an error for the model, no card
+            return ProposalResult.rejected(failure(p.tool, p.args, e));
+        }
         Instant now = clock.instant();
         pending.values().removeIf(x -> !x.view.expiresAt().isAfter(now));
         if (pending.size() >= MAX_PENDING) {
@@ -161,7 +168,7 @@ public class AiToolRegistry {
         byte[] raw = new byte[32];
         random.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        PendingAction view = new PendingAction(token, name, headline(p.tool, display(p.args)), display(p.args), now.plus(PENDING_TTL));
+        PendingAction view = new PendingAction(token, name, headline(p.tool, display(p.args)), display(p.args), targets, now.plus(PENDING_TTL));
         pending.put(token, new Pending(view, p.tool, p.args, ctx.userId(), chatSessionId));
         return ProposalResult.accepted(view);
     }
@@ -248,22 +255,29 @@ public class AiToolRegistry {
     private ToolResult run(AiTool tool, Map<String, Object> args, ToolContext ctx) {
         try {
             return truncate(tool.execute(args, ctx));
-        } catch (ToolArgumentException e) {
-            return ToolResult.error("INVALID_ARGUMENTS", e.getMessage());
-        } catch (DeploymentException e) {
-            // details name the offending fields (e.g. "ref: must not be blank") so the model can correct the call
-            return ToolResult.error(e.code(), deploymentErrorMessage(e, args));
         } catch (RuntimeException e) {
-            if (e instanceof CodedException coded) {
-                // every feature exception with a stable code (host, config file, permission, webhook, git)
-                return ToolResult.error(coded.code(), e.getMessage());
-            }
-            // the exception text is not forwarded (could carry internals); the type is enough for the log
-            log.warn("AI tool {} failed: {}", tool.name(), e.getClass().getSimpleName());
-            // the message can name paths or values, so it stays at DEBUG; arguments and stack traces are never logged
-            log.debug("AI tool {} failed: {}: {}", tool.name(), e.getClass().getSimpleName(), e.getMessage());
-            return ToolResult.error("TOOL_FAILED", "The tool could not be executed.");
+            return failure(tool, args, e);
         }
+    }
+
+    /** Maps a failed call (or a failed target lookup) to the error the model sees. */
+    private ToolResult failure(AiTool tool, Map<String, Object> args, RuntimeException e) {
+        if (e instanceof ToolArgumentException) {
+            return ToolResult.error("INVALID_ARGUMENTS", e.getMessage());
+        }
+        if (e instanceof DeploymentException de) {
+            // details name the offending fields (e.g. "ref: must not be blank") so the model can correct the call
+            return ToolResult.error(de.code(), deploymentErrorMessage(de, args));
+        }
+        if (e instanceof CodedException coded) {
+            // every feature exception with a stable code (host, config file, permission, webhook, git)
+            return ToolResult.error(coded.code(), e.getMessage());
+        }
+        // the exception text is not forwarded (could carry internals); the type is enough for the log
+        log.warn("AI tool {} failed: {}", tool.name(), e.getClass().getSimpleName());
+        // the message can name paths or values, so it stays at DEBUG; arguments and stack traces are never logged
+        log.debug("AI tool {} failed: {}: {}", tool.name(), e.getClass().getSimpleName(), e.getMessage());
+        return ToolResult.error("TOOL_FAILED", "The tool could not be executed.");
     }
 
     /** Values shorter than this are not redacted: they would blank out ordinary words ("1", "on", "db"). */

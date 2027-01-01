@@ -467,7 +467,7 @@ public class ChatOrchestrator {
                 if (proposal.accepted()) {
                     var action = proposal.action();
                     ChatMessage stored = sessions.appendMessage(sessionId, ChatRole.TOOL, action.description(),
-                            pendingJson(call, action.token(), action.description(), fromToolContent), call.id(),
+                            pendingJson(call, action.token(), action.description(), action.targets(), fromToolContent), call.id(),
                             ChatMessageStatus.PENDING);
                     events.publish(sessionId, ChatStreamEvent.pending(runId, call.name(), action.description(),
                             stored.getId()));
@@ -682,10 +682,12 @@ public class ChatOrchestrator {
         return array.toString();
     }
 
-    private String pendingJson(LlmToolCall call, String token, String description, boolean fromToolContent) {
+    private String pendingJson(LlmToolCall call, String token, String description, Map<String, String> targets,
+                             boolean fromToolContent) {
         ObjectNode node = mapper.createObjectNode().put("id", call.id()).put("name", call.name())
                 .put("arguments", maskEnv(call.argumentsJson())).put("token", token)
                 .put("description", description).put("fromToolContent", fromToolContent);
+        node.set("targets", mapper.valueToTree(targets));
         JsonNode env = argumentsOf(call.argumentsJson()).get("env");
         if (env != null && !env.isNull()) {
             node.put(ENV_CIPHERTEXT, Base64.getEncoder().encodeToString(cipher.encrypt(env.toString())));

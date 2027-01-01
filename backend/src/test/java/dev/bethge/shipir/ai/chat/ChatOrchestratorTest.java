@@ -346,6 +346,7 @@ class ChatOrchestratorTest {
         assertThat(pending.get("status").asString()).isEqualTo("PENDING");
         assertThat(pending.get("toolCalls").get(0).get("name").asString()).isEqualTo("rename_host");
         assertThat(pending.get("toolCalls").get(0).get("token").asString()).isNotBlank();
+        assertThat(pending.get("toolCalls").get(0).get("targets").get("host").asString()).isEqualTo("Chat host");
 
         JsonNode result = action(l, id, pending.get("id").asString(), "confirm", 200);
         assertThat(result.get("status").asString()).isEqualTo("CONFIRMED");
