@@ -25,19 +25,31 @@ final class TarWriter {
         header(name.endsWith("/") ? name : name + "/", 0, mtimeSeconds, '5', 0755);
     }
 
-    /** Writes exactly {@code size} bytes from {@code data}; fails if the stream is shorter (file shrank). */
-    void file(String name, long size, long mtimeSeconds, InputStream data) throws IOException {
+    /**
+     * Writes exactly {@code size} bytes from {@code data}. If the stream is shorter (the file shrank after its size
+     * was read), the rest is filled with zero bytes so the archive stays valid, and the result is {@code false}.
+     */
+    boolean file(String name, long size, long mtimeSeconds, InputStream data) throws IOException {
         header(name, size, mtimeSeconds, '0', 0644);
         long remaining = size;
+        boolean complete = true;
         while (remaining > 0) {
             int n = data.read(buffer, 0, (int) Math.min(buffer.length, remaining));
             if (n < 0) {
-                throw new IOException("File changed while being archived: " + name);
+                complete = false;
+                Arrays.fill(buffer, (byte) 0);
+                while (remaining > 0) {
+                    int zeros = (int) Math.min(buffer.length, remaining);
+                    out.write(buffer, 0, zeros);
+                    remaining -= zeros;
+                }
+                break;
             }
             out.write(buffer, 0, n);
             remaining -= n;
         }
         pad(size);
+        return complete;
     }
 
     void finish() throws IOException {
