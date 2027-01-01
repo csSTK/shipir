@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { LoginPage } from './LoginPage.tsx'
+import { discardOidcError } from './oidcError.ts'
 
 vi.mock('../../shared/api/client.ts', async (importActual) => ({
   ...(await importActual<typeof import('../../shared/api/client.ts')>()),
@@ -20,6 +21,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  discardOidcError()
   vi.restoreAllMocks()
   vi.resetAllMocks()
   window.history.replaceState(null, '', '/')

@@ -12,6 +12,7 @@ import { VolumesPage } from '../features/volumes/index.ts'
 import { DeploymentDetailPage, DeploymentsPage } from '../features/deployments/index.ts'
 import { NotificationsPage } from '../features/notifications/index.ts'
 import { CURRENT_USER_KEY, LoginPage, SetupPage, useCurrentUser, useLogout } from '../features/auth/index.ts'
+import { discardOidcError } from '../features/auth/oidcError.ts'
 import { AppShell } from './layout/AppShell.tsx'
 import { NotAllowedPage } from './layout/PlaceholderPages.tsx'
 import { useHostEvents } from '../shared/realtime/useHostEvents.ts'
@@ -80,6 +81,12 @@ function AuthGate() {
   useLayoutEffect(() => {
     if (settled) applyLanguage(resolveLanguage(locale))
   }, [settled, locale])
+
+  // A failed single sign-on is only worth showing until someone is signed in.
+  const signedIn = Boolean(user)
+  useEffect(() => {
+    if (signedIn) discardOidcError()
+  }, [signedIn])
 
   if (isPending) return <div aria-busy="true" />
   if (isError) return <p role="alert">{t('App.couldNotReachTheServer')}</p>

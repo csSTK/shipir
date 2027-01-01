@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../shared/api/client.ts'
 import { applyLanguage } from '../shared/i18n/index.ts'
+import { discardOidcError } from '../features/auth/oidcError.ts'
 import { App } from './App.tsx'
 import { queryClient } from './queryClient.ts'
 
@@ -29,6 +30,8 @@ beforeEach(() => queryClient.clear())
 afterEach(() => {
   cleanup()
   applyLanguage('en')
+  discardOidcError()
+  window.history.replaceState(null, '', '/')
   vi.resetAllMocks()
 })
 
@@ -83,6 +86,57 @@ describe('App language without a session', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
 
     expect(await screen.findByLabelText('Benutzername')).toBeInTheDocument()
+  })
+})
+
+describe('App sign-in error from single sign-on', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['de-DE', /Deine Gruppen geben dir keinen Zugriff/],
+    ['en-US', /Your groups do not give you access/],
+  ])('keeps the reason for a failed sign-in for a browser in %s', async (language, message) => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+    window.history.replaceState(null, '', '/?oidc_error=ROLE_DENIED')
+    route({ 'GET /auth/me': unauthorized })
+    render(<App />)
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+  })
+})
+
+describe('App sign-in error after signing in', () => {
+  it('shows no stale single sign-on error on the login page after signing in and out', async () => {
+    window.history.replaceState(null, '', '/?oidc_error=ROLE_DENIED')
+    let loggedIn = false
+    const me = { username: 'admin', role: 'ADMIN', setupRequired: false, locale: 'en' }
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /auth/oidc/config': () => ({ enabled: false }),
+      'GET /auth/password-reset': () => ({ available: false }),
+      'POST /auth/login': () => {
+        loggedIn = true
+        return me
+      },
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        loggedIn = false
+      },
+    })
+    render(<App />)
+    expect(await screen.findByText(/Your groups do not give you access/)).toBeInTheDocument()
+
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    const trigger = await screen.findByRole('button', { name: /admin/ })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText(/Your groups do not give you access/)).not.toBeInTheDocument()
   })
 })
 
