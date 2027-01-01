@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { focusManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../shared/api/client.ts'
 import { applyLanguage } from '../shared/i18n/index.ts'
@@ -390,5 +391,108 @@ describe('App setup gate', () => {
     await new Promise((r) => setTimeout(r, 50))
 
     expect(apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length).toBe(before)
+  })
+})
+
+describe('App session changed in another tab', () => {
+  const blurAndFocus = () =>
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+  afterEach(() => focusManager.setFocused(undefined))
+
+  it('shows the new user and drops the old user data when /auth/me answers another username on focus', async () => {
+    let me = { username: 'alice', role: 'ADMIN', setupRequired: false }
+    route({ 'GET /auth/me': () => me, 'GET /hosts/overview': () => [] })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    expect(screen.getByText('alice')).toBeInTheDocument()
+    queryClient.setQueryData(['ai', 'sessions'], [{ id: 'alices-chat' }])
+
+    me = { username: 'bob', role: 'VIEWER', setupRequired: false }
+    blurAndFocus()
+
+    expect(await screen.findByText('bob')).toBeInTheDocument()
+    expect(queryClient.getQueryData(['ai', 'sessions'])).toBeUndefined()
+  })
+
+  it('keeps the other queries while the same user is still signed in on focus', async () => {
+    route({ 'GET /auth/me': () => ({ username: 'alice', role: 'ADMIN', setupRequired: false }), 'GET /hosts/overview': () => [] })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    queryClient.setQueryData(['ai', 'sessions'], [{ id: 'alices-chat' }])
+    const calls = () => apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+    const before = calls()
+
+    blurAndFocus()
+    await waitFor(() => expect(calls()).toBe(before + 1))
+
+    expect(queryClient.getQueryData(['ai', 'sessions'])).toBeDefined()
+  })
+
+  it('shows the login page when the session was signed out in another tab', async () => {
+    let signedIn = true
+    route({
+      'GET /auth/me': () => (signedIn ? { username: 'alice', role: 'ADMIN', setupRequired: false } : unauthorized()),
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+
+    signedIn = false
+    blurAndFocus()
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+  })
+})
+
+describe('App failed background refetch of the current user', () => {
+  afterEach(() => focusManager.setFocused(undefined))
+
+  it.each([
+    ['a server error', () => new ApiError(500, 'boom')],
+    ['a network error', () => new TypeError('Failed to fetch')],
+  ])('keeps the signed-in app when the refetch on focus fails with %s', async (_, makeError) => {
+    let failing = false
+    route({
+      'GET /auth/me': () => {
+        if (failing) throw makeError()
+        return { username: 'alice', role: 'ADMIN', setupRequired: false }
+      },
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    const calls = () => apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+    const before = calls()
+
+    failing = true
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await waitFor(() => expect(calls()).toBe(before + 1))
+    await new Promise((r) => setTimeout(r, 50))
+
+    expect(screen.getByRole('link', { name: 'Environments' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('App failed first load of the current user', () => {
+  it.each([
+    ['a server error', () => new ApiError(500, 'boom')],
+    ['a network error', () => new TypeError('Failed to fetch')],
+  ])('shows that the server cannot be reached after %s', async (_, makeError) => {
+    route({
+      'GET /auth/me': () => {
+        throw makeError()
+      },
+    })
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
+    expect(screen.queryByRole('link', { name: 'Environments' })).not.toBeInTheDocument()
   })
 })

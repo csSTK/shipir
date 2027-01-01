@@ -77,7 +77,9 @@ function AuthGate() {
   // The user's language (or the browser's while none is chosen) applies before the first paint. Without a
   // session (login, reset, setup, after logout) it is the browser language, never the previous user's.
   const locale = user?.locale
-  const settled = !isPending && !isError
+  // A failed background refetch keeps the cached user: the error page is only for a failed first load.
+  const loadFailed = isError && user === undefined
+  const settled = !isPending && !loadFailed
   useLayoutEffect(() => {
     if (settled) applyLanguage(resolveLanguage(locale))
   }, [settled, locale])
@@ -89,7 +91,7 @@ function AuthGate() {
   }, [signedIn])
 
   if (isPending) return <div aria-busy="true" />
-  if (isError) return <p role="alert">{t('App.couldNotReachTheServer')}</p>
+  if (loadFailed) return <p role="alert">{t('App.couldNotReachTheServer')}</p>
   if (user === null) return <LoginPage />
   // setupStep is authoritative; older responses only carry setupRequired (= password step).
   const setupStep = user.setupStep ?? (user.setupRequired ? 'PASSWORD' : null)

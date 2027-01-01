@@ -52,20 +52,31 @@ function dropCachedData(queryClient: QueryClient) {
   });
 }
 
-/** Resolves to the session user, or `null` when not signed in (401). */
+/**
+ * Resolves to the session user, or `null` when not signed in (401). The session cookie is shared by all tabs of
+ * the browser, so another tab may sign out or sign in as someone else: the answer is refetched whenever the
+ * window gets focus back. If it names another user than the one on screen (or none any more), the cached data
+ * of the previous user is dropped, like on a sign-in in this tab.
+ */
 export function useCurrentUser() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: CURRENT_USER_KEY,
     queryFn: async () => {
+      const previous = queryClient.getQueryData<CurrentUser | null>(CURRENT_USER_KEY);
+      let current: CurrentUser | null;
       try {
-        return await apiFetch<CurrentUser>("/auth/me");
+        current = (await apiFetch<CurrentUser>("/auth/me")) ?? null;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) return null;
-        throw error;
+        if (error instanceof ApiError && error.status === 401) current = null;
+        else throw error;
       }
+      if (previous !== undefined && previous?.username !== current?.username) dropCachedData(queryClient);
+      return current;
     },
     retry: false,
     staleTime: Infinity,
+    refetchOnWindowFocus: "always",
   });
 }
 
