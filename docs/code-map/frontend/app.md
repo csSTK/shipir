@@ -3,7 +3,7 @@
 - frontend/src/main.tsx: entry, mounts `App`
 - frontend/src/app/{App.tsx,App.test.tsx}: root: providers, router, auth gate (login, setup; 403 SETUP_REQUIRED refetches /auth/me), route table, language, sign out
 - frontend/src/app/{providers.tsx,queryClient.ts,queryClient.test.ts}: React Query setup; a 401 from any non-auth call marks the user signed out
-- frontend/src/app/layout/{AppShell.tsx,AppShell.css,AppShell.test.tsx,Sidebar.tsx,Sidebar.css,UserMenu.tsx,UserMenu.css}: app shell: top bar, sidebar, phone drawer (Radix dialog), user menu, dock
+- frontend/src/app/layout/{AppShell.tsx,AppShell.css,AppShell.test.tsx,Sidebar.tsx,Sidebar.css,UserMenu.tsx,UserMenu.css}: app shell: top bar, sidebar, phone drawer (Radix dialog), user menu, dock; Ctrl+K ignored while a modal is open
 - frontend/src/app/layout/{EnvironmentSwitcher.tsx,EnvironmentSwitcher.css,EnvironmentSwitcher.test.tsx}: environment switcher in the top bar, grouped by first tag; switching keeps the section, not the entity
 - frontend/src/app/layout/{CommandPalette.tsx,CommandPalette.css,CommandPalette.test.tsx,useSearch.ts}: Cmd/Ctrl+K palette: navigation commands and debounced global search
 - frontend/src/app/layout/{ErrorBoundary.tsx,ErrorBoundary.css,ErrorBoundary.test.tsx}: error boundary around the routed page with Try again and Back to start

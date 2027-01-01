@@ -40,6 +40,9 @@ export function AppShell({ user, onSignOut, signingOut, children }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        // A modal (Radix Dialog, incl. the phone drawer) owns the keyboard; the palette would open dimmed behind it.
+        // The palette itself is no Radix dialog (no data-state), so Ctrl+K still closes it.
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return
         e.preventDefault()
         setPaletteOpen((open) => !open)
       }
