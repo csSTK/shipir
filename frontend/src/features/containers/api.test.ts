@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../shared/api/client.ts'
 import '../../shared/i18n/index.ts'
-import { describeActionError } from './api.ts'
+import { describeActionError, describeEditError } from './api.ts'
+
+describe('describeEditError', () => {
+  it('explains host-level settings when recreate is refused for a non-admin', () => {
+    const text = describeEditError(new ApiError(403, 'x', 'ADMIN_REQUIRED'), 'recreate')
+    expect(text).toMatch(/host-level settings/i)
+    expect(text).toMatch(/administrator/i)
+  })
+})
 
 describe('describeActionError', () => {
   it('explains that only an administrator may start a container that mounts from the server', () => {
