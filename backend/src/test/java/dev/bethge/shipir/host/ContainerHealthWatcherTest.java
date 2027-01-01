@@ -316,6 +316,33 @@ class ContainerHealthWatcherTest {
     }
 
     @Test
+    void aDieReplayedAfterAReconnectIsReportedOnce() {
+        watcher.sync();
+        await().atMost(5, SECONDS).until(() -> fake.opened.size() == 1);
+        fake.ends.get(0).accept(null);
+        await().atMost(5, SECONDS).until(() -> fake.opened.size() == 2);
+        assertThat(fake.sinces.get(1)).isEmpty();
+        fake.opened.get(1).accept(container("die", "c1", null, 1)); // replayed from the gap
+        assertThat(published).singleElement().isInstanceOfSatisfying(ContainerProblemEvent.class,
+                e -> assertThat(e.kind()).isEqualTo(ContainerProblemEvent.Kind.CRASHED));
+        watcher.shutdown();
+    }
+
+    @Test
+    void aDieDeliveredBeforeTheDropIsNotReportedAgainWhenReplayed() {
+        watcher.sync();
+        await().atMost(5, SECONDS).until(() -> fake.opened.size() == 1);
+        fake.opened.get(0).accept(container("die", "c1", null, 1));
+        assertThat(published).hasSize(1);
+        fake.ends.get(0).accept(null);
+        await().atMost(5, SECONDS).until(() -> fake.opened.size() == 2);
+        assertThat(fake.sinces.get(1)).contains(T0);
+        fake.opened.get(1).accept(container("die", "c1", null, 1));
+        assertThat(published).hasSize(1);
+        watcher.shutdown();
+    }
+
+    @Test
     void deletedHostWorkerIsStopped() {
         watcher.sync();
         await().atMost(5, SECONDS).until(() -> fake.opened.size() == 1);
@@ -328,6 +355,7 @@ class ContainerHealthWatcherTest {
         final List<Consumer<DockerEventDto>> opened = new CopyOnWriteArrayList<>();
         final List<Consumer<Throwable>> ends = new CopyOnWriteArrayList<>();
         final java.util.concurrent.atomic.AtomicInteger closed = new java.util.concurrent.atomic.AtomicInteger();
+        final List<java.util.Optional<java.time.Instant>> sinces = new CopyOnWriteArrayList<>();
         volatile int failFirst;
 
         @Override
@@ -336,8 +364,15 @@ class ContainerHealthWatcherTest {
         }
 
         @Override
-        public synchronized Closeable stream(UUID hostId, DockerEndpoint endpoint, Consumer<DockerEventDto> onEvent,
-                                             Consumer<Throwable> onEnd) {
+        public Closeable stream(UUID hostId, DockerEndpoint endpoint, Consumer<DockerEventDto> onEvent,
+                                Consumer<Throwable> onEnd) {
+            return stream(hostId, endpoint, null, onEvent, onEnd);
+        }
+
+        @Override
+        public synchronized Closeable stream(UUID hostId, DockerEndpoint endpoint, java.time.Instant since,
+                                             Consumer<DockerEventDto> onEvent, Consumer<Throwable> onEnd) {
+            sinces.add(java.util.Optional.ofNullable(since));
             if (failFirst-- > 0) {
                 throw new DockerConnectionException(DockerErrorCode.UNREACHABLE, "down", null);
             }

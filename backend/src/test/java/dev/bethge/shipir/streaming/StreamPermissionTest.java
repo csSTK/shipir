@@ -193,7 +193,7 @@ class StreamPermissionTest {
         when(logService.follow(any(), any(dev.bethge.shipir.docker.DockerEndpoint.class), any(), anyInt(), anyBoolean(), any(), any()))
                 .thenReturn(() -> {
                 });
-        when(eventService.stream(any(), any(dev.bethge.shipir.docker.DockerEndpoint.class), any(), any()))
+        when(eventService.stream(any(), any(dev.bethge.shipir.docker.DockerEndpoint.class), any(), any(), any()))
                 .thenReturn(() -> {
                 });
         jdbc.update("INSERT INTO permissions (user_id, host_id, level) VALUES (?, ?, 'VIEW')", userId, hostId);

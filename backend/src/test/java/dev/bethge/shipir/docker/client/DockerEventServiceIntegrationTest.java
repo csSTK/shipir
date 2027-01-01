@@ -88,4 +88,19 @@ class DockerEventServiceIntegrationTest {
         assertThat(events).filteredOn(e -> id.equals(e.id())).isEmpty();
         assertThat(ends).hasSize(1);
     }
+
+    @Test
+    void streamOpenedWithSinceReceivesADieThatHappenedBefore() throws Exception {
+        java.time.Instant before = java.time.Instant.now().minusSeconds(30);
+        id = docker.createContainerCmd(IMAGE).withCmd("sh", "-c", "exit 3").exec().getId();
+        docker.startContainerCmd(id).exec();
+        docker.waitContainerCmd(id).start().awaitStatusCode(30, java.util.concurrent.TimeUnit.SECONDS);
+
+        List<DockerEventDto> events = new CopyOnWriteArrayList<>();
+        try (Closeable handle = service.stream(hostId, endpoint, before, events::add, e -> { })) {
+            await().atMost(15, java.util.concurrent.TimeUnit.SECONDS).untilAsserted(() ->
+                    assertThat(events).filteredOn(e -> id.equals(e.id()) && "die".equals(e.action()))
+                            .singleElement().satisfies(e -> assertThat(e.exitCode()).isEqualTo(3)));
+        }
+    }
 }
