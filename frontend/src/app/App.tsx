@@ -1,3 +1,4 @@
+import { WifiOff } from 'lucide-react'
 import { BrowserRouter, Navigate, Route, Routes, useMatch, useParams } from 'react-router-dom'
 import { EnvironmentDashboard, EnvironmentsOverview } from '../features/hosts/index.ts'
 import { AccountPage } from '../features/account/index.ts'
@@ -22,6 +23,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { applyLanguage, resolveLanguage } from '../shared/i18n/index.ts'
 import { ApiError } from '../shared/api/client.ts'
+import { Button } from '../shared/ui/index.ts'
+import './LoadFailedPage.css'
 
 /** Subscribes to docker events of the environment in the URL; leaving `/environments/:id/*` unsubscribes. */
 function HostEventsBridge() {
@@ -70,9 +73,32 @@ function SetupRequiredWatcher() {
   return null
 }
 
-function AuthGate() {
+/** Shown when the first load of the current user fails (server restarting, network down). Try again refetches it. */
+function LoadFailedPage({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }) {
   const { t } = useTranslation('app')
-  const { data: user, isPending, isError } = useCurrentUser()
+  // The live region covers only the text: a retry must not re-announce the button.
+  return (
+    <div className="load-failed">
+      <div className="load-failed__body">
+        <span className="load-failed__icon">
+          <WifiOff size={20} strokeWidth={1.75} aria-hidden="true" />
+        </span>
+        <div role="alert">
+          <p className="load-failed__title">{t('App.couldNotReachTheServer')}</p>
+          <p className="load-failed__desc">{t('App.couldNotReachTheServerDescription')}</p>
+        </div>
+        <div className="load-failed__action">
+          <Button variant="primary" loading={retrying} onClick={onRetry}>
+            {t('App.tryAgain')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AuthGate() {
+  const { data: user, isPending, isError, refetch, isFetching } = useCurrentUser()
   const logout = useLogout()
   // The user's language (or the browser's while none is chosen) applies before the first paint. Without a
   // session (login, reset, setup, after logout) it is the browser language, never the previous user's.
@@ -91,7 +117,7 @@ function AuthGate() {
   }, [signedIn])
 
   if (isPending) return <div aria-busy="true" />
-  if (loadFailed) return <p role="alert">{t('App.couldNotReachTheServer')}</p>
+  if (loadFailed) return <LoadFailedPage onRetry={() => void refetch()} retrying={isFetching} />
   if (user === null) return <LoginPage />
   // setupStep is authoritative; older responses only carry setupRequired (= password step).
   const setupStep = user.setupStep ?? (user.setupRequired ? 'PASSWORD' : null)

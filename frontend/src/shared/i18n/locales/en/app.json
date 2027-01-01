@@ -1,5 +1,7 @@
 {
   "App.couldNotReachTheServer": "Could not reach the server.",
+  "App.couldNotReachTheServerDescription": "Check your connection, or wait a moment if the server is restarting, then try again.",
+  "App.tryAgain": "Try again",
   "AppShell.navigation": "Navigation",
   "AppShell.shipir": "Shipir",
   "AppShell.search": "Search",

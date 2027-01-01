@@ -495,4 +495,37 @@ describe('App failed first load of the current user', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
     expect(screen.queryByRole('link', { name: 'Environments' })).not.toBeInTheDocument()
   })
+
+  it('offers Try again on a 502 from the server', async () => {
+    route({
+      'GET /auth/me': () => {
+        throw new ApiError(502, 'bad gateway')
+      },
+    })
+    render(<App />)
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(retry).toBeInTheDocument()
+    // Only the text is announced; a retry must not re-announce the button.
+    expect(screen.getByRole('alert')).not.toContainElement(retry)
+  })
+
+  it('shows the app after Try again reaches the server', async () => {
+    let attempts = 0
+    route({
+      'GET /auth/me': () => {
+        attempts += 1
+        if (attempts === 1) throw new ApiError(502, 'bad gateway')
+        return { username: 'admin', role: 'ADMIN', setupRequired: false }
+      },
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByRole('link', { name: 'Environments' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(attempts).toBe(2)
+  })
 })
