@@ -79,6 +79,15 @@
   box-shadow: var(--shadow-focus);
 }
 
+/* One line is always reserved, so the composer does not move when the hint appears. */
+.chat-connection {
+  margin: 0;
+  padding: 0 var(--space-3);
+  min-height: calc(var(--text-small-size) * var(--text-small-leading));
+  font-size: var(--text-small-size);
+  line-height: var(--text-small-leading);
+}
+
 .chat-thinking {
   margin: 0;
   display: inline-flex;

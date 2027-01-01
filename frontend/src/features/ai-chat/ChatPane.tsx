@@ -109,9 +109,31 @@ function Header({ session }: { session: ChatSession }) {
   )
 }
 
+const CONNECTING_AFTER_MS = 1500
+const NO_CONNECTION_AFTER_MS = 5000
+
+/** Why Send is disabled while the live connection is down: silent at first (a normal open connects within a moment), then "Connecting…", then the usual cause (a proxy that drops WebSocket upgrades). */
+function useConnectionHint(offline: boolean): string | null {
+  const { t } = useTranslation('ai-chat')
+  const [phase, setPhase] = useState<'quiet' | 'connecting' | 'stalled'>('quiet')
+  useEffect(() => {
+    if (!offline) return
+    const connecting = setTimeout(() => setPhase('connecting'), CONNECTING_AFTER_MS)
+    const stalled = setTimeout(() => setPhase('stalled'), NO_CONNECTION_AFTER_MS)
+    return () => {
+      clearTimeout(connecting)
+      clearTimeout(stalled)
+      setPhase('quiet')
+    }
+  }, [offline])
+  if (!offline || phase === 'quiet') return null
+  return phase === 'connecting' ? t('ChatPane.connecting') : t('ChatPane.noLiveConnection')
+}
+
 /** One open chat: header, history, live stream and composer. Mount with `key={sessionId}`. `compact` (the dock) drops the header, its title and actions live on the full page. */
 export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: string; isAdmin: boolean; compact?: boolean }) {
   const inputId = useId()
+  const hintId = useId()
   const { t } = useTranslation('ai-chat')
   const detail = useChatSession(sessionId)
   const refresh = useRefreshSession(sessionId)
@@ -125,6 +147,8 @@ export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: s
     return view(sessionId)
   }, [sessionId, open, view])
   const stream = dock.sessionId === sessionId ? dock.stream : IDLE_STREAM
+  const offline = stream.connection !== 'connected'
+  const connectionHint = useConnectionHint(offline)
   const viewing = useViewContext()
   // Removing the chip drops the context for the next message only; it is keyed to the page so another page shows it again.
   const [dismissed, setDismissed] = useState<string | null>(null)
@@ -156,7 +180,8 @@ export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: s
 
   const { session, messages } = detail.data
   const hasPending = messages.some((m) => m.status === 'PENDING')
-  const blocked = stream.running || hasPending || stream.connection !== 'connected'
+  // Only Send waits for the live connection; the field stays usable so a draft can be typed meanwhile.
+  const blocked = stream.running || hasPending || offline
 
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -235,6 +260,10 @@ export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: s
         </div>
       )}
       {showChip && viewing.label && <ViewContextChip label={viewing.label} onRemove={() => setDismissed(viewKey)} />}
+      {/* Always mounted with a reserved line, so the live region is announced and the composer does not jump. */}
+      <p id={hintId} role="status" className="chat-muted chat-connection">
+        {connectionHint}
+      </p>
       <form className="chat-composer" onSubmit={submit}>
         <label className="visually-hidden" htmlFor={inputId}>
           {t('ChatPane.message')}
@@ -243,7 +272,7 @@ export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: s
           id={inputId}
           rows={2}
           value={draft}
-          disabled={blocked}
+          disabled={stream.running || hasPending}
           placeholder={hasPending ? t('ChatPane.confirmOrRejectTheAction') : t('ChatPane.askAboutYourEnvironmentsOr')}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -253,7 +282,7 @@ export function ChatPane({ sessionId, isAdmin, compact = false }: { sessionId: s
             }
           }}
         />
-        <Button type="submit" variant="primary" disabled={blocked || draft.trim() === ''}>
+        <Button type="submit" variant="primary" disabled={blocked || draft.trim() === ''} aria-describedby={connectionHint ? hintId : undefined}>
           <Send size={16} strokeWidth={1.75} aria-hidden="true" />
           {t('ChatPane.send')}
         </Button>

@@ -37,6 +37,8 @@
   "ChatPane.confirmOrRejectTheAction": "Bestätige oder lehne die Aktion oben ab, um fortzufahren",
   "ChatPane.askAboutYourEnvironmentsOr": "Frage nach deinen Umgebungen oder Deployments",
   "ChatPane.send": "Senden",
+  "ChatPane.connecting": "Verbindung wird aufgebaut…",
+  "ChatPane.noLiveConnection": "Keine Live-Verbindung. Prüfe, ob der Reverse-Proxy WebSockets weiterleitet.",
   "ChatPane.theAssistantIsStillReplying": "Der Assistent antwortet noch. Warte, bis er fertig ist.",
   "ChatPane.confirmOrRejectThePending": "Bestätige oder lehne zuerst die ausstehende Aktion ab.",
   "ChatPane.couldNotSendTheMessage": "Die Nachricht konnte nicht gesendet werden. Versuche es erneut.",
