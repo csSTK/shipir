@@ -13,7 +13,7 @@ Repo root: README, docker compose files, scripts/, config and top-level docs.
 - docker-compose.demo.yml: throwaway demo stack with seed data and public demo passwords, not for real use; frontend port on 127.0.0.1 unless SHIPIR_BIND
 - .env.example: documents the `.env` variables: `DB_*`, initial admin password, `DOCKER_GID`, encryption key, image tag and port, exec and OIDC options (`.env` is gitignored)
 - renovate.json: Renovate dependency update config; postgres stays on major 16, compose and buildx update separately
-- .gitignore: repo-wide ignore rules (env file, build output, local tooling state)
+- .gitignore: repo-wide ignore rules (env file, build output, local tooling state, visual-test pnpm store)
 - scripts/{backup.sh,restore.sh,backup-restore.test.sh}: hosting backup (DB dump plus stacks and volume-backups volumes), restore into an empty setup, shell test with stubbed tools
 - scripts/demo-compose.test.sh: shell test that every demo compose port binds to 127.0.0.1 by default (docker compose config, else parses the file)
 - scripts/ci/{affected-backend-tests.sh,affected-backend-tests.test.sh}: picks the backend -Dtest patterns for a diff (changed packages, importers, architecture, FULL/NONE) plus its test

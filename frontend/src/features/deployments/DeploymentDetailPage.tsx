@@ -281,7 +281,7 @@ function DeploymentDetail({ hostId, deploymentId }: { hostId: string; deployment
         }
         actions={
           canWrite ? (
-            <div className="sd-actions">
+            <div className="sd-actions sd-actions--header">
               <Button variant="primary" onClick={onDeployClick}
                 disabled={busy || versions.isPending || contentEditing}
                 title={contentEditing ? t('DeploymentDetailPage.saveOrCancelEditsFirst') : undefined}

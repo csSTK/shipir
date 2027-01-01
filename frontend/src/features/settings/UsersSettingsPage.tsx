@@ -358,7 +358,10 @@ export function UsersSettingsPage({ currentUsername }: { currentUsername: string
     {
       id: 'password',
       header: t('UsersSettingsPage.password'),
+      // The pending badge must not be clipped; `fit` widens the column for a wider system font.
       defaultWidth: 220,
+      minWidth: 220,
+      fit: true,
       render: (u) =>
         u.passwordChangedAt ? (
           <span className="settings__muted">{t('UsersSettingsPage.passwordChangedDate', { date: formatDate(u.passwordChangedAt) })}</span>
