@@ -13,6 +13,7 @@ import {
   type CurrentUser,
 } from '../auth/index.ts'
 import { fieldError } from '../auth/fieldError.ts'
+import { throttleMessage } from '../auth/throttleErrors.ts'
 import { checkPassword, isPasswordValid, violationMessage } from '../auth/passwordPolicy.ts'
 import {
   NOTIFICATION_TYPE_LABELS,
@@ -28,6 +29,8 @@ import { SUPPORTED_LANGUAGES } from '../../shared/i18n/index.ts'
 import './AccountPage.css'
 
 function passwordErrors(error: unknown): string[] {
+  const throttled = throttleMessage(error)
+  if (throttled) return [throttled]
   if (error instanceof ApiError && error.status === 400) {
     if (error.code === 'INVALID_CURRENT_PASSWORD') return [i18n.t('account:AccountPage.theCurrentPasswordIsIncorrect')]
     if (error.code === 'PASSWORD_POLICY') {

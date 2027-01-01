@@ -173,6 +173,16 @@ describe('TokensSection', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/expiry/i)
   })
 
+  it('says the limit is reached and a token can be revoked on TOKEN_LIMIT_REACHED', async () => {
+    serve({ 'POST /account/tokens': () => new ApiError(409, 'x', 'TOKEN_LIMIT_REACHED') })
+    renderSection()
+    const dialog = await openCreate()
+    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'x' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await confirmStepUp()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/limit.*revoke/i)
+  })
+
   it('revokes a token after confirming', async () => {
     serve()
     renderSection()

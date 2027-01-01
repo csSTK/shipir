@@ -7,6 +7,7 @@ import { AuthBrand } from './AuthBrand.tsx'
 import { TwoFactorEnrollment } from './TwoFactorEnrollment.tsx'
 import { CURRENT_USER_KEY, useChangePassword, type SetupStep } from './api.ts'
 import { fieldError } from './fieldError.ts'
+import { throttleMessage } from './throttleErrors.ts'
 import { checkPassword, isPasswordValid, violationMessage } from './passwordPolicy.ts'
 import { useTranslation } from 'react-i18next'
 import { Check, Circle } from 'lucide-react'
@@ -15,6 +16,8 @@ import './LoginPage.css'
 import './SetupPage.css'
 
 function errorMessages(error: unknown): string[] {
+  const throttled = throttleMessage(error)
+  if (throttled) return [throttled]
   if (error instanceof ApiError && error.status === 400) {
     if (error.code === 'INVALID_CURRENT_PASSWORD') return [i18n.t('auth:SetupPage.theCurrentPasswordIsIncorrect')]
     if (error.code === 'PASSWORD_POLICY') {
