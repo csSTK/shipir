@@ -113,6 +113,7 @@
   "PruneDialog.cleanupFinishedAboutSizeReclaimed": "Cleanup finished. About <strong>{{size}}</strong> reclaimed (estimate).",
   "PruneDialog.removedLabelRemoved": "{{removed}} {{label}} removed",
   "PruneDialog.skippedSkipped": ", {{skipped}} skipped",
+  "PruneDialog.timedOut": "{{timedOut}} did not finish in time; Docker may still remove them",
   "PruneDialog.remove": "Remove",
   "PruneDialog.stoppedContainers": "Stopped containers",
   "PruneDialog.images": "Images",

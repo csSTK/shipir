@@ -38,6 +38,8 @@ export interface PruneRequest {
 interface PruneCounts {
   removed: number
   skipped: number
+  /** Docker did not answer in time: the outcome is unknown and the item may still be removed. */
+  timedOut: number
   reclaimedBytes: number
 }
 
