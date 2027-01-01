@@ -82,7 +82,8 @@ public class RegistryCredentialService {
         }
     }
 
-    @Auditable(action = "REGISTRY_CREDENTIAL_UPDATE", targetType = "REGISTRY_CREDENTIAL", targetId = "#id")
+    @Auditable(action = "REGISTRY_CREDENTIAL_UPDATE", targetType = "REGISTRY_CREDENTIAL", targetId = "#id",
+            before = "hostOf(#id)", details = "{'oldHost': #before, 'newHost': #result?.registryHost()}")
     @Transactional
     RegistryCredentialResponse update(UUID id, RegistryCredentialRequest request) {
         RegistryCredential c = find(id);
@@ -110,6 +111,14 @@ public class RegistryCredentialService {
             throw conflict(request.name(), host);
         }
         return toResponse(c);
+    }
+
+    /**
+     * Audit helper: the host a credential is bound to right now (null if unknown). Hosts are not secrets. Update
+     * always records old and new host, also when unchanged, so a repointed credential is visible in the audit log.
+     */
+    public String hostOf(UUID id) {
+        return credentials.findById(id).map(RegistryCredential::getRegistryHost).orElse(null);
     }
 
     @Auditable(action = "REGISTRY_CREDENTIAL_DELETE", targetType = "REGISTRY_CREDENTIAL", targetId = "#id")
