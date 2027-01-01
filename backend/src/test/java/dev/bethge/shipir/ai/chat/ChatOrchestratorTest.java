@@ -96,6 +96,10 @@ class ChatOrchestratorTest {
             script.add(m -> new LlmResponse("", List.of(new LlmToolCall(id, name, args))));
         }
 
+        void calls(String name, String... ids) {
+            script.add(m -> new LlmResponse("", java.util.Arrays.stream(ids).map(id -> new LlmToolCall(id, name, "{}")).toList()));
+        }
+
         void fail(LlmException.Code code) {
             script.add(m -> {
                 throw new LlmException(code, "boom");
@@ -1243,6 +1247,40 @@ class ChatOrchestratorTest {
         assertThat(msgs).filteredOn(m -> "TOOL".equals(m.get("role").asString()))
                 .extracting(m -> m.get("content").asString())
                 .allSatisfy(c -> assertThat(c).contains("Chat host").isNotEqualTo(ChatOrchestrator.OMITTED_TOOL_RESULT));
+    }
+
+    @Test
+    void resultsOfTheCurrentStepAreNeverStubbedEvenBeyondTheLimit() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        llm.calls("list_hosts", "call-1", "call-2", "call-3");
+        llm.answer("Compared.");
+        say(l, id, "Compare my environments");
+
+        List<LlmMessage> toolMessages = llm.conversations.getLast().stream()
+                .filter(m -> m.role() == LlmMessage.Role.TOOL).toList();
+        assertThat(toolMessages).extracting(LlmMessage::toolCallId).containsExactly("call-1", "call-2", "call-3");
+        assertThat(toolMessages).extracting(LlmMessage::content)
+                .allSatisfy(c -> assertThat(c).contains("Chat host"));
+    }
+
+    @Test
+    void earlierStepsBeyondTheLimitStayStubbedWhenTheCurrentStepHasManyResults() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        llm.call("call-1", "list_hosts", "{}");
+        llm.answer("Done one.");
+        say(l, id, "First question");
+        llm.calls("list_hosts", "call-2", "call-3", "call-4");
+        llm.answer("Done two.");
+        say(l, id, "Second question");
+
+        List<LlmMessage> toolMessages = llm.conversations.getLast().stream()
+                .filter(m -> m.role() == LlmMessage.Role.TOOL).toList();
+        assertThat(toolMessages).extracting(LlmMessage::toolCallId).containsExactly("call-1", "call-2", "call-3", "call-4");
+        assertThat(toolMessages.get(0).content()).isEqualTo(ChatOrchestrator.OMITTED_TOOL_RESULT);
+        assertThat(toolMessages.subList(1, 4)).extracting(LlmMessage::content)
+                .allSatisfy(c -> assertThat(c).contains("Chat host"));
     }
 
     @Test

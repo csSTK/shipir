@@ -513,7 +513,7 @@ public class ChatOrchestrator {
     /**
      * Stored history as the model sees it: the newest messages within the count and character budget (see
      * {@link #historyStart}). Tool results older than the newest {@code fullToolResults} are replaced by a stub to save
-     * tokens; the message stays in place so every tool call keeps its result. The other tool results are wrapped as
+     * tokens, except the results after the newest assistant message, which the model has not read yet; the message stays in place so every tool call keeps its result. The other tool results are wrapped as
      * untrusted data.
      */
     private List<LlmMessage> llmHistory(UUID sessionId) {
@@ -521,7 +521,11 @@ public class ChatOrchestrator {
         int start = historyStart(all);
         List<ChatMessage> history = all.subList(start, all.size());
         long toolResults = history.stream().filter(m -> m.getRole() == ChatRole.TOOL).count();
-        long stubbed = Math.max(0, toolResults - Math.max(0, properties.fullToolResults()));
+        long unanswered = 0;
+        for (int i = history.size() - 1; i >= 0 && history.get(i).getRole() == ChatRole.TOOL; i--) {
+            unanswered++;
+        }
+        long stubbed = Math.max(0, toolResults - Math.max(unanswered, Math.max(0, properties.fullToolResults())));
         List<LlmMessage> out = new ArrayList<>();
         String system = start > 0 ? SYSTEM_PROMPT + TRUNCATED_NOTE : SYSTEM_PROMPT;
         String view = viewBlocks.get(sessionId);
