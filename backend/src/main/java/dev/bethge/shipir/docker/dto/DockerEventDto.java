@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * One Docker daemon event about a container, image, network or volume. {@code action} is Docker's action
  * (start, die, create, destroy, pull, ...), {@code id} the object id, {@code name} its name attribute when
- * Docker sends one, {@code composeProject} the {@code com.docker.compose.project} label (containers,
+ * Docker sends one, {@code time} the daemon time of the event (null when the daemon sends no time), {@code composeProject} the {@code com.docker.compose.project} label (containers,
  * networks, volumes created by Compose), both null when absent. {@code exitCode} is the process exit code of a container {@code die} event, else null. {@code signal} is the signal number of a container {@code kill} event (as Docker sends it, e.g. "15"), else null. {@code role} is the value of the {@link OneShotSpec#ROLE_LABEL}
  * label: set on Shipir's own one-shot helper containers (e.g. the vulnerability scanner), null on everything else; it is a label an image can set, so check {@code image} (the
  * attribute Docker sends for container events) before trusting it.
