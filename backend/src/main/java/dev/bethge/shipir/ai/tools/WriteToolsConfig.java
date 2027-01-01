@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import static dev.bethge.shipir.ai.tools.ToolSchemas.UUID_PROP;
 import static dev.bethge.shipir.ai.tools.ToolSchemas.deploymentSchema;
@@ -49,9 +50,13 @@ class WriteToolsConfig {
     private static final Map<String, Object> OK = Map.of("status", "ok");
 
     private final ObjectMapper mapper;
+    private final TargetResolver targets;
+    private final int maxResultChars;
 
-    WriteToolsConfig(ObjectMapper mapper) {
+    WriteToolsConfig(ObjectMapper mapper, TargetResolver targets, AiToolProperties properties) {
         this.mapper = mapper;
+        this.targets = targets;
+        this.maxResultChars = properties.maxResultChars();
     }
 
     // ---- deployments (ADMIN and OPERATOR) ----
@@ -59,26 +64,26 @@ class WriteToolsConfig {
     @Bean
     AiTool deployDeploymentTool(DeploymentRunService deployments) {
         return write("run_deployment", "Deploy the current draft of a managed deployment (async, returns run id).",
-                deploymentSchema(), Role.OPERATOR, (a, c) -> deployments.deploy(uuid(a, "hostId"), uuid(a, "deploymentId"), c.username()));
+                deploymentSchema(), Role.OPERATOR, targets::deployment, (a, c) -> deployments.deploy(uuid(a, "hostId"), uuid(a, "deploymentId"), c.username()));
     }
 
     @Bean
     AiTool stopDeploymentTool(DeploymentRunService deployments) {
         return write("stop_deployment", "Stop a managed deployment.",
-                deploymentSchema(), Role.OPERATOR, (a, c) -> deployments.stop(uuid(a, "hostId"), uuid(a, "deploymentId")));
+                deploymentSchema(), Role.OPERATOR, targets::deployment, (a, c) -> deployments.stop(uuid(a, "hostId"), uuid(a, "deploymentId")));
     }
 
     @Bean
     AiTool rollbackDeploymentTool(DeploymentRunService deployments) {
         return write("rollback_deployment", "Redeploy an earlier version (see list_deployment_versions). Async.",
                 schema(Map.of("hostId", UUID_PROP, "deploymentId", UUID_PROP, "versionId", UUID_PROP), "hostId", "deploymentId", "versionId"),
-                Role.OPERATOR, (a, c) -> deployments.rollback(uuid(a, "hostId"), uuid(a, "deploymentId"), uuid(a, "versionId"), c.username()));
+                Role.OPERATOR, targets::version, (a, c) -> deployments.rollback(uuid(a, "hostId"), uuid(a, "deploymentId"), uuid(a, "versionId"), c.username()));
     }
 
     @Bean
     AiTool gitRedeployDeploymentTool(DeploymentRunService deployments) {
         return write("git_redeploy_deployment", "Pull the latest commit of a Git deployment and redeploy. Async. Not for ADMINs.",
-                deploymentSchema(), Role.OPERATOR, (a, c) -> {
+                deploymentSchema(), Role.OPERATOR, targets::deployment, (a, c) -> {
                     try {
                         return deployments.gitRedeploy(uuid(a, "hostId"), uuid(a, "deploymentId"), c.username());
                     } catch (DeploymentException e) {
@@ -107,7 +112,7 @@ class WriteToolsConfig {
                 "description", "Id from list_git_credentials, private repos only."));
         props.put("env", Map.of("type", "string", "description", ENV_DESCRIPTION));
         return write("create_deployment", "Create a managed deployment from YAML or a Git repo (name: a-z, 0-9, -, _; GIT needs repoUrl, ref, composePath). Not deployed; use run_deployment.",
-                schema(props, "hostId", "name"), Role.OPERATOR, (a, c) -> deployments.create(uuid(a, "hostId"),
+                schema(props, "hostId", "name"), Role.OPERATOR, a -> TargetResolver.withVariables(a, targets.host(a)), (a, c) -> deployments.create(uuid(a, "hostId"),
                         new DeploymentCreateRequest((String) a.get("name"), (String) a.get("yaml"), env(a),
                                 "GIT".equals(a.get("source")) ? DeploymentSource.GIT : DeploymentSource.FILE,
                                 (String) a.get("repoUrl"), (String) a.get("ref"), (String) a.get("composePath"),
@@ -122,14 +127,31 @@ class WriteToolsConfig {
         props.put("yaml", Map.of("type", "string"));
         props.put("env", Map.of("type", "string", "description", ENV_DESCRIPTION + " Omit to keep."));
         return write("update_deployment", "Save new Compose YAML as a draft; run_deployment applies it.",
-                schema(props, "hostId", "deploymentId", "yaml"), Role.OPERATOR, (a, c) -> deployments.update(uuid(a, "hostId"),
+                schema(props, "hostId", "deploymentId", "yaml"), Role.OPERATOR, a -> TargetResolver.withVariables(a, updatableTargets(deployments, a)), (a, c) -> deployments.update(uuid(a, "hostId"),
                         uuid(a, "deploymentId"), new DeploymentUpdateRequest((String) a.get("yaml"), env(a)), c.username()));
+    }
+
+    /**
+     * update_deployment replaces the whole file. The model reads the current one through get_managed_deployment, whose
+     * result is cut at {@code maxResultChars}; a file it could not read completely would come back without the unseen
+     * services. So such an update is refused while proposing (no card) and the user edits the file in the UI.
+     * Paging the YAML was the alternative; refusing is the smaller change and never lets a partial file through.
+     */
+    private Map<String, String> updatableTargets(DeploymentService deployments, Map<String, Object> args) {
+        Map<String, String> named = targets.deployment(args);
+        var current = deployments.get(uuid(args, "hostId"), uuid(args, "deploymentId"));
+        if (mapper.writeValueAsString(current).length() > maxResultChars) {
+            throw new ToolArgumentException("The current Compose file is too large for the assistant to read completely "
+                    + "(get_managed_deployment is cut at " + maxResultChars + " characters), so it cannot be replaced safely. "
+                    + "Tell the user to edit this deployment's YAML in the Shipir UI.");
+        }
+        return named;
     }
 
     @Bean
     AiTool deleteDeploymentTool(DeploymentService deployments) {
         return write("delete_deployment", "Delete a managed deployment (compose down) and its history.",
-                deploymentSchema(), Role.OPERATOR, (a, c) -> {
+                deploymentSchema(), Role.OPERATOR, targets::deployment, (a, c) -> {
                     deployments.delete(uuid(a, "hostId"), uuid(a, "deploymentId"));
                     return OK;
                 });
@@ -143,7 +165,7 @@ class WriteToolsConfig {
         props.put("enabled", Map.of("type", "boolean"));
         props.put("intervalSeconds", Map.of("type", "integer", "minimum", 60));
         return write("set_auto_update", "Set auto-redeploy for a Git deployment.",
-                schema(props, "hostId", "deploymentId", "enabled"), Role.OPERATOR, (a, c) -> deployments.configureAutoUpdate(
+                schema(props, "hostId", "deploymentId", "enabled"), Role.OPERATOR, targets::deployment, (a, c) -> deployments.configureAutoUpdate(
                         uuid(a, "hostId"), uuid(a, "deploymentId"), new AutoUpdateRequest((Boolean) a.get("enabled"),
                                 a.get("intervalSeconds") instanceof Number n ? n.intValue() : null)));
     }
@@ -156,7 +178,7 @@ class WriteToolsConfig {
         props.put("service", Map.of("type", "string"));
         props.put("action", Map.of("type", "string", "enum", List.of("restart", "pull", "up")));
         return write("service_action", "Restart, pull or up one service (names: list_deployment_services). Async.",
-                schema(props, "hostId", "deploymentId", "service", "action"), Role.OPERATOR, (a, c) -> {
+                schema(props, "hostId", "deploymentId", "service", "action"), Role.OPERATOR, targets::deployment, (a, c) -> {
                     UUID host = uuid(a, "hostId");
                     UUID id = uuid(a, "deploymentId");
                     String service = (String) a.get("service");
@@ -175,7 +197,7 @@ class WriteToolsConfig {
         props.put("deploymentId", UUID_PROP);
         props.put("profiles", Map.of("type", "array", "items", Map.of("type", "string"), "maxItems", 50));
         return write("set_deployment_profiles", "Set Compose profiles ([] = none) for the next runs.",
-                schema(props, "hostId", "deploymentId", "profiles"), Role.OPERATOR, (a, c) -> deployments.configureProfiles(
+                schema(props, "hostId", "deploymentId", "profiles"), Role.OPERATOR, targets::deployment, (a, c) -> deployments.configureProfiles(
                         uuid(a, "hostId"), uuid(a, "deploymentId"), new ProfilesRequest(stringList(a.get("profiles")))));
     }
 
@@ -208,13 +230,13 @@ class WriteToolsConfig {
     AiTool renameHostTool(HostService hosts) {
         return write("rename_host", "Rename an environment.",
                 schema(Map.of("hostId", UUID_PROP, "name", Map.of("type", "string")), "hostId", "name"),
-                Role.ADMIN, (a, c) -> hosts.rename(uuid(a, "hostId"), (String) a.get("name")));
+                Role.ADMIN, targets::host, (a, c) -> hosts.rename(uuid(a, "hostId"), (String) a.get("name")));
     }
 
     @Bean
     AiTool deleteHostTool(HostService hosts) {
         return write("delete_host", "Delete an environment and its deployment records (host containers untouched).",
-                hostSchema(), Role.ADMIN, (a, c) -> {
+                hostSchema(), Role.ADMIN, targets::host, (a, c) -> {
                     hosts.delete(uuid(a, "hostId"), false);
                     return OK;
                 });
@@ -223,7 +245,7 @@ class WriteToolsConfig {
     @Bean
     AiTool setWebhookEnabledTool(WebhookService webhooks) {
         return write("set_webhook_enabled", "Enable or disable a webhook (URL cannot be changed here).",
-                schema(Map.of("webhookId", UUID_PROP, "enabled", Map.of("type", "boolean")), "webhookId", "enabled"), Role.ADMIN, (a, c) -> {
+                schema(Map.of("webhookId", UUID_PROP, "enabled", Map.of("type", "boolean")), "webhookId", "enabled"), Role.ADMIN, targets::webhook, (a, c) -> {
                     UUID id = uuid(a, "webhookId");
                     WebhookResponse current = webhooks.list().stream().filter(w -> w.id().equals(id)).findFirst()
                             .orElseThrow(() -> new ToolArgumentException("No such webhook"));
@@ -235,7 +257,7 @@ class WriteToolsConfig {
     @Bean
     AiTool deleteWebhookTool(WebhookService webhooks) {
         return write("delete_webhook", "Delete a notification webhook.",
-                schema(Map.of("webhookId", UUID_PROP), "webhookId"), Role.ADMIN, (a, c) -> {
+                schema(Map.of("webhookId", UUID_PROP), "webhookId"), Role.ADMIN, targets::webhook, (a, c) -> {
                     webhooks.delete(uuid(a, "webhookId"));
                     return OK;
                 });
@@ -244,7 +266,7 @@ class WriteToolsConfig {
     @Bean
     AiTool deleteGitCredentialTool(GitCredentialService credentials) {
         return write("delete_git_credential", "Delete an unused Git credential.",
-                schema(Map.of("credentialId", UUID_PROP), "credentialId"), Role.ADMIN, (a, c) -> {
+                schema(Map.of("credentialId", UUID_PROP), "credentialId"), Role.ADMIN, targets::credential, (a, c) -> {
                     credentials.delete(uuid(a, "credentialId"));
                     return OK;
                 });
@@ -259,6 +281,14 @@ class WriteToolsConfig {
     private AiTool write(String name, String description, Map<String, Object> parameters, Role role,
                          BiFunction<Map<String, Object>, ToolContext, Object> handler) {
         return new FunctionTool(name, description, parameters, role, true, handler, mapper::writeValueAsString);
+    }
+
+    /** A write tool whose Confirm card names its targets, resolved as the user when the call is proposed. */
+    private AiTool write(String name, String description, Map<String, Object> parameters, Role role,
+                         Function<Map<String, Object>, Map<String, String>> targetsOf,
+                         BiFunction<Map<String, Object>, ToolContext, Object> handler) {
+        return new FunctionTool(name, description, parameters, role, true, handler, mapper::writeValueAsString,
+                (a, c) -> targetsOf.apply(a));
     }
 
     private static List<String> stringList(Object value) {

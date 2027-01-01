@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '../../shared/api/client.ts'
 import i18n from 'i18next'
 
@@ -61,13 +61,20 @@ export const UNREAD_COUNT_KEY = ['notifications', 'unread-count'] as const
 const UNREAD_REFRESH_MS = 30_000
 const PAGE_SIZE = 50
 
+/** Newest first, `PAGE_SIZE` per request; `fetchNextPage` loads the next older page. */
 export function useNotifications(unreadOnly: boolean) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: [...NOTIFICATIONS_KEY, 'list', { unreadOnly }],
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       apiFetch<NotificationPage>(
-        `/notifications?page=0&size=${PAGE_SIZE}${unreadOnly ? '&unreadOnly=true' : ''}`,
+        `/notifications?page=${pageParam}&size=${PAGE_SIZE}${unreadOnly ? '&unreadOnly=true' : ''}`,
       ),
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((sum, page) => sum + page.content.length, 0)
+      return last.content.length > 0 && loaded < last.totalElements ? pages.length : undefined
+    },
+    select: (data) => data.pages.flatMap((page) => page.content),
   })
 }
 

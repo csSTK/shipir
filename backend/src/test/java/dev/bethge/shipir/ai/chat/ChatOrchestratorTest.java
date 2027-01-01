@@ -96,6 +96,10 @@ class ChatOrchestratorTest {
             script.add(m -> new LlmResponse("", List.of(new LlmToolCall(id, name, args))));
         }
 
+        void calls(String name, String... ids) {
+            script.add(m -> new LlmResponse("", java.util.Arrays.stream(ids).map(id -> new LlmToolCall(id, name, "{}")).toList()));
+        }
+
         void fail(LlmException.Code code) {
             script.add(m -> {
                 throw new LlmException(code, "boom");
@@ -342,6 +346,7 @@ class ChatOrchestratorTest {
         assertThat(pending.get("status").asString()).isEqualTo("PENDING");
         assertThat(pending.get("toolCalls").get(0).get("name").asString()).isEqualTo("rename_host");
         assertThat(pending.get("toolCalls").get(0).get("token").asString()).isNotBlank();
+        assertThat(pending.get("toolCalls").get(0).get("targets").get("host").asString()).isEqualTo("Chat host");
 
         JsonNode result = action(l, id, pending.get("id").asString(), "confirm", 200);
         assertThat(result.get("status").asString()).isEqualTo("CONFIRMED");
@@ -1245,6 +1250,63 @@ class ChatOrchestratorTest {
                 .allSatisfy(c -> assertThat(c).contains("Chat host").isNotEqualTo(ChatOrchestrator.OMITTED_TOOL_RESULT));
     }
 
+    @Test
+    void resultsOfTheCurrentStepAreNeverStubbedEvenBeyondTheLimit() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        llm.calls("list_hosts", "call-1", "call-2", "call-3");
+        llm.answer("Compared.");
+        say(l, id, "Compare my environments");
+
+        List<LlmMessage> toolMessages = llm.conversations.getLast().stream()
+                .filter(m -> m.role() == LlmMessage.Role.TOOL).toList();
+        assertThat(toolMessages).extracting(LlmMessage::toolCallId).containsExactly("call-1", "call-2", "call-3");
+        assertThat(toolMessages).extracting(LlmMessage::content)
+                .allSatisfy(c -> assertThat(c).contains("Chat host"));
+    }
+
+    @Test
+    void earlierStepsBeyondTheLimitStayStubbedWhenTheCurrentStepHasManyResults() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        llm.call("call-1", "list_hosts", "{}");
+        llm.answer("Done one.");
+        say(l, id, "First question");
+        llm.calls("list_hosts", "call-2", "call-3", "call-4");
+        llm.answer("Done two.");
+        say(l, id, "Second question");
+
+        List<LlmMessage> toolMessages = llm.conversations.getLast().stream()
+                .filter(m -> m.role() == LlmMessage.Role.TOOL).toList();
+        assertThat(toolMessages).extracting(LlmMessage::toolCallId).containsExactly("call-1", "call-2", "call-3", "call-4");
+        assertThat(toolMessages.get(0).content()).isEqualTo(ChatOrchestrator.OMITTED_TOOL_RESULT);
+        assertThat(toolMessages.subList(1, 4)).extracting(LlmMessage::content)
+                .allSatisfy(c -> assertThat(c).contains("Chat host"));
+    }
+
+
+    @Test
+    void unansweredToolCallsGetASyntheticResultSoEveryCallHasExactlyOne() throws Exception {
+        Login l = login("viewer");
+        String id = newSession(l);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, content) VALUES (?::uuid, 1, 'USER', 'List hosts')", id);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, tool_calls) VALUES (?::uuid, 2, 'ASSISTANT', "
+                + "'[{\"id\":\"call-1\",\"name\":\"list_hosts\",\"arguments\":\"{}\"},"
+                + "{\"id\":\"call-2\",\"name\":\"list_hosts\",\"arguments\":\"{}\"}]'::jsonb)", id);
+        jdbc.update("INSERT INTO chat_messages (session_id, seq, role, content, tool_call_id) "
+                + "VALUES (?::uuid, 3, 'TOOL', 'Chat host', 'call-1')", id);
+        llm.answer("Back again.");
+        say(l, id, "Are you still there?");
+
+        List<LlmMessage> sent = llm.conversations.getLast();
+        assertThat(sent).extracting(LlmMessage::role).containsExactly(LlmMessage.Role.SYSTEM, LlmMessage.Role.USER,
+                LlmMessage.Role.ASSISTANT, LlmMessage.Role.TOOL, LlmMessage.Role.TOOL, LlmMessage.Role.USER);
+        assertThat(sent.get(3).toolCallId()).isEqualTo("call-1");
+        assertThat(sent.get(3).content()).contains("Chat host");
+        assertThat(sent.get(4).toolCallId()).isEqualTo("call-2");
+        assertThat(sent.get(4).content()).isEqualTo(ChatOrchestrator.INTERRUPTED_TOOL_RESULT);
+        assertThat(messages(l, id)).extracting(m -> m.get("role").asString()).last().isEqualTo("ASSISTANT");
+    }
     @Test
     void aHighLimitDisablesTrimming() throws Exception {
         Object original = ReflectionTestUtils.getField(orchestrator, "properties");

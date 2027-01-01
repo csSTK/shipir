@@ -1,4 +1,7 @@
 {
+  "NotificationsPage.couldNotLoadMore": "Weitere Benachrichtigungen konnten nicht geladen werden.",
+  "NotificationsPage.loading": "Lädt…",
+  "NotificationsPage.loadMore": "Mehr laden",
   "NotificationsPage.markAsRead": "Als gelesen markieren",
   "NotificationsPage.notifications": "Benachrichtigungen",
   "NotificationsPage.unreadOnly": "Nur ungelesene",

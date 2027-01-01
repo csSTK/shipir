@@ -56,3 +56,6 @@ frontend/playwright-report-visual/
 
 # Root dev tooling (wavework)
 /node_modules/
+
+# Left behind by e2e/visual-docker.sh (root-owned pnpm store in the repo root)
+/.pnpm-store/

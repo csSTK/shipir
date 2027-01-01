@@ -28,6 +28,7 @@ const hook = {
   lastDeliveryAt: null,
   lastDeliveryStatus: null,
 }
+const pendingUser = { ...base, id: 'u3', username: 'bob', role: 'VIEWER', disabled: false, disabledAt: null, passwordChangedAt: null }
 const me = { username: 'u', role: 'ADMIN', setupRequired: false }
 
 test.beforeEach(({ page }) => widenText(page))
@@ -95,3 +96,22 @@ test.describe('status badge in German', () => {
     expect(await overflowOfCell(badge)).toBe(0)
   })
 })
+
+// The "Password change pending" badge is the longest one on the users page (shipr-sdai.170).
+for (const [locale, label] of [['en-US', 'Password change pending'], ['de-DE', 'Passwortänderung ausstehend']] as const) {
+  test.describe(`password badge ${locale}`, () => {
+    test.use({ viewport: { width: 1440, height: 900 }, locale })
+
+    test('pending badge fits its cell on the users page', async ({ page, api }) => {
+      api.mock('GET', '/api/auth/me', { body: me })
+      api.mock('GET', '/api/users', { body: [...users, pendingUser] })
+      api.mock('GET', '/api/settings/security', { body: { require2faForAdmins: false, updatedAt: null } })
+      await page.goto('/settings/users')
+
+      const row = page.getByRole('row', { name: /bob/ })
+      const badge = row.getByText(label, { exact: true })
+      await expect(badge).toBeVisible()
+      expect(await overflowOfCell(badge)).toBe(0)
+    })
+  })
+}

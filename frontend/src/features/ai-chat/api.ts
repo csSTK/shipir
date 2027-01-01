@@ -22,6 +22,8 @@ export interface ToolCall {
   description?: string
   /** The assistant had tool output (names, YAML, notifications) in view when it proposed this. */
   fromToolContent?: boolean
+  /** What the action acts on, by name, looked up by the server (keys: host, deployment, version, webhook, credential, variables). */
+  targets?: Record<string, string>
 }
 
 export interface ChatMessage {

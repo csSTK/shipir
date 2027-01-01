@@ -108,8 +108,11 @@ beforeEach(() => {
     }
     if (path.startsWith('/notifications')) {
       const unreadOnly = path.includes('unreadOnly=true')
-      const content = unreadOnly ? items.filter((n) => !n.read) : items
-      return { content, totalElements: content.length } as never
+      const all = unreadOnly ? items.filter((n) => !n.read) : items
+      const params = new URL(path, 'http://x').searchParams
+      const page = Number(params.get('page') ?? 0)
+      const size = Number(params.get('size') ?? all.length)
+      return { content: all.slice(page * size, (page + 1) * size), totalElements: all.length } as never
     }
     throw new Error(`unexpected ${method} ${path}`)
   })
@@ -260,6 +263,76 @@ describe('NotificationsPage', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Unread only' }))
     await waitFor(() => expect(screen.queryByText('Environment "Old box" is back up.')).toBeNull())
     expect(await screen.findByText('Environment "Staging" is down.')).toBeInTheDocument()
+  })
+
+  const many = (count: number, read: boolean): N[] =>
+    Array.from({ length: count }, (_, i) => ({ ...down, id: `m${i}`, hostName: `Host ${i}`, read }))
+
+  it('reaches the 51st notification with Load more and hides the button once all are shown', async () => {
+    items = many(60, false)
+    renderPage()
+    expect(await screen.findByText('Environment "Host 0" is down.')).toBeInTheDocument()
+    expect(screen.queryByText('Environment "Host 50" is down.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Environment "Host 50" is down.')).toBeInTheDocument()
+    expect(screen.getByText('Environment "Host 59" is down.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('shows an error next to Load more when page 2 fails, and retrying works', async () => {
+    items = many(60, false)
+    const ok = apiFetchMock.getMockImplementation()!
+    let failPage2 = true
+    apiFetchMock.mockImplementation(async (path, options) => {
+      if (failPage2 && path.includes('page=1')) throw new Error('boom')
+      return ok(path, options)
+    })
+    renderPage()
+    await screen.findByText('Environment "Host 0" is down.')
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent('Could not load more notifications.')
+    expect(screen.getByText('Environment "Host 0" is down.')).toBeInTheDocument()
+    failPage2 = false
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Environment "Host 59" is down.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+  }, 15_000)
+
+  it('keeps keyboard focus on Load more while the next page loads', async () => {
+    items = many(60, false)
+    const ok = apiFetchMock.getMockImplementation()!
+    let release = () => {}
+    apiFetchMock.mockImplementation(async (path, options) => {
+      if (path.includes('page=1')) await new Promise<void>((resolve) => (release = resolve))
+      return ok(path, options)
+    })
+    renderPage()
+    await screen.findByText('Environment "Host 0" is down.')
+    const button = screen.getByRole('button', { name: 'Load more' })
+    button.focus()
+    fireEvent.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'))
+    expect(button).toHaveFocus()
+    expect(button).not.toBeDisabled()
+    release()
+    expect(await screen.findByText('Environment "Host 59" is down.')).toBeInTheDocument()
+  })
+
+  it('shows no Load more button when everything fits on one page', async () => {
+    renderPage()
+    await screen.findByText('Environment "Staging" is down.')
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('pages the unread filter too', async () => {
+    items = [...many(55, false), ...many(5, true).map((n, i) => ({ ...n, id: `r${i}` }))]
+    renderPage()
+    await screen.findByText('Environment "Host 0" is down.')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Unread only' }))
+    await waitFor(() => expect(calls.some((c) => c.includes('unreadOnly=true'))).toBe(true))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Environment "Host 54" is down.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
   })
 
   it('marks one as read and lowers the badge', async () => {

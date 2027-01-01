@@ -138,7 +138,7 @@ function Row({ item, onRead }: { item: AppNotification; onRead: (id: string) => 
 export function NotificationsPage() {
   const { t } = useTranslation('notifications')
   const [unreadOnly, setUnreadOnly] = useState(false)
-  const { data, isPending, isError } = useNotifications(unreadOnly)
+  const { data, isPending, isError, isFetchNextPageError, hasNextPage, isFetchingNextPage, fetchNextPage } = useNotifications(unreadOnly)
   const markRead = useMarkRead()
   const markAll = useMarkAllRead()
 
@@ -162,20 +162,38 @@ export function NotificationsPage() {
           <Skeleton height="4.5rem" />
         </div>
       )}
-      {isError && (
+      {isError && !isFetchNextPageError && (
         <p role="alert" className="notifs__error">
           {t('NotificationsPage.couldNotLoadNotifications')}
         </p>
       )}
-      {data && data.content.length === 0 && (
+      {data && data.length === 0 && (
         <EmptyState icon={Bell} title={unreadOnly ? t('NotificationsPage.noUnreadNotifications') : t('NotificationsPage.noNotificationsYet')} description={t('NotificationsPage.hostAndDeploymentProblemsShow')} />
       )}
-      {data && data.content.length > 0 && (
+      {data && data.length > 0 && (
         <ul className="notifs__list">
-          {data.content.map((item) => (
+          {data.map((item) => (
             <Row key={item.id} item={item} onRead={(id) => markRead.mutate(id)} />
           ))}
         </ul>
+      )}
+      {isFetchNextPageError && (
+        <p role="alert" className="notifs__error">
+          {t('NotificationsPage.couldNotLoadMore')}
+        </p>
+      )}
+      {hasNextPage && (
+        // Not the shared Button's `loading`: it sets `disabled`, which drops keyboard focus while the page loads.
+        <Button
+          className="notifs__more"
+          aria-busy={isFetchingNextPage || undefined}
+          aria-disabled={isFetchingNextPage || undefined}
+          onClick={() => {
+            if (!isFetchingNextPage) void fetchNextPage()
+          }}
+        >
+          {isFetchingNextPage ? t('NotificationsPage.loading') : t('NotificationsPage.loadMore')}
+        </Button>
       )}
     </section>
   )
