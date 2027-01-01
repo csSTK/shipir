@@ -61,6 +61,18 @@ describe('LoginPage second step', () => {
     expect(screen.getByLabelText('Authentication code')).toBeInTheDocument()
   })
 
+  it('puts keyboard focus back on the emptied code field after a wrong code', async () => {
+    await reachSecondStep()
+    apiFetchMock.mockRejectedValueOnce(new ApiError(401, 'bad', 'INVALID_CODE'))
+    fireEvent.change(screen.getByLabelText('Authentication code'), { target: { value: '000000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }))
+    await screen.findByText(/code is not valid/i)
+    const field = screen.getByLabelText('Authentication code')
+    await waitFor(() => expect(field).toBeEnabled())
+    expect(field).toHaveValue('')
+    expect(field).toHaveFocus()
+  })
+
   it('tells the user when too many attempts were made', async () => {
     await reachSecondStep()
     apiFetchMock.mockRejectedValueOnce(new ApiError(429, 'slow down', 'TOO_MANY_ATTEMPTS'))

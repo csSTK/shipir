@@ -122,6 +122,12 @@ function SignInForm({
     if (showLocal) usernameRef.current?.focus()
   }, [showLocal])
 
+  // The fields are disabled while the request runs and the browser ignores focus() on a disabled field,
+  // so focus returns to the password only once the rejected attempt has enabled it again.
+  useEffect(() => {
+    if (login.isError && !login.isPending) passwordRef.current?.focus()
+  }, [login.isError, login.isPending, login.submittedAt])
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (login.isPending) return
@@ -131,10 +137,7 @@ function SignInForm({
         onSuccess: (result) => {
           if (isMfaRequired(result)) onMfaRequired()
         },
-        onError: () => {
-          setPassword('')
-          passwordRef.current?.focus()
-        },
+        onError: () => setPassword(''),
       },
     )
   }
@@ -243,6 +246,11 @@ function CodeStep({ onBack }: { onBack: (notice: string | null) => void }) {
     codeRef.current?.focus()
   }, [])
 
+  // Same as the sign-in form: focus the field once it is no longer disabled by the pending request.
+  useEffect(() => {
+    if (verify.isError && !verify.isPending) codeRef.current?.focus()
+  }, [verify.isError, verify.isPending, verify.submittedAt])
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (verify.isPending || code.trim() === '') return
@@ -253,7 +261,6 @@ function CodeStep({ onBack }: { onBack: (notice: string | null) => void }) {
           return
         }
         setCode('')
-        codeRef.current?.focus()
       },
     })
   }
