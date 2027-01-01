@@ -119,6 +119,16 @@ class OidcSettingsApiTest extends OidcTestBase {
     }
 
     @Test
+    void repeatedScopesAreStoredOnce() throws Exception {
+        Login admin = login("admin");
+        mvc.perform(admin.write(put("/api/settings/oidc")).contentType(APPLICATION_JSON)
+                .content(settingsJson(provider.issuer(), SECRET_PART, true, true)
+                        .replace("openid email profile groups", "openid  email openid groups email")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scopes").value("openid email groups"));
+    }
+
+    @Test
     void issuerUrlMustBeHttpsWithoutCredentials() throws Exception {
         Login admin = login("admin");
         for (String issuer : new String[]{"ftp://idp.example.com", "https://user:pw@idp.example.com", "not a url",

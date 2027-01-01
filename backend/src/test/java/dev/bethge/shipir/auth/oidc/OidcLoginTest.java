@@ -40,6 +40,18 @@ class OidcLoginTest extends OidcTestBase {
     }
 
     @Test
+    void authorizeSendsEachScopeOnceForAStoredDuplicate() throws Exception {
+        configure(true, true);
+        jdbc.update("UPDATE oidc_settings SET scopes = 'openid email openid'");
+        MvcResult r = authorize().andReturn();
+        assertThat(r.getResponse().getStatus()).isEqualTo(302);
+        String location = r.getResponse().getHeader("Location");
+        assertThat(location).startsWith(provider.issuer() + "/authorize?");
+        assertThat(java.util.Arrays.asList(query(location).get("scope").split(" ")))
+                .containsExactlyInAnyOrder("openid", "email");
+    }
+
+    @Test
     void authorizeRedirectsToProviderWithPkceStateAndNonce() throws Exception {
         configure(true, true);
         MvcResult r = authorize().andReturn();

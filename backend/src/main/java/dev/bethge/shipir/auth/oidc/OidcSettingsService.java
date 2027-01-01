@@ -78,7 +78,8 @@ class OidcSettingsService implements LocalLoginPolicy {
                 throw new OidcException(HttpStatus.BAD_REQUEST, "CLIENT_ID_REQUIRED", "A client id is required");
             }
         }
-        String scopes = blankToNull(request.scopes()) == null ? DEFAULT_SCOPES : request.scopes().trim();
+        String scopes = String.join(" ", new java.util.LinkedHashSet<>(java.util.Arrays.asList(
+                (blankToNull(request.scopes()) == null ? DEFAULT_SCOPES : request.scopes().trim()).split("\\s+"))));
         if (!java.util.Arrays.asList(scopes.split("\\s+")).contains("openid")) {
             throw new OidcException(HttpStatus.BAD_REQUEST, "INVALID_SCOPES", "The scopes must include openid");
         }
