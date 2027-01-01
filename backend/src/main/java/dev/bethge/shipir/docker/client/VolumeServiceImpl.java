@@ -69,7 +69,7 @@ public class VolumeServiceImpl implements VolumeService {
 
     @Override
     public void removeVolume(UUID hostId, DockerEndpoint endpoint, String name) {
-        calls.call(hostId, endpoint, client -> {
+        calls.call(hostId, endpoint, DockerCallSupport.REMOVE_EXTRA, client -> {
             client.removeVolumeCmd(name).exec();
             return null;
         });

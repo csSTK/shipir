@@ -34,6 +34,6 @@
 - backend/src/main/java/dev/bethge/shipir/docker/dto/{OneShotSpec,OneShotResult}.java: one-shot request (digest-pinned image, limits, socket flag, optional named volume) and result
 - backend/src/test/java/dev/bethge/shipir/docker/client/{OneShotContainerServiceTest,OneShotContainerServiceIntegrationTest}.java: spec and volume validation; real busybox runs incl. volume reuse
 - backend/src/test/java/dev/bethge/shipir/docker/client/ContainerCreateComposeLabelsTest.java: create and recreate blank the com.docker.compose.* and image-provided dev.bethge.shipir.* labels
-- backend/src/test/java/dev/bethge/shipir/docker/client/DockerCallDeadlineTest.java: fake daemon: a timed-out call leaves streams and other calls alone
+- backend/src/test/java/dev/bethge/shipir/docker/client/DockerCallDeadlineTest.java: fake daemon: timeouts leave streams and calls alone; removals and create get an extra deadline
 - backend/src/test/java/dev/bethge/shipir/docker/client/DockerClientStubs.java: stubs a mocked manager's shared and call client
 - backend/src/test/java/dev/bethge/shipir/docker/client/VolumeArchiveInUseTest.java: only the exact Shipir helper label value is skipped by the volume in-use check
