@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
@@ -61,5 +61,19 @@ describe('LoginPage while availability loads', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByRole('button', { name: /forgot password/i })).toBeInTheDocument()
+  })
+})
+
+describe('LoginPage after a rejected sign-in', () => {
+  it('puts keyboard focus back on the emptied password field once it is enabled again', async () => {
+    renderLogin(false)
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('Invalid username or password.')).toBeInTheDocument()
+    const password = screen.getByLabelText('Password')
+    await waitFor(() => expect(password).toBeEnabled())
+    expect(password).toHaveValue('')
+    expect(password).toHaveFocus()
   })
 })

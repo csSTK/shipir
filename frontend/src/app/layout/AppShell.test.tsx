@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CurrentUser } from '../../features/auth/index.ts'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from '../queryClient.ts'
 import { AppShell } from './AppShell.tsx'
+import { Dialog } from '../../shared/ui/Dialog.tsx'
 
 vi.mock('../../shared/api/client.ts', async (importActual) => ({
   ...(await importActual<typeof import('../../shared/api/client.ts')>()),
@@ -131,6 +132,25 @@ describe('AppShell', () => {
     expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
   })
 
+  it('ignores Ctrl+K while a dialog is open and leaves its field unchanged', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AppShell user={user('VIEWER')} onSignOut={vi.fn()}>
+            <Dialog open onOpenChange={() => {}} title="Add deployment">
+              <input aria-label="Name" defaultValue="web" />
+            </Dialog>
+          </AppShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const field = await screen.findByLabelText('Name')
+    field.focus()
+    fireEvent.keyDown(field, { key: 'k', ctrlKey: true })
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+    expect(field).toHaveValue('web')
+  })
+
   it('opens the palette from the Search button', () => {
     renderShell('VIEWER')
     fireEvent.click(screen.getByRole('button', { name: /^Search/ }))
@@ -152,5 +172,45 @@ describe('AppShell', () => {
     const links = within(nav).getAllByRole('link')
     expect(links.length).toBeGreaterThan(8)
     for (const l of links) expect(l.querySelector('svg')).not.toBeNull()
+  })
+
+  describe('phone drawer', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('opens as a modal dialog with focus inside, Escape closes it and focuses the Navigation button', async () => {
+      renderShell('VIEWER')
+      const button = screen.getByRole('button', { name: 'Navigation' })
+      button.focus()
+      fireEvent.click(button)
+      const dialog = await screen.findByRole('dialog', { name: 'Navigation' })
+      expect(dialog).toContainElement(screen.getByRole('navigation', { name: 'Main' }))
+      await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Navigation' })).not.toBeInTheDocument())
+      expect(screen.getByRole('button', { name: 'Navigation' })).toHaveFocus()
+    })
+
+    it('ignores Ctrl+K while the drawer is open, like any other modal', async () => {
+      renderShell('VIEWER')
+      fireEvent.click(screen.getByRole('button', { name: 'Navigation' }))
+      await screen.findByRole('dialog', { name: 'Navigation' })
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'k', ctrlKey: true })
+      expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+    })
+
+    it('hides the page behind the open drawer from assistive technology', async () => {
+      renderShell('VIEWER')
+      fireEvent.click(screen.getByRole('button', { name: 'Navigation' }))
+      await screen.findByRole('dialog', { name: 'Navigation' })
+      expect(screen.queryByRole('button', { name: /^Search/ })).not.toBeInTheDocument()
+    })
   })
 })

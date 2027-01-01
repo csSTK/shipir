@@ -67,3 +67,24 @@ describe('Users page two-factor admin features', () => {
     }
   })
 })
+
+describe('Require-2FA switch', () => {
+  it('refreshes the current user after saving so the setup gate shows without a reload', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    apiFetchMock.mockImplementation(((path: string, o?: { method?: string }) => {
+      const key = `${o?.method ?? 'GET'} ${path}`
+      if (key === 'GET /users') return Promise.resolve([me])
+      if (key === 'GET /settings/security') return Promise.resolve({ require2faForAdmins: false, updatedAt: null })
+      if (key === 'PUT /settings/security') return Promise.resolve({ require2faForAdmins: true, updatedAt: 'x' })
+      return Promise.resolve(undefined)
+    }) as typeof apiFetch)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <UsersSettingsPage currentUsername="root" />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('switch', { name: 'Require 2FA for ADMINs' }))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['auth', 'me'] }))
+  })
+})

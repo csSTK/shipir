@@ -92,4 +92,36 @@ describe('AccountPage two-factor section', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
     expect(await screen.findByText(/required for administrators/i)).toBeInTheDocument()
   })
+
+  it('shows the on state, not the disable form, after disabling and enrolling again', async () => {
+    route({
+      'POST /auth/2fa/disable': () => undefined,
+      'POST /auth/2fa/setup': () => ({ secret: 'SECRETSECRET', otpauthUri: 'otpauth://totp/x?secret=SECRETSECRET' }),
+      'POST /auth/2fa/confirm': () => ({ recoveryCodes: ['AAAAA-11111'] }),
+    })
+    const page = (twoFactorEnabled: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <AccountPage user={{ username: 'pat', role: 'OPERATOR', twoFactorEnabled }} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(page(true))
+    fireEvent.click(screen.getByRole('button', { name: /disable two-factor/i }))
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } })
+    fireEvent.change(screen.getByLabelText('Authentication code'), { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
+    await waitFor(() => expect(apiFetchMock).toHaveBeenCalledWith('/auth/2fa/disable', expect.anything()))
+    rerender(page(false))
+
+    fireEvent.click(await screen.findByRole('button', { name: /enable two-factor/i }))
+    await screen.findByText('SECRETSECRET')
+    fireEvent.change(screen.getByLabelText('Verification code'), { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await screen.findByText('AAAAA-11111')
+    rerender(page(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+
+    expect(screen.getByText('Enabled')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /disable two-factor/i })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Password')).toBeNull()
+  })
 })

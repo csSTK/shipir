@@ -1,6 +1,6 @@
 # Code map: frontend shared
 
-- frontend/src/shared/api/{client.ts,client.test.ts,index.ts}: `apiFetch<T>` and `ApiError` (status, code, violations, details, Retry-After), same-origin JSON against `/api` with CSRF header
+- frontend/src/shared/api/{client.ts,client.test.ts,index.ts}: `apiFetch<T>` and `ApiError` (status, code, violations, details, Retry-After), JSON against `/api` with CSRF header; empty 200/202 body gives undefined
 - frontend/src/shared/api/{transfer.ts,transfer.test.ts}: file transfer helpers: download, blob save, multipart POST and upload with progress
 - frontend/src/shared/ui/{Button,IconButton,Menu,Dialog,Badge,Card,PageHeader,EmptyState,Skeleton,Tabs,Tooltip,SearchField}.{tsx,css}: design-system components on tokens (Radix primitives)
 - frontend/src/shared/ui/{FormField,Select,Switch,Checkbox}.{tsx,css}, frontend/src/shared/ui/TextField.tsx: form controls with label, help and error wiring
@@ -9,7 +9,7 @@
 - frontend/src/shared/ui/{Sparkline.tsx,Sparkline.css,Sparkline.test.tsx}: dependency-free SVG sparkline
 - frontend/src/shared/ui/{FormLayout.css,Page.css}: shared form and dialog layout classes; shared page container
 - frontend/src/shared/ui/{index.ts,motion.ts,motion.test.ts}: exports of the shared components; spring motion helpers with reduced-motion handling
-- frontend/src/shared/ui/{Components.test.tsx,FormControls.test.tsx,PageHeader.test.ts,noHandRolledFields.test.ts}: shared component tests and the guard against hand-rolled form fields
+- frontend/src/shared/ui/{Components.test.tsx,Dialog.test.tsx,FormControls.test.tsx,PageHeader.test.ts,noHandRolledFields.test.ts}: shared component tests and the guard against hand-rolled form fields
 - frontend/src/shared/styles/{tokens.css,base.css,utilities.css}: design tokens (colour light and dark, type, space, radii, shadows, motion), global defaults, utility classes
 - frontend/src/shared/styles/{tokenUsage.test.ts,gridTracks.test.ts,visuallyHidden.test.ts}: CSS guards: tokens only, no bare `fr` grid tracks, one visually-hidden utility
 - frontend/src/shared/lib/{breakpoints.ts,breakpoints.test.ts,useMediaQuery.ts}: the one phone breakpoint (720px) and `useMediaQuery`

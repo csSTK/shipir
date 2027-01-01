@@ -4,6 +4,7 @@ import { ApiError } from '../../shared/api/client.ts'
 import { isMfaRequired, useLogin, useOidcConfig, usePasswordResetAvailable, useVerifyTwoFactor } from './api.ts'
 import { throttleMessage } from './throttleErrors.ts'
 import { twoFactorErrorMessage } from './twoFactorErrors.ts'
+import { readOidcCode } from './oidcError.ts'
 import { fieldError } from './fieldError.ts'
 import { AuthBrand } from './AuthBrand.tsx'
 import { PasswordResetPage } from './PasswordResetPage.tsx'
@@ -21,20 +22,14 @@ const OIDC_ERRORS: Record<string, string> = {
   get PROVIDER_INVALID() { return i18n.t('auth:LoginPage.theSingleSignOnProvider2') },
   get OIDC_NOT_CONFIGURED() { return i18n.t('auth:LoginPage.singleSignOnIsNot') },
   get ENCRYPTION_KEY_MISSING() { return i18n.t('auth:LoginPage.singleSignOnIsNot2') },
+  get SECRET_UNREADABLE() { return i18n.t('auth:LoginPage.singleSignOnSecretUnreadable') },
   get TOO_MANY_ATTEMPTS() { return i18n.t('auth:LoginPage.tooManySignInAttemptsTryAgain') },
 }
 const OIDC_GENERIC_ERROR = () => i18n.t('auth:LoginPage.singleSignOnFailedPlease')
 
-/** Pure read (no side effects), so StrictMode's double-invoked state initializer is harmless. */
-function readOidcError(): string | null {
-  try {
-    const code = new URLSearchParams(window.location.search).get('oidc_error')
-    if (code === null) return null
-    // Own keys only: a plain object lookup would resolve `constructor`, `toString`, `__proto__` etc. from Object.prototype.
-    return Object.hasOwn(OIDC_ERRORS, code) ? OIDC_ERRORS[code] : OIDC_GENERIC_ERROR()
-  } catch {
-    return null
-  }
+function oidcErrorMessage(code: string): string {
+  // Own keys only: a plain object lookup would resolve `constructor`, `toString`, `__proto__` etc. from Object.prototype.
+  return Object.hasOwn(OIDC_ERRORS, code) ? OIDC_ERRORS[code] : OIDC_GENERIC_ERROR()
 }
 
 /** Drops the one-shot `oidc_error` from the address bar. Runs in an effect, after the error was captured into state. */
@@ -54,7 +49,7 @@ export function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [mfaPending, setMfaPending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [oidcError] = useState(readOidcError)
+  const [oidcCode] = useState(readOidcCode)
 
   useEffect(() => {
     clearOidcErrorParam()
@@ -86,7 +81,7 @@ export function LoginPage() {
       notice={notice}
       problem={problem}
       onMfaRequired={() => setMfaPending(true)}
-      oidcError={oidcError}
+      oidcError={oidcCode === null ? null : oidcErrorMessage(oidcCode)}
       onForgot={() => {
         setNotice(null)
         setView('reset')
@@ -127,6 +122,12 @@ function SignInForm({
     if (showLocal) usernameRef.current?.focus()
   }, [showLocal])
 
+  // The fields are disabled while the request runs and the browser ignores focus() on a disabled field,
+  // so focus returns to the password only once the rejected attempt has enabled it again.
+  useEffect(() => {
+    if (login.isError && !login.isPending) passwordRef.current?.focus()
+  }, [login.isError, login.isPending, login.submittedAt])
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (login.isPending) return
@@ -136,10 +137,7 @@ function SignInForm({
         onSuccess: (result) => {
           if (isMfaRequired(result)) onMfaRequired()
         },
-        onError: () => {
-          setPassword('')
-          passwordRef.current?.focus()
-        },
+        onError: () => setPassword(''),
       },
     )
   }
@@ -248,6 +246,11 @@ function CodeStep({ onBack }: { onBack: (notice: string | null) => void }) {
     codeRef.current?.focus()
   }, [])
 
+  // Same as the sign-in form: focus the field once it is no longer disabled by the pending request.
+  useEffect(() => {
+    if (verify.isError && !verify.isPending) codeRef.current?.focus()
+  }, [verify.isError, verify.isPending, verify.submittedAt])
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (verify.isPending || code.trim() === '') return
@@ -258,7 +261,6 @@ function CodeStep({ onBack }: { onBack: (notice: string | null) => void }) {
           return
         }
         setCode('')
-        codeRef.current?.focus()
       },
     })
   }
