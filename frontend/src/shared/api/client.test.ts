@@ -80,6 +80,18 @@ describe('apiFetch', () => {
   })
 })
 
+describe('apiFetch empty success bodies', () => {
+  it.each([200, 202])('resolves with undefined for an empty %i', async (status) => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status }))))
+    await expect(apiFetch('/x', { method: 'POST' })).resolves.toBeUndefined()
+  })
+
+  it('rejects for malformed JSON in a success body', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{oops', { status: 200 }))))
+    await expect(apiFetch('/x')).rejects.toBeInstanceOf(SyntaxError)
+  })
+})
+
 describe('apiFetch error details', () => {
   it('exposes the details array of an error body', async () => {
     const body = { code: 'VALIDATION_ERROR', message: 'bad', details: ['port: must be positive'] }

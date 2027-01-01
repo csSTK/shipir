@@ -155,5 +155,7 @@ export async function apiFetch<T>(
   if (response.status === 204) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  // Some endpoints answer 200/202 without a body.
+  const text = await response.text();
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }

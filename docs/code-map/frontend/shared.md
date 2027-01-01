@@ -1,6 +1,6 @@
 # Code map: frontend shared
 
-- frontend/src/shared/api/{client.ts,client.test.ts,index.ts}: `apiFetch<T>` and `ApiError` (status, code, violations, details, Retry-After), same-origin JSON against `/api` with CSRF header
+- frontend/src/shared/api/{client.ts,client.test.ts,index.ts}: `apiFetch<T>` and `ApiError` (status, code, violations, details, Retry-After), JSON against `/api` with CSRF header; empty 200/202 body gives undefined
 - frontend/src/shared/api/{transfer.ts,transfer.test.ts}: file transfer helpers: download, blob save, multipart POST and upload with progress
 - frontend/src/shared/ui/{Button,IconButton,Menu,Dialog,Badge,Card,PageHeader,EmptyState,Skeleton,Tabs,Tooltip,SearchField}.{tsx,css}: design-system components on tokens (Radix primitives)
 - frontend/src/shared/ui/{FormField,Select,Switch,Checkbox}.{tsx,css}, frontend/src/shared/ui/TextField.tsx: form controls with label, help and error wiring

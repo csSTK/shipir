@@ -12,7 +12,7 @@
 - frontend/{playwright.config.ts,playwright.visual.config.ts,playwright.csp.config.ts}: Playwright configs: e2e, pixel regression, CSP run; each takes its own free port
 - frontend/e2e-config/{port.ts,port.test.ts,system-probe.ts,warm-up.ts}: free-port resolution per Playwright run and warm-up of the dev server
 - frontend/e2e-csp/csp.spec.ts: browser check that the production CSP blocks inline script and allows the app
-- frontend/e2e/fixtures/{api.ts,api.spec.ts,stomp.ts}: Playwright `api` fixture mocking `/api/**` and failing on unmocked calls; minimal STOMP broker mock (can drop the connection)
+- frontend/e2e/fixtures/{api.ts,api.spec.ts,stomp.ts}: Playwright `api` fixture mocking `/api/**` (empty body when a mock has none), failing on unmocked calls; minimal STOMP broker mock (can drop the connection)
 - frontend/e2e/fixtures/visual-data.ts: shared mock data for the visual and smoke specs
 - frontend/e2e/fixtures/wide-text.ts: widens all text in layout checks so they do not depend on the width of the system font
 - frontend/e2e/{visual.spec.ts,visual-docker.sh,visual-baselines/}: pixel screenshot regression of the main pages (375 and 1440px), run in a pinned Playwright image
