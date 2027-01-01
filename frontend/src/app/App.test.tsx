@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { focusManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../shared/api/client.ts'
 import { applyLanguage } from '../shared/i18n/index.ts'
+import { discardOidcError } from '../features/auth/oidcError.ts'
 import { App } from './App.tsx'
 import { queryClient } from './queryClient.ts'
 
@@ -29,6 +31,8 @@ beforeEach(() => queryClient.clear())
 afterEach(() => {
   cleanup()
   applyLanguage('en')
+  discardOidcError()
+  window.history.replaceState(null, '', '/')
   vi.resetAllMocks()
 })
 
@@ -83,6 +87,57 @@ describe('App language without a session', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
 
     expect(await screen.findByLabelText('Benutzername')).toBeInTheDocument()
+  })
+})
+
+describe('App sign-in error from single sign-on', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['de-DE', /Deine Gruppen geben dir keinen Zugriff/],
+    ['en-US', /Your groups do not give you access/],
+  ])('keeps the reason for a failed sign-in for a browser in %s', async (language, message) => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+    window.history.replaceState(null, '', '/?oidc_error=ROLE_DENIED')
+    route({ 'GET /auth/me': unauthorized })
+    render(<App />)
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+  })
+})
+
+describe('App sign-in error after signing in', () => {
+  it('shows no stale single sign-on error on the login page after signing in and out', async () => {
+    window.history.replaceState(null, '', '/?oidc_error=ROLE_DENIED')
+    let loggedIn = false
+    const me = { username: 'admin', role: 'ADMIN', setupRequired: false, locale: 'en' }
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /auth/oidc/config': () => ({ enabled: false }),
+      'GET /auth/password-reset': () => ({ available: false }),
+      'POST /auth/login': () => {
+        loggedIn = true
+        return me
+      },
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        loggedIn = false
+      },
+    })
+    render(<App />)
+    expect(await screen.findByText(/Your groups do not give you access/)).toBeInTheDocument()
+
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    const trigger = await screen.findByRole('button', { name: /admin/ })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText(/Your groups do not give you access/)).not.toBeInTheDocument()
   })
 })
 
@@ -294,5 +349,249 @@ describe('legacy stack URLs', () => {
     render(<App />)
 
     await waitFor(() => expect(window.location.pathname).toBe(to))
+  })
+})
+
+describe('App setup gate', () => {
+  it('refetches the current user and shows the setup step when a call answers 403 SETUP_REQUIRED', async () => {
+    let setupPending = false
+    route({
+      'GET /auth/me': () =>
+        setupPending
+          ? { username: 'admin', role: 'ADMIN', setupRequired: false, setupStep: 'TWO_FACTOR' }
+          : { username: 'admin', role: 'ADMIN', setupRequired: false },
+      'GET /hosts/overview': () => {
+        setupPending = true
+        throw new ApiError(403, 'forbidden', 'SETUP_REQUIRED', undefined, undefined, undefined, undefined, '/hosts/overview')
+      },
+      'POST /auth/2fa/setup': () => ({ secret: 'JBSWY3DPEHPK3PXP', otpauthUri: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP' }),
+    })
+    render(<App />)
+
+    expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument()
+    expect(apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not refetch the current user for a SETUP_REQUIRED answer of an /auth call', async () => {
+    route({
+      'GET /auth/me': () => ({ username: 'admin', role: 'ADMIN', setupRequired: false }),
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    const before = apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+
+    await queryClient
+      .fetchQuery({
+        queryKey: ['x'],
+        queryFn: () => Promise.reject(new ApiError(403, 'forbidden', 'SETUP_REQUIRED', undefined, undefined, undefined, undefined, '/auth/2fa/confirm')),
+        retry: false,
+      })
+      .catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 50))
+
+    expect(apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length).toBe(before)
+  })
+})
+
+describe('App session changed in another tab', () => {
+  const blurAndFocus = () =>
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+  afterEach(() => focusManager.setFocused(undefined))
+
+  it('shows the new user and drops the old user data when /auth/me answers another username on focus', async () => {
+    let me = { username: 'alice', role: 'ADMIN', setupRequired: false }
+    route({ 'GET /auth/me': () => me, 'GET /hosts/overview': () => [] })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    expect(screen.getByText('alice')).toBeInTheDocument()
+    queryClient.setQueryData(['ai', 'sessions'], [{ id: 'alices-chat' }])
+
+    me = { username: 'bob', role: 'VIEWER', setupRequired: false }
+    blurAndFocus()
+
+    expect(await screen.findByText('bob')).toBeInTheDocument()
+    expect(queryClient.getQueryData(['ai', 'sessions'])).toBeUndefined()
+  })
+
+  it('keeps the other queries while the same user is still signed in on focus', async () => {
+    route({ 'GET /auth/me': () => ({ username: 'alice', role: 'ADMIN', setupRequired: false }), 'GET /hosts/overview': () => [] })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    queryClient.setQueryData(['ai', 'sessions'], [{ id: 'alices-chat' }])
+    const calls = () => apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+    const before = calls()
+
+    blurAndFocus()
+    await waitFor(() => expect(calls()).toBe(before + 1))
+
+    expect(queryClient.getQueryData(['ai', 'sessions'])).toBeDefined()
+  })
+
+  it('shows the login page when the session was signed out in another tab', async () => {
+    let signedIn = true
+    route({
+      'GET /auth/me': () => (signedIn ? { username: 'alice', role: 'ADMIN', setupRequired: false } : unauthorized()),
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+
+    signedIn = false
+    blurAndFocus()
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+  })
+})
+
+describe('App failed background refetch of the current user', () => {
+  afterEach(() => focusManager.setFocused(undefined))
+
+  it.each([
+    ['a server error', () => new ApiError(500, 'boom')],
+    ['a network error', () => new TypeError('Failed to fetch')],
+  ])('keeps the signed-in app when the refetch on focus fails with %s', async (_, makeError) => {
+    let failing = false
+    route({
+      'GET /auth/me': () => {
+        if (failing) throw makeError()
+        return { username: 'alice', role: 'ADMIN', setupRequired: false }
+      },
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+    await screen.findByRole('link', { name: 'Environments' })
+    const calls = () => apiFetchMock.mock.calls.filter(([path]) => path === '/auth/me').length
+    const before = calls()
+
+    failing = true
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await waitFor(() => expect(calls()).toBe(before + 1))
+    await new Promise((r) => setTimeout(r, 50))
+
+    expect(screen.getByRole('link', { name: 'Environments' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('App failed first load of the current user', () => {
+  it.each([
+    ['a server error', () => new ApiError(500, 'boom')],
+    ['a network error', () => new TypeError('Failed to fetch')],
+  ])('shows that the server cannot be reached after %s', async (_, makeError) => {
+    route({
+      'GET /auth/me': () => {
+        throw makeError()
+      },
+    })
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
+    expect(screen.queryByRole('link', { name: 'Environments' })).not.toBeInTheDocument()
+  })
+
+  it('offers Try again on a 502 from the server', async () => {
+    route({
+      'GET /auth/me': () => {
+        throw new ApiError(502, 'bad gateway')
+      },
+    })
+    render(<App />)
+
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(retry).toBeInTheDocument()
+    // Only the text is announced; a retry must not re-announce the button.
+    expect(screen.getByRole('alert')).not.toContainElement(retry)
+  })
+
+  it('shows the app after Try again reaches the server', async () => {
+    let attempts = 0
+    route({
+      'GET /auth/me': () => {
+        attempts += 1
+        if (attempts === 1) throw new ApiError(502, 'bad gateway')
+        return { username: 'admin', role: 'ADMIN', setupRequired: false }
+      },
+      'GET /hosts/overview': () => [],
+    })
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByRole('link', { name: 'Environments' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(attempts).toBe(2)
+  })
+})
+
+describe('App failed sign-out', () => {
+  const me = { username: 'admin', role: 'ADMIN', setupRequired: false, locale: 'en' }
+
+  async function signOut() {
+    const trigger = await screen.findByRole('button', { name: /admin/ })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+  }
+
+  it('tells the user they are still signed in and signs out on retry', async () => {
+    let failing = true
+    let loggedIn = true
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        if (failing) throw new ApiError(500, 'boom')
+        loggedIn = false
+      },
+    })
+    render(<App />)
+    await signOut()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Signing out failed. You are still signed in.')
+
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+  })
+
+  it('treats a 401 from logout as signed out, without an alert', async () => {
+    let loggedIn = true
+    route({
+      'GET /auth/me': () => (loggedIn ? me : unauthorized()),
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        loggedIn = false
+        throw new ApiError(401, 'unauthorized', undefined, undefined, undefined, undefined, undefined, '/auth/logout')
+      },
+    })
+    render(<App />)
+    await signOut()
+
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText(/still signed in/)).not.toBeInTheDocument()
+  })
+
+  it('dismisses the alert', async () => {
+    route({
+      'GET /auth/me': () => me,
+      'GET /hosts/overview': () => [],
+      'POST /auth/logout': () => {
+        throw new ApiError(403, 'forbidden')
+      },
+    })
+    render(<App />)
+    await signOut()
+    await screen.findByRole('alert')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   })
 })

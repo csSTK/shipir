@@ -1,5 +1,9 @@
 {
   "App.couldNotReachTheServer": "Could not reach the server.",
+  "App.couldNotReachTheServerDescription": "Check your connection, or wait a moment if the server is restarting, then try again.",
+  "App.tryAgain": "Try again",
+  "App.signOutFailed": "Signing out failed. You are still signed in.",
+  "App.dismiss": "Dismiss",
   "AppShell.navigation": "Navigation",
   "AppShell.shipir": "Shipir",
   "AppShell.search": "Search",

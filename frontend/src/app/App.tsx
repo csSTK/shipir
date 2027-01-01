@@ -1,3 +1,4 @@
+import { WifiOff } from 'lucide-react'
 import { BrowserRouter, Navigate, Route, Routes, useMatch, useParams } from 'react-router-dom'
 import { EnvironmentDashboard, EnvironmentsOverview } from '../features/hosts/index.ts'
 import { AccountPage } from '../features/account/index.ts'
@@ -11,14 +12,20 @@ import { VulnerabilitiesPage } from '../features/vulnerabilities/index.ts'
 import { VolumesPage } from '../features/volumes/index.ts'
 import { DeploymentDetailPage, DeploymentsPage } from '../features/deployments/index.ts'
 import { NotificationsPage } from '../features/notifications/index.ts'
-import { LoginPage, SetupPage, useCurrentUser, useLogout } from '../features/auth/index.ts'
+import { CURRENT_USER_KEY, LoginPage, SetupPage, useCurrentUser, useLogout } from '../features/auth/index.ts'
+import { discardOidcError } from '../features/auth/oidcError.ts'
 import { AppShell } from './layout/AppShell.tsx'
 import { NotAllowedPage } from './layout/PlaceholderPages.tsx'
 import { useHostEvents } from '../shared/realtime/useHostEvents.ts'
 import { Providers } from './providers.tsx'
-import { Fragment, useLayoutEffect, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { applyLanguage, resolveLanguage } from '../shared/i18n/index.ts'
+import { ApiError } from '../shared/api/client.ts'
+import { Button } from '../shared/ui/index.ts'
+import './LoadFailedPage.css'
+import './SignOutFailedNotice.css'
 
 /** Subscribes to docker events of the environment in the URL; leaving `/environments/:id/*` unsubscribes. */
 function HostEventsBridge() {
@@ -40,20 +47,96 @@ function ConsoleRoute() {
   return allowed ? <ContainerConsolePage /> : <NotAllowedPage />
 }
 
-function AuthGate() {
+function isSetupRequired(error: unknown) {
+  return error instanceof ApiError && error.status === 403 && error.code === 'SETUP_REQUIRED' && !error.path?.startsWith('/auth/')
+}
+
+/**
+ * The server answers every call of a user with a pending setup step (e.g. 2FA switched on for admins) with 403
+ * SETUP_REQUIRED. /auth/me is cached forever, so refetch it: AuthGate then shows the setup page. /auth/* answers
+ * are ignored to avoid a loop.
+ */
+function SetupRequiredWatcher() {
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: CURRENT_USER_KEY })
+    const unsubscribeQueries = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error' && isSetupRequired(event.action.error)) refresh()
+    })
+    const unsubscribeMutations = queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'error' && isSetupRequired(event.action.error)) refresh()
+    })
+    return () => {
+      unsubscribeQueries()
+      unsubscribeMutations()
+    }
+  }, [queryClient])
+  return null
+}
+
+/** Shown when the first load of the current user fails (server restarting, network down). Try again refetches it. */
+function LoadFailedPage({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }) {
   const { t } = useTranslation('app')
-  const { data: user, isPending, isError } = useCurrentUser()
+  // The live region covers only the text: a retry must not re-announce the button.
+  return (
+    <div className="load-failed">
+      <div className="load-failed__body">
+        <span className="load-failed__icon">
+          <WifiOff size={20} strokeWidth={1.75} aria-hidden="true" />
+        </span>
+        <div role="alert">
+          <p className="load-failed__title">{t('App.couldNotReachTheServer')}</p>
+          <p className="load-failed__desc">{t('App.couldNotReachTheServerDescription')}</p>
+        </div>
+        <div className="load-failed__action">
+          <Button variant="primary" loading={retrying} onClick={onRetry}>
+            {t('App.tryAgain')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Shown when signing out fails: the session is still open, so say so and offer a retry. */
+function SignOutFailedNotice({ onRetry, onDismiss, retrying }: { onRetry: () => void; onDismiss: () => void; retrying: boolean }) {
+  const { t } = useTranslation('app')
+  return (
+    <div className="signout-failed">
+      <p className="signout-failed__text" role="alert">
+        {t('App.signOutFailed')}
+      </p>
+      <Button variant="primary" size="sm" loading={retrying} onClick={onRetry}>
+        {t('App.tryAgain')}
+      </Button>
+      <Button size="sm" onClick={onDismiss}>
+        {t('App.dismiss')}
+      </Button>
+    </div>
+  )
+}
+
+function AuthGate() {
+  const { data: user, isPending, isError, refetch, isFetching } = useCurrentUser()
   const logout = useLogout()
   // The user's language (or the browser's while none is chosen) applies before the first paint. Without a
   // session (login, reset, setup, after logout) it is the browser language, never the previous user's.
   const locale = user?.locale
-  const settled = !isPending && !isError
+  // A failed background refetch keeps the cached user: the error page is only for a failed first load.
+  const loadFailed = isError && user === undefined
+  const settled = !isPending && !loadFailed
   useLayoutEffect(() => {
     if (settled) applyLanguage(resolveLanguage(locale))
   }, [settled, locale])
 
+  // A failed single sign-on is only worth showing until someone is signed in.
+  const signedIn = Boolean(user)
+  useEffect(() => {
+    if (signedIn) discardOidcError()
+  }, [signedIn])
+
   if (isPending) return <div aria-busy="true" />
-  if (isError) return <p role="alert">{t('App.couldNotReachTheServer')}</p>
+  if (loadFailed) return <LoadFailedPage onRetry={() => void refetch()} retrying={isFetching} />
   if (user === null) return <LoginPage />
   // setupStep is authoritative; older responses only carry setupRequired (= password step).
   const setupStep = user.setupStep ?? (user.setupRequired ? 'PASSWORD' : null)
@@ -64,6 +147,7 @@ function AuthGate() {
   return (
     <AppShell user={user} onSignOut={() => logout.mutate()} signingOut={logout.isPending}>
       <HostEventsBridge />
+      {logout.isError && <SignOutFailedNotice onRetry={() => logout.mutate()} onDismiss={() => logout.reset()} retrying={logout.isPending} />}
       <Routes>
         <Route path="/" element={<EnvironmentsOverview role={user.role} />} />
         <Route path="/environments/:id" element={<EnvironmentDashboard />} />
@@ -119,6 +203,7 @@ export function App() {
   return (
     <Providers>
       <BrowserRouter>
+        <SetupRequiredWatcher />
         <LanguageBoundary>
           <AuthGate />
         </LanguageBoundary>

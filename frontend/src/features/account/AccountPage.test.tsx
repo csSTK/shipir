@@ -114,6 +114,18 @@ describe('AccountPage', () => {
     })
   })
 
+  it('names the wait when changing the password is rate limited', async () => {
+    route({
+      'POST /auth/password': () => {
+        throw new ApiError(429, 'x', 'TOO_MANY_ATTEMPTS', undefined, undefined, 42)
+      },
+    })
+    renderPage()
+    fillValid()
+    fireEvent.click(submit())
+    expect(await screen.findByText(/try again in 42 seconds/i)).toBeInTheDocument()
+  })
+
   it('shows a wrong current password inline', async () => {
     route({
       'POST /auth/password': () => {

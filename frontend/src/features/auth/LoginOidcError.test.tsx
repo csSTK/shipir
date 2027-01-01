@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '../../shared/api/client.ts'
 import { LoginPage } from './LoginPage.tsx'
+import { discardOidcError } from './oidcError.ts'
 
 vi.mock('../../shared/api/client.ts', async (importActual) => ({
   ...(await importActual<typeof import('../../shared/api/client.ts')>()),
@@ -20,6 +21,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  discardOidcError()
   vi.restoreAllMocks()
   vi.resetAllMocks()
   window.history.replaceState(null, '', '/')
@@ -48,5 +50,15 @@ describe('LoginPage oidc_error handling', () => {
     expect(window.location.search).toBe('')
     expect(replaceState).toHaveBeenCalledTimes(1)
     expect(alertTextAtClean[0]).toMatch(/groups do not give you access/)
+  })
+
+  it('explains an unreadable stored client secret', async () => {
+    window.history.replaceState(null, '', '/?oidc_error=SECRET_UNREADABLE')
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <LoginPage />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(/stored client secret cannot be read/)).toBeInTheDocument()
   })
 })

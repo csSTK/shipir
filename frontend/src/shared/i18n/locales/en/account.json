@@ -58,6 +58,7 @@
   "TokensSection.longestAllowed": "Longest allowed",
   "TokensSection.theExpiryIsNotAllowed": "The expiry is not allowed. Choose a shorter lifetime.",
   "TokensSection.couldNotCreateTheToken": "Could not create the token. Please try again.",
+  "TokensSection.tokenLimitReached": "You have reached the limit of API tokens. Revoke a token you no longer need, then try again.",
   "TokensSection.days_one": "{{count}} day",
   "TokensSection.days_other": "{{count}} days",
   "AccountPage.language": "Language",

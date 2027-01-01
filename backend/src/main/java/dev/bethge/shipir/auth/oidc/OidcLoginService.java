@@ -60,7 +60,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -168,7 +167,7 @@ class OidcLoginService {
                 .authorizationUri(metadata.authorizationEndpoint())
                 .clientId(config.clientId())
                 .redirectUri(redirectUri)
-                .scopes(Set.of(config.scopes().split("\\s+")))
+                .scopes(new java.util.LinkedHashSet<>(java.util.Arrays.asList(config.scopes().trim().split("\\s+"))))
                 .state(randomToken.generateKey())
                 .additionalParameters(params -> {
                     params.put(OidcParameterNames.NONCE, nonce);
@@ -324,7 +323,7 @@ class OidcLoginService {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .redirectUri(redirectUri)
-                .scope(config.scopes().split("\\s+"))
+                .scope(new java.util.LinkedHashSet<>(java.util.Arrays.asList(config.scopes().trim().split("\\s+"))))
                 .authorizationUri(metadata.authorizationEndpoint()).tokenUri(metadata.tokenEndpoint())
                 .jwkSetUri(metadata.jwksUri()).issuerUri(config.issuer()).userNameAttributeName("sub").build();
         cachedRegistration = new CachedRegistration(key, registration);

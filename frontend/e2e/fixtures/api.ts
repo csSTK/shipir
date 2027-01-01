@@ -111,7 +111,9 @@ export const test = base.extend<{ api: ApiMock }>({
             await route.fulfill({ status: 501, json: { error: `No e2e mock registered for ${id}` } }).catch(() => {})
             return
           }
-          await route.fulfill({ status: mocked.status ?? 200, json: mocked.body ?? null }).catch(() => {})
+          // No body given: send an empty one, like the backend does for 200/202 without content.
+          const status = mocked.status ?? 200
+          await route.fulfill(mocked.body === undefined ? { status } : { status, json: mocked.body }).catch(() => {})
       }
 
       await use({

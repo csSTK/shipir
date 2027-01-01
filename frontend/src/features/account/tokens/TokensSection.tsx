@@ -21,6 +21,9 @@ const EXPIRY_OPTIONS = [
 const DAY_MS = 86_400_000
 
 function createError(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'TOKEN_LIMIT_REACHED') {
+    return i18n.t('account:TokensSection.tokenLimitReached')
+  }
   if (error instanceof ApiError && error.code === 'INVALID_EXPIRY') {
     return i18n.t('account:TokensSection.theExpiryIsNotAllowed')
   }

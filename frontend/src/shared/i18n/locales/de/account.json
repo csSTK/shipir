@@ -58,6 +58,7 @@
   "TokensSection.longestAllowed": "Maximal erlaubt",
   "TokensSection.theExpiryIsNotAllowed": "Das Ablaufdatum ist nicht erlaubt. Wähle eine kürzere Laufzeit.",
   "TokensSection.couldNotCreateTheToken": "Das Token konnte nicht erstellt werden. Bitte versuche es erneut.",
+  "TokensSection.tokenLimitReached": "Das Limit für API-Token ist erreicht. Widerrufe ein Token, das du nicht mehr brauchst, und versuche es erneut.",
   "TokensSection.days_one": "{{count}} Tag",
   "TokensSection.days_other": "{{count}} Tage",
   "AccountPage.language": "Sprache",

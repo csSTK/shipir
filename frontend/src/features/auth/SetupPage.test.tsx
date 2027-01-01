@@ -114,6 +114,14 @@ describe('SetupPage', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['auth', 'me'] }))
   })
 
+  it('names the wait when setting the password is rate limited', async () => {
+    apiFetchMock.mockRejectedValue(new ApiError(429, '{}', 'TOO_MANY_ATTEMPTS', undefined, undefined, 42))
+    renderPage()
+    fillValid()
+    fireEvent.click(submit())
+    expect(await screen.findByRole('alert')).toHaveTextContent(/try again in 42 seconds/i)
+  })
+
   it('shows readable messages for server PASSWORD_POLICY violations', async () => {
     apiFetchMock.mockRejectedValue(
       new ApiError(400, '{}', 'PASSWORD_POLICY', ['SAME_AS_CURRENT', 'MISSING_SYMBOL']),

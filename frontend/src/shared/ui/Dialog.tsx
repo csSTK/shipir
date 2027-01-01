@@ -1,6 +1,6 @@
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion } from 'motion/react'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Button } from './Button.tsx'
 import { springSmooth, useFadeMotion, usePopMotion } from './motion.ts'
@@ -28,10 +28,14 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
   const pop = usePopMotion(springSmooth, 0.96)
   const fade = useFadeMotion()
   // Controlled dialogs have no Radix Trigger, so remember the opener to restore focus on close.
-  const opener = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    if (open) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  }, [open])
+  // Captured in the render that switches `open` to true: an autoFocus child steals focus in the
+  // commit that follows, so any later hook (layout effect) would remember the dialog's own input.
+  const [opener, setOpener] = useState<HTMLElement | null>(null)
+  const [wasOpen, setWasOpen] = useState(false)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setOpener(document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  }
   return (
     <RadixDialog.Root open={open} onOpenChange={(next) => (dismissible || next) && onOpenChange(next)}>
       <AnimatePresence>
@@ -46,7 +50,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
                 forceMount
                 onCloseAutoFocus={(e) => {
                   e.preventDefault()
-                  opener.current?.focus()
+                  opener?.focus()
                 }}
               >
                 <motion.div className={`ui-dialog ui-dialog--${size}`} {...pop}>

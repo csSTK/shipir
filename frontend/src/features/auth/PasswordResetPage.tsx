@@ -13,7 +13,6 @@ import './LoginPage.css'
 import './PasswordResetPage.css'
 
 const NEUTRAL_MESSAGE = () => i18n.t('auth:PasswordResetPage.ifTheAccountExistsA')
-const CODE_PATTERN = /^\d{6}$/
 
 interface Props {
   onBack: () => void
@@ -145,15 +144,17 @@ function ConfirmStep({
   const errorId = useId()
   useEffect(() => ref.current?.focus(), [])
 
-  const rules = checkPassword(next, username, confirmation)
-  const canSubmit = CODE_PATTERN.test(code) && isPasswordValid(next, username, confirmation) && !confirm.isPending
+  const name = username.trim()
+  const trimmedCode = code.trim()
+  const rules = checkPassword(next, name, confirmation)
+  const canSubmit = trimmedCode !== '' && isPasswordValid(next, name, confirmation) && !confirm.isPending
   const errors = confirm.isError ? confirmErrors(confirm.error) : null
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (!canSubmit) return
     confirm.mutate(
-      { username, code, newPassword: next },
+      { username: name, code: trimmedCode, newPassword: next },
       { onSuccess: onDone, onError: (error) => isNotFound(error) && onUnavailable() },
     )
   }
@@ -169,15 +170,15 @@ function ConfirmStep({
           {NEUTRAL_MESSAGE()}
         </p>
         <label className="login__field">
-          <span>{t('PasswordResetPage.6DigitCode')}</span>
+          <span>{t('PasswordResetPage.resetCode')}</span>
           <input
             ref={ref}
-            className="reset__code"
             value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-            inputMode="numeric"
+            onChange={(e) => setCode(e.target.value)}
             autoComplete="one-time-code"
-            maxLength={6}
+            maxLength={128}
+            autoCapitalize="none"
+            spellCheck={false}
             disabled={confirm.isPending}
             {...fieldError(errorId, errors?.invalidCode === true)}
           />
