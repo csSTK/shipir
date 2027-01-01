@@ -34,7 +34,7 @@ async function openStepTwo() {
 }
 const confirm = () => screen.getByRole('button', { name: /reset password/i })
 function fillStepTwo(code = '123456') {
-  type(/6-digit code/i, code)
+  type(/Reset code/i, code)
   type('New password', GOOD)
   type('Confirm new password', GOOD)
 }
@@ -61,8 +61,8 @@ describe('password reset', () => {
       body: { username: 'admin' },
     })
     expect(screen.getByText('If the account exists, a code has been issued.')).toBeInTheDocument()
-    expect(screen.getByLabelText(/6-digit code/i)).toHaveAttribute('autocomplete', 'one-time-code')
-    expect(screen.getByLabelText(/6-digit code/i)).toHaveAttribute('inputmode', 'numeric')
+    expect(screen.getByLabelText(/Reset code/i)).toHaveAttribute('autocomplete', 'one-time-code')
+    expect(screen.getByLabelText(/Reset code/i)).not.toHaveAttribute('inputmode', 'numeric')
   })
 
   it('marks each password rule with a 16px icon hidden from assistive tech and states it as text', async () => {
@@ -90,9 +90,9 @@ describe('password reset', () => {
   it('keeps reset disabled until code and password rules pass', async () => {
     await openStepTwo()
     expect(confirm()).toBeDisabled()
-    fillStepTwo('12')
+    fillStepTwo('   ')
     expect(confirm()).toBeDisabled()
-    type(/6-digit code/i, '123456')
+    type(/Reset code/i, '123456')
     expect(confirm()).toBeEnabled()
     type('Confirm new password', GOOD + 'x')
     expect(confirm()).toBeDisabled()
@@ -113,7 +113,7 @@ describe('password reset', () => {
     fireEvent.click(confirm())
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/invalid or expired/i)
-    const code = screen.getByLabelText('6-digit code')
+    const code = screen.getByLabelText('Reset code')
     expect(code).toHaveAttribute('aria-describedby', alert.id)
     expect(code).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByLabelText('New password')).not.toHaveAttribute('aria-invalid')
@@ -124,6 +124,25 @@ describe('password reset', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /request a new code/i }))
     expect(screen.getByRole('button', { name: /request code/i })).toBeInTheDocument()
+  })
+
+  it('sends a pasted 43-character base64url code trimmed of spaces and the username trimmed', async () => {
+    const token = 'Ab3_-xYz'.repeat(5) + 'Ab3'
+    expect(token).toHaveLength(43)
+    renderLogin()
+    fireEvent.click(await screen.findByRole('button', { name: /forgot password/i }))
+    type('Username', '  admin  ')
+    apiFetchMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(screen.getByRole('button', { name: /request code/i }))
+    await screen.findByLabelText(/reset code/i)
+    fillStepTwo(`  ${token}  `)
+    apiFetchMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(confirm())
+    await screen.findByRole('heading', { name: /sign in to shipir/i })
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/auth/password-reset/confirm', {
+      method: 'POST',
+      body: { username: 'admin', code: token, newPassword: GOOD },
+    })
   })
 
   it('lists violations for PASSWORD_POLICY', async () => {
@@ -137,7 +156,7 @@ describe('password reset', () => {
     const next = screen.getByLabelText('New password')
     expect(next).toHaveAttribute('aria-describedby', message.closest('[role="alert"]')?.id)
     expect(next).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByLabelText('6-digit code')).not.toHaveAttribute('aria-invalid')
+    expect(screen.getByLabelText('Reset code')).not.toHaveAttribute('aria-invalid')
   })
 
   it('returns to login with a success notice after a reset', async () => {
