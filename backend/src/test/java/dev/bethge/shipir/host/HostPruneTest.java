@@ -169,6 +169,66 @@ class HostPruneTest extends HostApiTestBase {
     }
 
     @Test
+    void timedOutItemIsCountedAndPruneContinuesWithRemainingItemsAndCategories() throws Exception {
+        PruneCandidateDto c2 = new PruneCandidateDto("c2", "web-2", 200L, "app");
+        when(containers.listPrunable(any(), any())).thenReturn(List.of(C1, c2));
+        doThrow(new DockerConnectionException(DockerErrorCode.TIMEOUT, "slow", null))
+                .when(containers).removeContainer(any(), any(), eq("c1"), eq(false));
+        mvc.perform(login("operator").write(post("/api/hosts/{h}/prune", host))
+                        .contentType(MediaType.APPLICATION_JSON).content(ALL))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.containers.timedOut").value(1))
+                .andExpect(jsonPath("$.containers.removed").value(1))
+                .andExpect(jsonPath("$.containers.skipped").value(0))
+                .andExpect(jsonPath("$.containers.reclaimedBytes").value(200))
+                .andExpect(jsonPath("$.images.removed").value(2))
+                .andExpect(jsonPath("$.images.timedOut").value(0))
+                .andExpect(jsonPath("$.volumes.removed").value(1))
+                .andExpect(jsonPath("$.networks.removed").value(1))
+                .andExpect(jsonPath("$.reclaimedBytes").value(6200));
+        verify(containers).removeContainer(any(), any(), eq("c2"), eq(false));
+        verify(volumes).removeVolume(any(), any(), eq("plain"));
+        verify(networks).removeNetwork(any(), any(), eq("n1"));
+        verify(images).removeImage(any(), any(), eq("sha256:i2"));
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE action = 'RESOURCE_PRUNE'", Integer.class))
+                .isEqualTo(1);
+        Map<String, Object> audit = jdbc.queryForMap(
+                "SELECT outcome, details::text AS details FROM audit_log WHERE action = 'RESOURCE_PRUNE'");
+        assertThat(audit.get("outcome")).isEqualTo("SUCCESS");
+        assertThat((String) audit.get("details")).contains("\"containers\": 1").contains("\"containersTimedOut\": 1")
+                .contains("\"imagesTimedOut\": 0").contains("\"images\": 2");
+    }
+
+    @Test
+    void itemAfterATimedOutOneThatIsGoneOrInUseIsSkippedNotRemovedOrTimedOut() throws Exception {
+        PruneCandidateDto c2 = new PruneCandidateDto("c2", "web-2", 200L, "app");
+        PruneCandidateDto c3 = new PruneCandidateDto("c3", "web-3", 300L, "app");
+        when(containers.listPrunable(any(), any())).thenReturn(List.of(C1, c2, c3));
+        doThrow(new DockerConnectionException(DockerErrorCode.TIMEOUT, "slow", null))
+                .when(containers).removeContainer(any(), any(), eq("c1"), eq(false));
+        doThrow(new DockerConnectionException(DockerErrorCode.NOT_FOUND, "gone", null))
+                .when(containers).removeContainer(any(), any(), eq("c2"), eq(false));
+        mvc.perform(login("admin").write(post("/api/hosts/{h}/prune", host))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"containers\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.containers.timedOut").value(1))
+                .andExpect(jsonPath("$.containers.skipped").value(1))
+                .andExpect(jsonPath("$.containers.removed").value(1));
+    }
+
+    @Test
+    void timedOutIsZeroInTheResponseWhenNothingTimedOut() throws Exception {
+        mvc.perform(login("admin").write(post("/api/hosts/{h}/prune", host))
+                        .contentType(MediaType.APPLICATION_JSON).content(ALL))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.containers.timedOut").value(0))
+                .andExpect(jsonPath("$.images.timedOut").value(0))
+                .andExpect(jsonPath("$.volumes.timedOut").value(0))
+                .andExpect(jsonPath("$.networks.timedOut").value(0));
+    }
+
+    @Test
     void emptySelectionIs400() throws Exception {
         mvc.perform(login("admin").write(post("/api/hosts/{h}/prune", host))
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))

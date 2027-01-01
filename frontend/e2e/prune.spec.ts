@@ -16,10 +16,10 @@ const local = {
 }
 const group = (count: number, sizeBytes = 0) => ({ count, sizeBytes, items: [] })
 const preview = { containers: group(2), images: group(3, 3 * 1024 ** 2), volumes: group(1), networks: group(1), managedVolumesExcluded: 0 }
-const counts = (removed: number) => ({ removed, skipped: 0, reclaimedBytes: 0 })
+const counts = (removed: number) => ({ removed, skipped: 0, timedOut: 0, reclaimedBytes: 0 })
 const result = {
   containers: counts(2),
-  images: { removed: 3, skipped: 0, reclaimedBytes: 3 * 1024 ** 2 },
+  images: { removed: 3, skipped: 0, timedOut: 0, reclaimedBytes: 3 * 1024 ** 2 },
   volumes: counts(0),
   networks: counts(1),
   reclaimedBytes: 3 * 1024 ** 2,

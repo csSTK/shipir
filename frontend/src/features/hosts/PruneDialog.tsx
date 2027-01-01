@@ -32,6 +32,7 @@ function Result({ result }: { result: PruneResult }) {
         {rows.map(([label, r]) => (
           <li key={label}>
             {t('PruneDialog.removedLabelRemoved', { removed: r.removed, label })}{r.skipped > 0 && t('PruneDialog.skippedSkipped', { skipped: r.skipped })}
+            {r.timedOut > 0 && <span className="prune__timeout">{t('PruneDialog.timedOut', { timedOut: r.timedOut })}</span>}
           </li>
         ))}
       </ul>

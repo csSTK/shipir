@@ -24,10 +24,10 @@ const preview = {
   networks: group(4),
   managedVolumesExcluded: 2,
 }
-const counts = (removed: number) => ({ removed, skipped: 0, reclaimedBytes: 0 })
+const counts = (removed: number) => ({ removed, skipped: 0, timedOut: 0, reclaimedBytes: 0 })
 const result = {
   containers: counts(2),
-  images: { removed: 3, skipped: 1, reclaimedBytes: 3 * 1024 ** 2 },
+  images: { removed: 3, skipped: 1, timedOut: 0, reclaimedBytes: 3 * 1024 ** 2 },
   volumes: counts(0),
   networks: counts(4),
   reclaimedBytes: 3 * 1024 ** 2,
@@ -63,6 +63,22 @@ describe('PruneDialog', () => {
       '/hosts/h1/prune',
       { method: 'POST', body: { containers: true, images: 'UNUSED', volumes: true, networks: true, includeManagedVolumes: false } },
     ])
+  })
+
+  it('shows how many items did not finish in time next to the category', async () => {
+    setup(() => Promise.resolve({ ...result, containers: { ...counts(2), timedOut: 2 } }))
+    await screen.findByLabelText('Preview')
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean up' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('2 containers removed'))
+    expect(screen.getByText('2 did not finish in time; Docker may still remove them')).toBeInTheDocument()
+  })
+
+  it('shows no timed-out text when every item finished in time', async () => {
+    setup()
+    await screen.findByLabelText('Preview')
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean up' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('3 images removed, 1 skipped'))
+    expect(screen.queryByText(/did not finish in time/)).not.toBeInTheDocument()
   })
 
   it('disables the action when nothing is selected', async () => {

@@ -343,6 +343,8 @@ public class HostResourcesService {
     @Auditable(action = "RESOURCE_PRUNE", targetType = "HOST", targetId = "#hostId",
             details = "{containers: #result.containers.removed, images: #result.images.removed, "
                     + "volumes: #result.volumes.removed, networks: #result.networks.removed, "
+                    + "containersTimedOut: #result.containers.timedOut, imagesTimedOut: #result.images.timedOut, "
+                    + "volumesTimedOut: #result.volumes.timedOut, networksTimedOut: #result.networks.timedOut, "
                     + "reclaimedBytes: #result.reclaimedBytes, imageScope: #request.images?.name(), "
                     + "includeManagedVolumes: #request.withManagedVolumes()}")
     PruneResponse prune(UUID hostId, PruneRequest request) {
@@ -386,10 +388,11 @@ public class HostResourcesService {
                 : all.stream().filter(v -> v.composeProject() == null || !managedProjects.contains(v.composeProject())).toList();
     }
 
-    /** Removes each candidate; NOT_FOUND / IN_USE / BUILTIN_NETWORK mean it changed meanwhile and count as skipped. */
+    /** Removes each candidate; TIMEOUT (outcome unknown) counts as timedOut and the loop goes on; NOT_FOUND / IN_USE / BUILTIN_NETWORK mean it changed meanwhile and count as skipped. */
     private static PruneResponse.Result removeAll(List<PruneCandidateDto> candidates, Consumer<String> remove) {
         int removed = 0;
         int skipped = 0;
+        int timedOut = 0;
         long bytes = 0;
         for (PruneCandidateDto candidate : candidates) {
             try {
@@ -398,6 +401,10 @@ public class HostResourcesService {
                 bytes += candidate.sizeBytes() == null ? 0 : candidate.sizeBytes();
             } catch (DockerConnectionException e) {
                 DockerErrorCode code = e.getCode();
+                if (code == DockerErrorCode.TIMEOUT) {
+                    timedOut++;
+                    continue;
+                }
                 if (code != DockerErrorCode.NOT_FOUND && code != DockerErrorCode.IN_USE
                         && code != DockerErrorCode.BUILTIN_NETWORK) {
                     throw e;
@@ -405,7 +412,7 @@ public class HostResourcesService {
                 skipped++;
             }
         }
-        return new PruneResponse.Result(removed, skipped, bytes);
+        return new PruneResponse.Result(removed, skipped, timedOut, bytes);
     }
 
     /**
