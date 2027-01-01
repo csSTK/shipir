@@ -27,6 +27,7 @@ interface Env {
   messages: object[]
   send?: () => unknown
   confirm?: () => unknown
+  remove?: () => unknown
   list?: object[]
 }
 let env: Env
@@ -60,7 +61,7 @@ function route(p: string, method: string, body: unknown): unknown {
   if (method === 'POST' && p === '/ai/sessions/s1/messages') return env.send ? env.send() : { runId: RUN }
   if (method === 'POST' && p.startsWith('/ai/sessions/s1/actions/')) return env.confirm ? env.confirm() : { messageId: 'm2', status: 'CONFIRMED', error: false, result: 'ok' }
   if (method === 'PATCH' && p === '/ai/sessions/s1') return { ...session, ...(body as object) }
-  if (method === 'DELETE' && p === '/ai/sessions/s1') return null
+  if (method === 'DELETE' && p === '/ai/sessions/s1') return env.remove ? env.remove() : null
   return new Error(`unmocked ${method} ${p}`)
 }
 
@@ -83,6 +84,9 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+// The connection hint is an always-mounted live region next to the composer; the rate limit notice is the status inside the conversation.
+const connectionHint = () => document.querySelector('.chat-connection') as HTMLElement
+const rateLimitStatus = () => screen.getByText('Rate limit reached').closest('[role="status"]') as HTMLElement
 const calls = (method: string) => seen.filter((c) => c.method === method)
 
 describe('ChatPage', () => {
@@ -94,6 +98,45 @@ describe('ChatPage', () => {
     const list = screen.getByRole('navigation', { name: 'Chats' })
     expect(within(list).getByRole('link', { name: /Old chat/ })).toHaveAttribute('href', '/assistant/s2')
     expect(subscribe).toHaveBeenCalledWith('/topic/chat/s1', expect.anything())
+  })
+
+  it('stays silent while the connection is still being set up, then explains the disabled Send and lets the draft be typed', async () => {
+    renderAt('/assistant/s1')
+    const field = await screen.findByLabelText('Message')
+    vi.useFakeTimers()
+    try {
+      act(() => handlers.onState('connecting'))
+      expect(connectionHint()).toBeEmptyDOMElement()
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(connectionHint()).toHaveTextContent('Connecting…')
+      expect(field).toBeEnabled()
+      fireEvent.change(field, { target: { value: 'Draft while offline' } })
+      expect(field).toHaveValue('Draft while offline')
+      const send = screen.getByRole('button', { name: 'Send' })
+      expect(send).toBeDisabled()
+      expect(send).toHaveAccessibleDescription('Connecting…')
+      act(() => handlers.onState('connected'))
+      expect(connectionHint()).toBeEmptyDOMElement()
+      expect(send).toBeEnabled()
+      expect(send).not.toHaveAttribute('aria-describedby')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('points at the reverse proxy when the connection stays down', async () => {
+    renderAt('/assistant/s1')
+    await screen.findByLabelText('Message')
+    vi.useFakeTimers()
+    try {
+      act(() => handlers.onState('reconnecting'))
+      act(() => { vi.advanceTimersByTime(6000) })
+      expect(connectionHint()).toHaveTextContent('No live connection. Check that the reverse proxy forwards WebSockets.')
+      act(() => handlers.onState('connected'))
+      expect(connectionHint()).toBeEmptyDOMElement()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sends on plain Enter but not while an IME composition is active', async () => {
@@ -137,7 +180,7 @@ describe('ChatPage', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
       frame({ runId: RUN, type: 'RATE_LIMIT_WAIT', seconds: 3 })
-      expect(screen.getByRole('status')).toHaveTextContent('Rate limit reached, retrying in 3s')
+      expect(rateLimitStatus()).toHaveTextContent('Rate limit reached, retrying in 3s')
       expect(screen.queryByText('Thinking…')).not.toBeInTheDocument()
       act(() => void vi.advanceTimersByTime(1000))
       expect(screen.getByText(/retrying in 2s/)).toBeInTheDocument()
@@ -155,15 +198,15 @@ describe('ChatPage', () => {
     try {
       frame({ runId: RUN, type: 'RATE_LIMIT_WAIT', seconds: 5 })
       act(() => void vi.advanceTimersByTime(500))
-      expect(screen.getByRole('status')).toHaveTextContent('retrying in 5s')
+      expect(rateLimitStatus()).toHaveTextContent('retrying in 5s')
       frame({ runId: RUN, type: 'RATE_LIMIT_WAIT', seconds: 2 })
       act(() => void vi.advanceTimersByTime(500))
-      expect(screen.getByRole('status')).toHaveTextContent('retrying in 2s')
+      expect(rateLimitStatus()).toHaveTextContent('retrying in 2s')
       act(() => void vi.advanceTimersByTime(500))
-      expect(screen.getByRole('status')).toHaveTextContent('retrying in 1s')
+      expect(rateLimitStatus()).toHaveTextContent('retrying in 1s')
       act(() => void vi.advanceTimersByTime(5000))
-      expect(screen.getByRole('status')).toHaveTextContent('Rate limit reached, retrying…')
-      expect(screen.getByRole('status')).not.toHaveTextContent('-')
+      expect(rateLimitStatus()).toHaveTextContent('Rate limit reached, retrying…')
+      expect(rateLimitStatus()).not.toHaveTextContent('-')
     } finally {
       vi.useRealTimers()
     }
@@ -172,7 +215,7 @@ describe('ChatPage', () => {
   it('announces only the static rate limit text to assistive tech', async () => {
     await startRun()
     frame({ runId: RUN, type: 'RATE_LIMIT_WAIT', seconds: 9 })
-    const status = screen.getByRole('status')
+    const status = rateLimitStatus()
     expect(status.querySelector('[aria-hidden="true"]:not(svg)')).toHaveTextContent('retrying in 9s')
     expect(status).not.toHaveAttribute('aria-label')
   })
@@ -252,5 +295,21 @@ describe('ChatPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(calls('DELETE')).toHaveLength(1))
+  })
+
+  it('shows a failed delete inside the dialog and clears it when the dialog is reopened', async () => {
+    env.remove = () => new Error('HTTP 500')
+    renderAt('/assistant/s1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete chat' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete this chat?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not delete the chat. Try again.')
+    expect(screen.queryByText('Could not save the change. Try again.')).not.toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Delete chat' }))
+    const reopened = screen.getByRole('dialog', { name: 'Delete this chat?' })
+    expect(within(reopened).queryByRole('alert')).not.toBeInTheDocument()
   })
 })

@@ -25,6 +25,14 @@ public interface AiTool {
 
     ToolResult execute(Map<String, Object> args, ToolContext ctx);
 
+    /**
+     * For write tools: names of what the call acts on (key to display name), looked up as the user when the call is
+     * proposed. Throws when the target does not exist or is not visible, which rejects the proposal.
+     */
+    default Map<String, String> targets(Map<String, Object> args, ToolContext ctx) {
+        return Map.of();
+    }
+
     default boolean allowedFor(Role role) {
         return role != null && role.ordinal() <= requiredRole().ordinal();
     }

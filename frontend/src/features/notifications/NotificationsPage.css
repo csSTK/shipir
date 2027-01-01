@@ -113,3 +113,7 @@
     flex: none;
   }
 }
+.notifs__more {
+  align-self: center;
+  margin-top: var(--space-4);
+}

@@ -1,5 +1,6 @@
 package dev.bethge.shipir.backup;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -8,11 +9,19 @@ import java.util.Arrays;
 
 /**
  * Minimal streaming tar (ustar) writer. File sizes must be known up front; names longer than ustar allows are
- * written with a PAX {@code path} record. Not thread-safe, does not close the underlying stream.
+ * written with a PAX {@code path} record, sizes above 8 GiB - 1 with a PAX {@code size} record. Not thread-safe,
+ * does not close the underlying stream.
  */
 final class TarWriter {
 
     private static final int BLOCK = 512;
+    /** Largest size the 11-digit octal ustar size field holds: 8 GiB - 1. */
+    private static final long MAX_USTAR_SIZE = 077777777777L;
+    /**
+     * mtime is clamped to the range of its 11-digit octal field, [0, 077777777777]: a file dated before 1970 or after
+     * the field's range gets the nearest representable time, so the backup does not abort on it.
+     */
+    private static final long MAX_MTIME = 077777777777L;
 
     private final OutputStream out;
     private final byte[] buffer = new byte[64 * 1024];
@@ -25,19 +34,31 @@ final class TarWriter {
         header(name.endsWith("/") ? name : name + "/", 0, mtimeSeconds, '5', 0755);
     }
 
-    /** Writes exactly {@code size} bytes from {@code data}; fails if the stream is shorter (file shrank). */
-    void file(String name, long size, long mtimeSeconds, InputStream data) throws IOException {
+    /**
+     * Writes exactly {@code size} bytes from {@code data}. If the stream is shorter (the file shrank after its size
+     * was read), the rest is filled with zero bytes so the archive stays valid, and the result is {@code false}.
+     */
+    boolean file(String name, long size, long mtimeSeconds, InputStream data) throws IOException {
         header(name, size, mtimeSeconds, '0', 0644);
         long remaining = size;
+        boolean complete = true;
         while (remaining > 0) {
             int n = data.read(buffer, 0, (int) Math.min(buffer.length, remaining));
             if (n < 0) {
-                throw new IOException("File changed while being archived: " + name);
+                complete = false;
+                Arrays.fill(buffer, (byte) 0);
+                while (remaining > 0) {
+                    int zeros = (int) Math.min(buffer.length, remaining);
+                    out.write(buffer, 0, zeros);
+                    remaining -= zeros;
+                }
+                break;
             }
             out.write(buffer, 0, n);
             remaining -= n;
         }
         pad(size);
+        return complete;
     }
 
     void finish() throws IOException {
@@ -57,14 +78,22 @@ final class TarWriter {
                 needsPax = false;
             }
         }
+        ByteArrayOutputStream pax = new ByteArrayOutputStream();
         if (needsPax) {
-            byte[] record = paxRecord("path", name);
-            rawHeader("PaxHeader", "", record.length, mtime, 'x', 0644);
-            out.write(record);
-            pad(record.length);
+            pax.write(paxRecord("path", name));
             shortName = truncate(name, 99);
         }
-        rawHeader(shortName, prefix, size, mtime, type, mode);
+        boolean sizeInPax = size > MAX_USTAR_SIZE;
+        if (sizeInPax) {
+            pax.write(paxRecord("size", Long.toString(size)));
+        }
+        if (pax.size() > 0) {
+            rawHeader("PaxHeader", "", pax.size(), mtime, 'x', 0644);
+            pax.writeTo(out);
+            pad(pax.size());
+        }
+        // A size that does not fit the ustar field is written as 0 there; readers take the PAX size record instead.
+        rawHeader(shortName, prefix, sizeInPax ? 0 : size, mtime, type, mode);
     }
 
     /** Index of a '/' that leaves a prefix of at most 155 and a name of at most 100 bytes, or -1. */
@@ -106,7 +135,7 @@ final class TarWriter {
         octal(h, 108, 8, 0);
         octal(h, 116, 8, 0);
         octal(h, 124, 12, size);
-        octal(h, 136, 12, mtime);
+        octal(h, 136, 12, Math.min(Math.max(mtime, 0), MAX_MTIME));
         Arrays.fill(h, 148, 156, (byte) ' ');
         h[156] = (byte) type;
         put(h, 257, 6, "ustar");
@@ -131,6 +160,9 @@ final class TarWriter {
 
     private static void octal(byte[] h, int off, int len, long value) {
         String s = String.format("%0" + (len - 1) + "o", value);
+        if (s.length() > len - 1) {
+            throw new IllegalArgumentException("Value " + value + " does not fit in a " + (len - 1) + "-digit tar field");
+        }
         put(h, off, len - 1, s);
     }
 

@@ -10,7 +10,8 @@ const message = (id: string, seq: number, role: string, content: string | null, 
 const pendingDeploy = message('m2', 2, 'TOOL', 'Waiting for confirmation', {
   status: 'PENDING',
   toolCallId: 'c1',
-  toolCalls: [{ id: 'c1', name: 'run_deployment', arguments: { deploymentId: 'st1', env: '<hidden>' }, token: 't', description: 'Deploy "shop" on Local' }],
+  toolCalls: [{ id: 'c1', name: 'run_deployment', arguments: { deploymentId: 'st1', env: '<hidden>' }, token: 't', description: 'Deploy "shop" on Local',
+    targets: { host: 'Local', deployment: 'shop', variables: 'API_TOKEN' } }],
 })
 
 const stompFrame = (command: string, headers: Record<string, string>, body = '') =>
@@ -93,6 +94,8 @@ test('a pending deploy is shown and can be confirmed', async ({ page, api }) => 
   await page.goto('/assistant/s1')
   await expect(page.getByText('Deploy "shop" on Local')).toBeVisible()
   await expect(page.getByText('<hidden>')).toBeVisible()
+  await expect(page.getByText('Environment', { exact: true })).toBeVisible()
+  await expect(page.getByText('API_TOKEN', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Message')).toBeDisabled()
 
   api.mock('GET', '/api/ai/sessions/s1', {

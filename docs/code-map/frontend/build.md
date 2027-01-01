@@ -19,6 +19,7 @@
 - frontend/e2e/{visual-smoke.spec.ts,mobile-layout.spec.ts,safe-area.spec.ts}: no-horizontal-scroll smoke, 375px layout checks and safe-area checks
 - frontend/e2e/screenshots/capture.ts: README screenshots and deploy-flow GIF capture (not a spec)
 - frontend/e2e/{app,auth,setup,password-reset,shell,command-palette,language,two-factor,status-badge}.spec.ts: e2e: shell, sign-in, setup, reset, search, language, 2FA
+- frontend/e2e/wide-text-layout.spec.ts: e2e: deployment detail with wide text (no sideways scroll at 320 px, Delete not alone on a line)
 - frontend/e2e/{account,api-tokens,notifications,oidc,teams,users,webhooks,retention,audit-log,backup,shared-chat-sessions,ai-settings,git-credentials,registries}.spec.ts: e2e: account and settings pages
 - frontend/e2e/{ai-chat,assistant-dock}.spec.ts: e2e: assistant page and floating dock with STOMP mock
 - frontend/e2e/{environments,environment-dashboard,environment-tags,disk-usage,prune,usage-history,host-events,resources,resource-deletion}.spec.ts: e2e: environments, dashboard, tags, clean up

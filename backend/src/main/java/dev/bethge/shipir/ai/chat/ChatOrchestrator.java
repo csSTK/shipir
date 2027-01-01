@@ -33,8 +33,10 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -85,6 +87,7 @@ public class ChatOrchestrator {
     static final String INTERRUPTED = "INTERRUPTED";
     static final String ENV_CIPHERTEXT = "envCiphertext";
     static final String OMITTED_TOOL_RESULT = "[older tool result omitted]";
+    static final String INTERRUPTED_TOOL_RESULT = "[interrupted, no result]";
     static final String REJECTED_OUTCOME = "The user rejected this action. It was not executed.";
     static final int MAX_TOOL_CALLS_PER_RESPONSE = 8;
     private static final String MAX_STEPS_TEXT =
@@ -467,7 +470,7 @@ public class ChatOrchestrator {
                 if (proposal.accepted()) {
                     var action = proposal.action();
                     ChatMessage stored = sessions.appendMessage(sessionId, ChatRole.TOOL, action.description(),
-                            pendingJson(call, action.token(), action.description(), fromToolContent), call.id(),
+                            pendingJson(call, action.token(), action.description(), action.targets(), fromToolContent), call.id(),
                             ChatMessageStatus.PENDING);
                     events.publish(sessionId, ChatStreamEvent.pending(runId, call.name(), action.description(),
                             stored.getId()));
@@ -513,7 +516,7 @@ public class ChatOrchestrator {
     /**
      * Stored history as the model sees it: the newest messages within the count and character budget (see
      * {@link #historyStart}). Tool results older than the newest {@code fullToolResults} are replaced by a stub to save
-     * tokens; the message stays in place so every tool call keeps its result. The other tool results are wrapped as
+     * tokens, except the results after the newest assistant message, which the model has not read yet; the message stays in place so every tool call keeps its result. The other tool results are wrapped as
      * untrusted data.
      */
     private List<LlmMessage> llmHistory(UUID sessionId) {
@@ -521,16 +524,33 @@ public class ChatOrchestrator {
         int start = historyStart(all);
         List<ChatMessage> history = all.subList(start, all.size());
         long toolResults = history.stream().filter(m -> m.getRole() == ChatRole.TOOL).count();
-        long stubbed = Math.max(0, toolResults - Math.max(0, properties.fullToolResults()));
+        long trailingResults = 0;
+        for (int i = history.size() - 1; i >= 0 && history.get(i).getRole() == ChatRole.TOOL; i--) {
+            trailingResults++;
+        }
+        long stubbed = Math.max(0, toolResults - Math.max(trailingResults, Math.max(0, properties.fullToolResults())));
         List<LlmMessage> out = new ArrayList<>();
         String system = start > 0 ? SYSTEM_PROMPT + TRUNCATED_NOTE : SYSTEM_PROMPT;
         String view = viewBlocks.get(sessionId);
         out.add(LlmMessage.system(view == null ? system : system + "\n" + view));
+        // Call ids of the newest assistant message without a stored result (run cut off between the calls' results).
+        // Providers reject a call without a result, so each gets a synthetic one, in call order, before the next
+        // non-result message or the end. A PENDING message is a stored result, so its call is never in here.
+        Set<String> unanswered = new LinkedHashSet<>();
         for (ChatMessage m : history) {
+            if (m.getRole() != ChatRole.TOOL) {
+                unanswered.forEach(id -> out.add(LlmMessage.tool(id, INTERRUPTED_TOOL_RESULT)));
+                unanswered.clear();
+            }
             switch (m.getRole()) {
                 case USER -> out.add(LlmMessage.user(m.getContent()));
-                case ASSISTANT -> out.add(LlmMessage.assistant(m.getContent(), parseCalls(m.getToolCalls())));
+                case ASSISTANT -> {
+                    List<LlmToolCall> calls = parseCalls(m.getToolCalls());
+                    out.add(LlmMessage.assistant(m.getContent(), calls));
+                    calls.forEach(c -> unanswered.add(c.id()));
+                }
                 case TOOL -> {
+                    unanswered.remove(m.getToolCallId());
                     boolean old = stubbed > 0;
                     if (old) {
                         stubbed--;
@@ -540,6 +560,7 @@ public class ChatOrchestrator {
                 }
             }
         }
+        unanswered.forEach(id -> out.add(LlmMessage.tool(id, INTERRUPTED_TOOL_RESULT)));
         return out;
     }
 
@@ -678,10 +699,12 @@ public class ChatOrchestrator {
         return array.toString();
     }
 
-    private String pendingJson(LlmToolCall call, String token, String description, boolean fromToolContent) {
+    private String pendingJson(LlmToolCall call, String token, String description, Map<String, String> targets,
+                             boolean fromToolContent) {
         ObjectNode node = mapper.createObjectNode().put("id", call.id()).put("name", call.name())
                 .put("arguments", maskEnv(call.argumentsJson())).put("token", token)
                 .put("description", description).put("fromToolContent", fromToolContent);
+        node.set("targets", mapper.valueToTree(targets));
         JsonNode env = argumentsOf(call.argumentsJson()).get("env");
         if (env != null && !env.isNull()) {
             node.put(ENV_CIPHERTEXT, Base64.getEncoder().encodeToString(cipher.encrypt(env.toString())));

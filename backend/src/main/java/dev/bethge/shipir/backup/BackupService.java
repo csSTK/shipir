@@ -29,6 +29,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.NoSuchFileException;
+import java.util.LinkedHashMap;
+import java.util.function.Consumer;
+import tools.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -53,7 +57,10 @@ import java.util.zip.GZIPOutputStream;
 /**
  * Streams an encrypted backup: {@code tar.gz} of {@code manifest.json}, {@code db/<table>.jsonl} (one
  * {@code to_jsonb} row per line, read through a read-only JDBC transaction; secret columns stay the ciphertext
- * stored in the database) and {@code stacks/...} (the stacks base directory, symlinks skipped).
+ * stored in the database) and {@code stacks/...} (the stacks base directory, symlinks skipped). {@code manifest.json} is the last entry: besides format, time and
+ * tables it lists {@code skipped} stacks paths ({@code path}, {@code reason}: {@code unreadable}, {@code vanished}
+ * or {@code changed}). Such a path never stops the export (a changed file is padded with zero bytes to its announced
+ * size). Paths only, never file contents.
  *
  * <p>Encryption is the OpenSSL {@code enc} format ({@code "Salted__" + 8-byte salt + ciphertext}), AES-256-CBC with
  * key and IV from PBKDF2-HMAC-SHA256 ({@value #ITERATIONS} iterations) over the passphrase. Integrity is
@@ -91,6 +98,9 @@ public class BackupService {
     private static final Logger log = LoggerFactory.getLogger(BackupService.class);
     private static final Pattern SAFE_NAME = Pattern.compile("[a-z0-9_]+");
     private static final byte[] MAGIC = "Salted__".getBytes(StandardCharsets.US_ASCII);
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    /** Upper bound of skipped paths copied into the audit entry; the manifest lists all. */
+    private static final int AUDIT_SKIPPED_MAX = 50;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final DataSource dataSource;
@@ -98,6 +108,13 @@ public class BackupService {
     private final Clock clock;
     private final AuditService audit;
     private final UserRepository users;
+
+    /** A stacks path left out (or damaged) in the archive, with the reason. */
+    record Skipped(String path, String reason) {
+    }
+
+    /** Test seam: called with a stacks file right before it is opened. */
+    Consumer<Path> beforeFileOpen = p -> { };
 
     BackupService(DataSource dataSource, DeploymentProperties stacks, Clock clock, AuditService audit,
                   UserRepository users) {
@@ -119,33 +136,40 @@ public class BackupService {
         UUID userId = users.findByUsername(username).map(u -> u.getId()).orElse(null);
         return out -> {
             boolean success = false;
+            List<Skipped> skipped = List.of();
             try {
-                write(out, passphrase);
+                skipped = write(out, passphrase);
                 success = true;
             } catch (IOException | RuntimeException e) {
                 log.warn("Backup export failed: {}", e.getClass().getSimpleName());
                 throw e;
             } finally {
-                recordResult(userId, username, success);
+                recordResult(userId, username, success, skipped);
             }
         };
     }
 
-    private void recordResult(UUID userId, String username, boolean success) {
+    private void recordResult(UUID userId, String username, boolean success, List<Skipped> skipped) {
         try {
+            Map<String, Object> details = skipped.isEmpty() ? Map.of() : Map.of(
+                    "skippedCount", skipped.size(),
+                    "skipped", skipped.stream().limit(AUDIT_SKIPPED_MAX)
+                            .map(s -> Map.of("path", s.path(), "reason", s.reason())).toList());
             audit.record(new AuditRecord(userId, username, "BACKUP_EXPORT_RESULT",
                     success ? AuditLogEntry.Outcome.SUCCESS : AuditLogEntry.Outcome.FAILURE,
-                    "BACKUP", null, Map.of()));
+                    "BACKUP", null, details));
         } catch (RuntimeException e) {
             log.warn("Could not write audit entry BACKUP_EXPORT_RESULT: {}", e.toString());
         }
     }
 
-    void write(OutputStream target, char[] passphrase) throws IOException {
+    /** Writes the archive and returns the stacks paths that were skipped or changed. */
+    List<Skipped> write(OutputStream target, char[] passphrase) throws IOException {
         long now = clock.instant().getEpochSecond();
         byte[] macSalt = new byte[8];
         RANDOM.nextBytes(macSalt);
         Mac mac = macFor(passphrase, macSalt);
+        List<Skipped> skipped;
         OutputStream encrypted = encrypting(new MacOutputStream(target, mac), passphrase);
         try (GZIPOutputStream gzip = new GZIPOutputStream(new BufferedOutputStream(encrypted, 64 * 1024))) {
             TarWriter tar = new TarWriter(gzip);
@@ -166,16 +190,21 @@ public class BackupService {
             } catch (SQLException e) {
                 throw new IOException("Database export failed", e);
             }
-            byte[] manifest = ("{\"format\":1,\"createdAt\":\"" + clock.instant() + "\",\"tables\":["
-                    + String.join(",", tables.stream().map(t -> "\"" + t + "\"").toList()) + "]}\n")
-                    .getBytes(StandardCharsets.UTF_8);
+            skipped = addStacks(tar, now);
+            Map<String, Object> manifestBody = new LinkedHashMap<>();
+            manifestBody.put("format", 1);
+            manifestBody.put("createdAt", clock.instant().toString());
+            manifestBody.put("tables", tables);
+            manifestBody.put("skipped", skipped.stream()
+                    .map(s -> Map.of("path", s.path(), "reason", s.reason())).toList());
+            byte[] manifest = (JSON.writeValueAsString(manifestBody) + "\n").getBytes(StandardCharsets.UTF_8);
             tar.file("manifest.json", manifest.length, now, new java.io.ByteArrayInputStream(manifest));
-            addStacks(tar, now);
             tar.finish();
         }
         target.write(macSalt);
         target.write(mac.doFinal());
         target.flush();
+        return skipped;
     }
 
     private static Mac macFor(char[] passphrase, byte[] macSalt) throws IOException {
@@ -277,11 +306,12 @@ public class BackupService {
         }
     }
 
-    private void addStacks(TarWriter tar, long now) throws IOException {
+    private List<Skipped> addStacks(TarWriter tar, long now) throws IOException {
+        List<Skipped> skipped = new ArrayList<>();
         Path base = stacks.baseDir().toAbsolutePath().normalize();
         tar.directory("stacks", now);
         if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) {
-            return;
+            return skipped;
         }
         Files.walkFileTree(base, new SimpleFileVisitor<>() {
             @Override
@@ -307,17 +337,40 @@ public class BackupService {
                     return FileVisitResult.CONTINUE; // leftover marker of a deleted environment: never exported
                 }
                 if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
-                    try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                        tar.file(entryName(file), attrs.size(),
-                                attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.SECONDS), in);
-                    }
+                    addFile(file, attrs);
                 }
                 return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path path, IOException e) {
+                // An unreadable directory or a file that disappeared between listing and stat: note it, go on.
+                skipped.add(new Skipped(entryName(path), e instanceof NoSuchFileException ? "vanished" : "unreadable"));
+                return FileVisitResult.CONTINUE;
+            }
+
+            private void addFile(Path file, BasicFileAttributes attrs) throws IOException {
+                String name = entryName(file);
+                beforeFileOpen.accept(file);
+                InputStream opened;
+                try {
+                    opened = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException e) { // nothing written yet, so the entry can simply be left out
+                    skipped.add(new Skipped(name, e instanceof NoSuchFileException ? "vanished" : "unreadable"));
+                    return;
+                }
+                try (InputStream in = opened) {
+                    if (!tar.file(name, attrs.size(),
+                            attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.SECONDS), in)) {
+                        skipped.add(new Skipped(name, "changed"));
+                    }
+                }
             }
 
             private String entryName(Path p) {
                 return "stacks/" + base.relativize(p).toString().replace('\\', '/');
             }
         });
+        return skipped;
     }
 }

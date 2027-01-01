@@ -135,3 +135,18 @@ test('read and unread cards are visually different', async ({ page, api }) => {
   const accentOf = (locator: typeof unread) => locator.evaluate((el) => getComputedStyle(el).borderLeftWidth)
   expect(await accentOf(unread)).not.toEqual(await accentOf(read))
 })
+
+test('Load more reaches notifications beyond the first page', async ({ page, api }) => {
+  api.mock('GET', '/api/notifications/unread-count', { body: { count: 0 } })
+  const first = Array.from({ length: 50 }, (_, i) => item(`p${i}`, true))
+  api.mock('GET', '/api/notifications', { body: { content: first, totalElements: 51 } })
+  await page.goto('/notifications')
+  await expect(page.getByRole('region', { name: 'Notifications' }).getByRole('listitem')).toHaveCount(50)
+
+  api.mock('GET', '/api/notifications', {
+    body: { content: [{ ...item('last', true), hostName: 'Oldest box' }], totalElements: 51 },
+  })
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect(page.getByText('Oldest box').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
+})

@@ -56,6 +56,17 @@ describe('downloadFile', () => {
     expect(await file.blob.text()).toBe('hi')
   })
 
+
+  it('rejects, and yields no file, when the connection breaks while the body is read', async () => {
+    const broken = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'))
+        controller.error(new TypeError('network error'))
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(broken, { status: 200 })))
+    await expect(downloadFile('/api/backup', { method: 'POST', body: {} })).rejects.toThrow('network error')
+  })
   it('sends the CSRF header on POST with a JSON body, none on GET', async () => {
     document.cookie = 'XSRF-TOKEN=tok; path=/'
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('x')))

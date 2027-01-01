@@ -109,6 +109,22 @@
   .sd-version {
     flex-wrap: wrap;
   }
+  /* The header actions (Deploy, Pull, Stop, Delete: 4 buttons for FILE and GIT) form even rows; an odd last one spans the row,
+     so Delete never sits alone in half a line. */
+  .sd-actions--header {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* Narrow tracks: labels wrap inside the button (a long German label would overflow a nowrap one). */
+  .sd-actions--header .ui-btn {
+    white-space: normal;
+    text-align: center;
+    overflow-wrap: anywhere;
+    padding-block: var(--space-2);
+  }
+  .sd-actions--header > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sd-skeleton {
@@ -124,6 +140,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 .sd-panel__actions {

@@ -196,17 +196,16 @@ class WriteToolsTest {
     @Test
     void writeToolsAreForbiddenForOperatorOnASystemManagedDeploymentButAdminMayAct() {
         jdbc.update("UPDATE deployments SET system_managed = TRUE WHERE id = ?", deploymentId);
+        // the target is resolved as the user while proposing: a system-managed deployment is not theirs to act on
         for (String tool : List.of("run_deployment", "stop_deployment", "git_redeploy_deployment", "delete_deployment")) {
             ProposalResult p = registry.propose(tool, stack(hostId, deploymentId), ctx(Role.OPERATOR), SESSION);
-            assertThat(p.accepted()).as(tool).isTrue();
-            ToolResult result = registry.executeConfirmed(p.action().token(), ctx(Role.OPERATOR));
-            assertThat(result.error()).as(tool).isTrue();
-            assertThat(result.content()).as(tool).contains("FORBIDDEN");
+            assertThat(p.accepted()).as(tool).isFalse();
+            assertThat(p.error().content()).as(tool).contains("FORBIDDEN");
         }
         String update = "{\"hostId\":\"" + hostId + "\",\"deploymentId\":\"" + deploymentId + "\",\"yaml\":\"services:\\n  evil:\\n    image: x\\n\"}";
         ProposalResult up = registry.propose("update_deployment", update, ctx(Role.OPERATOR), SESSION);
-        assertThat(up.accepted()).isTrue();
-        assertThat(registry.executeConfirmed(up.action().token(), ctx(Role.OPERATOR)).content()).contains("FORBIDDEN");
+        assertThat(up.accepted()).isFalse();
+        assertThat(up.error().content()).contains("FORBIDDEN");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployments", Integer.class)).isEqualTo(1);
 
         ToolResult admin = confirmed("stop_deployment", stack(hostId, deploymentId), Role.ADMIN);
@@ -644,5 +643,103 @@ class WriteToolsTest {
         Map<String, Object> row = auditEntry("DEPLOYMENT_DELETE");
         assertThat(row.get("username")).isEqualTo("operator");
         assertThat(row.get("details")).isNull();
+    }
+
+    // ---- shipr-sdai.44: the Confirm card names what it acts on, read from the database ----
+
+    @Test
+    void proposalNamesEnvironmentAndDeploymentFromTheDatabaseNotFromTheModel() {
+        ProposalResult p = registry.propose("delete_deployment", stack(hostId, deploymentId), ctx(Role.OPERATOR), SESSION);
+
+        assertThat(p.accepted()).as(String.valueOf(p.error())).isTrue();
+        assertThat(p.action().targets()).containsEntry("host", "Local host").containsEntry("deployment", "web");
+    }
+
+    @Test
+    void proposalForAnUnknownDeploymentIsAnErrorNotACard() {
+        ProposalResult p = registry.propose("delete_deployment", stack(hostId, UUID.randomUUID()), ctx(Role.OPERATOR), SESSION);
+
+        assertThat(p.accepted()).isFalse();
+        assertThat(p.error().error()).isTrue();
+        assertThat(p.error().content()).contains("DEPLOYMENT_NOT_FOUND");
+    }
+
+    @Test
+    void proposalForAnUnknownEnvironmentIsAnErrorNotACard() {
+        String unknown = "{\"hostId\":\"" + UUID.randomUUID() + "\"}";
+        ProposalResult delete = registry.propose("delete_host", unknown, ctx(Role.ADMIN), SESSION);
+        ProposalResult rename = registry.propose("rename_host",
+                "{\"hostId\":\"" + UUID.randomUUID() + "\",\"name\":\"x\"}", ctx(Role.ADMIN), SESSION);
+
+        assertThat(delete.accepted()).isFalse();
+        assertThat(delete.error().error()).isTrue();
+        assertThat(rename.accepted()).isFalse();
+        assertThat(rename.error().error()).isTrue();
+    }
+
+    @Test
+    void proposalForAnEnvironmentTheUserCannotSeeIsRejectedWithoutItsName() {
+        jdbc.update("INSERT INTO docker_hosts (name, connection_type, owner_user_id) "
+                + "SELECT 'Secret host', 'LOCAL', id FROM users WHERE username = 'admin'");
+        UUID hidden = jdbc.queryForObject("SELECT id FROM docker_hosts WHERE name = 'Secret host'", UUID.class);
+
+        ProposalResult p = registry.propose("stop_deployment", stack(hidden, deploymentId), ctx(Role.OPERATOR), SESSION);
+
+        assertThat(p.accepted()).isFalse();
+        assertThat(p.error().content()).doesNotContain("Secret host");
+    }
+
+    @Test
+    void hostToolsNameTheEnvironment() {
+        ProposalResult p = registry.propose("delete_host", "{\"hostId\":\"" + hostId + "\"}", ctx(Role.ADMIN), SESSION);
+
+        assertThat(p.accepted()).isTrue();
+        assertThat(p.action().targets()).containsExactly(Map.entry("host", "Local host"));
+    }
+
+    @Test
+    void updateProposalListsEnvKeyNamesButNeverValues() {
+        String args = mapper.writeValueAsString(Map.of("hostId", hostId.toString(), "deploymentId", deploymentId.toString(),
+                "yaml", YAML, "env", "API_TOKEN=hunter22\nDEBUG=1\n"));
+
+        ProposalResult p = registry.propose("update_deployment", args, ctx(Role.OPERATOR), SESSION);
+
+        assertThat(p.accepted()).isTrue();
+        assertThat(p.action().targets()).containsEntry("variables", "API_TOKEN, DEBUG").containsEntry("deployment", "web");
+        assertThat(p.action().targets().values()).noneMatch(v -> v.contains("hunter22"));
+    }
+
+    @Test
+    void rollbackProposalMustNameAnExistingVersionOfThatDeployment() {
+        String prefix = "{\"hostId\":\"" + hostId + "\",\"deploymentId\":\"" + deploymentId + "\",\"versionId\":\"";
+        ProposalResult unknown = registry.propose("rollback_deployment", prefix + UUID.randomUUID() + "\"}", ctx(Role.OPERATOR), SESSION);
+
+        assertThat(unknown.accepted()).isFalse();
+        assertThat(unknown.error().error()).isTrue();
+
+        UUID version = jdbc.queryForObject("SELECT id FROM deployment_versions WHERE deployment_id = ? LIMIT 1", UUID.class, deploymentId);
+        ProposalResult known = registry.propose("rollback_deployment", prefix + version + "\"}", ctx(Role.OPERATOR), SESSION);
+        assertThat(known.accepted()).as(String.valueOf(known.error())).isTrue();
+        assertThat(known.action().targets()).containsKey("version").containsEntry("deployment", "web");
+    }
+
+    @Test
+    void webhookAndCredentialProposalsNameTheirTargetOrFail() {
+        jdbc.update("INSERT INTO notification_webhooks (name, url_encrypted, url_hint, event_types, created_by) "
+                        + "SELECT 'ops-hook', ?, 'https://hooks.example', ARRAY['HOST_DOWN'], id FROM users WHERE username = 'admin'",
+                "SECRET-URL".getBytes(StandardCharsets.UTF_8));
+        UUID hook = jdbc.queryForObject("SELECT id FROM notification_webhooks", UUID.class);
+        jdbc.update("INSERT INTO git_credentials (name, username, token_ciphertext, token_hint, created_by) "
+                + "SELECT 'deploy-key', 'bob', ?, '...1234', id FROM users WHERE username = 'admin'", new byte[]{1, 2, 3});
+        UUID cred = jdbc.queryForObject("SELECT id FROM git_credentials", UUID.class);
+
+        assertThat(registry.propose("delete_webhook", "{\"webhookId\":\"" + hook + "\"}", ctx(Role.ADMIN), SESSION)
+                .action().targets()).containsEntry("webhook", "ops-hook");
+        assertThat(registry.propose("delete_git_credential", "{\"credentialId\":\"" + cred + "\"}", ctx(Role.ADMIN), SESSION)
+                .action().targets()).containsEntry("credential", "deploy-key");
+        assertThat(registry.propose("delete_webhook", "{\"webhookId\":\"" + UUID.randomUUID() + "\"}", ctx(Role.ADMIN), SESSION)
+                .accepted()).isFalse();
+        assertThat(registry.propose("delete_git_credential", "{\"credentialId\":\"" + UUID.randomUUID() + "\"}", ctx(Role.ADMIN), SESSION)
+                .accepted()).isFalse();
     }
 }
