@@ -324,6 +324,46 @@ class SystemManagedGuard implements ProxyImageGuard {
     }
 
     /**
+     * Prune candidates without the images the managed proxy is pinned to by digest, for every role (shipr-asen.2): an
+     * image pulled as {@code name:tag@sha256:..} has no tag, so after {@code compose down} it is a dangling image, and a
+     * host without registry access could not redeploy the proxy. Matches the sha256 digest of the stored proxy compose
+     * files and the bundled templates against the image's RepoDigests (repository ignored: keeping more is fine). An
+     * unreadable stored compose falls back to the templates for ADMIN (WARN naming only the host); a non-ADMIN gets the
+     * 409 as everywhere else in this guard.
+     */
+    List<PruneCandidateDto> withoutProxyPinnedImages(UUID hostId, List<PruneCandidateDto> candidates) {
+        if (candidates.isEmpty()) {
+            return candidates;
+        }
+        Set<String> references = new HashSet<>(ManagedProxyTemplateResources.images());
+        try {
+            references.addAll(storedProxyResources(hostId).images());
+        } catch (HostException e) {
+            if (!access.isAdmin()) {
+                throw e;
+            }
+            log.warn("Image prune on host {} keeps only the bundled proxy template digests: a managed proxy compose file cannot be read", hostId);
+        }
+        Set<String> digests = references.stream().map(SystemManagedGuard::digestPart).filter(d -> d != null).collect(Collectors.toSet());
+        if (digests.isEmpty()) {
+            return candidates;
+        }
+        List<ImageDto> all = call(hostId, images::list);
+        return candidates.stream().filter(c -> all.stream().noneMatch(i -> i.id() != null && i.id().equals(c.id())
+                && i.repoDigests() != null && i.repoDigests().stream().anyMatch(d -> digests.stream().anyMatch(d::endsWith)))).toList();
+    }
+
+    /** {@code @sha256:<hex>} of a reference that pins a digest; null without one or with an unresolved token. */
+    private static String digestPart(String reference) {
+        int at = reference.indexOf("@sha256:");
+        if (at < 0) {
+            return null;
+        }
+        String digest = reference.substring(at);
+        return digest.matches("@sha256:[0-9a-f]{64}") ? digest : null;
+    }
+
+    /**
      * 403 when a non-ADMIN would put a local image under a reference the managed proxy runs: an image of the bundled
      * templates or of its stored compose file, also before a proxy exists. The next proxy deploy does not pull, so it
      * would run whatever carries that name. Fails closed: a target that cannot be parsed is refused, and a stored
