@@ -53,6 +53,7 @@ class VolumeBackupStoredRestoreIntegrationTest {
     private final UUID hostId = UUID.randomUUID();
     private final List<String> volumes = new ArrayList<>();
     private final List<String> containers = new ArrayList<>();
+    private final List<String> foreignVolumes = new ArrayList<>();
     private DockerHostConnectionManager manager;
     private DockerClient docker;
     private VolumeArchiveServiceImpl archives;
@@ -101,6 +102,13 @@ class VolumeBackupStoredRestoreIntegrationTest {
             }
         }
         for (String v : volumes) {
+            try {
+                docker.removeVolumeCmd(v).exec();
+            } catch (Exception ignored) {
+                // already gone
+            }
+        }
+        for (String v : foreignVolumes) {
             try {
                 docker.removeVolumeCmd(v).exec();
             } catch (Exception ignored) {
@@ -168,8 +176,32 @@ class VolumeBackupStoredRestoreIntegrationTest {
         }
     }
 
+    /** Helper containers mounting one of this test's own volumes; helpers of other runs on the daemon do not count. */
     private long helperCount() {
-        return docker.listContainersCmd().withShowAll(true).withLabelFilter(List.of("dev.bethge.shipir.helper")).exec().size();
+        if (volumes.isEmpty()) return 0;
+        return docker.listContainersCmd().withShowAll(true)
+                .withLabelFilter(List.of("dev.bethge.shipir.helper"))
+                .withVolumeFilter(volumes)
+                .exec().size();
+    }
+
+    @Test
+    void helperOfAnotherRunOnAForeignVolumeIsNotCounted() throws Exception {
+        String foreignVolume = "shipir-it-foreign-" + UUID.randomUUID().toString().substring(0, 8);
+        docker.createVolumeCmd().withName(foreignVolume).exec();
+        foreignVolumes.add(foreignVolume);
+        var foreign = docker.createContainerCmd(IMAGE)
+                .withLabels(java.util.Map.of("dev.bethge.shipir.helper", "true"))
+                .withHostConfig(com.github.dockerjava.api.model.HostConfig.newHostConfig()
+                        .withBinds(new com.github.dockerjava.api.model.Bind(foreignVolume, new com.github.dockerjava.api.model.Volume("/data")))).exec();
+        containers.add(foreign.getId()); // created, never started
+
+        String volume = newVolume();
+        String name = store(volume, tar(t -> file(t, "restored.txt", "hello")));
+        service.restoreStored(hostId, volume, name, false);
+
+        assertThat(entryNames(volume)).contains("restored.txt");
+        assertThat(helperCount()).isZero();
     }
 
     @Test
