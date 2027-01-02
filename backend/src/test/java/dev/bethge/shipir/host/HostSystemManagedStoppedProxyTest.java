@@ -1,6 +1,7 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.SetupGateFixture;
+import dev.bethge.shipir.compose.file.ComposeFileRepository;
 import dev.bethge.shipir.docker.client.ContainerService;
 import dev.bethge.shipir.docker.client.ImageService;
 import dev.bethge.shipir.docker.client.NetworkService;
@@ -8,13 +9,16 @@ import dev.bethge.shipir.docker.client.VolumeService;
 import dev.bethge.shipir.docker.dto.ImageDto;
 import dev.bethge.shipir.docker.dto.NetworkDto;
 import dev.bethge.shipir.docker.dto.PruneCandidateDto;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import java.nio.file.Files;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,6 +28,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -43,12 +48,15 @@ class HostSystemManagedStoppedProxyTest extends HostApiTestBase {
     @MockitoBean NetworkService networks;
     @MockitoBean VolumeService volumes;
 
+    @Autowired ComposeFileRepository composeFiles;
+
+    private UUID hostId;
     private String host;
 
     @BeforeEach
     void setUp() {
         SetupGateFixture.resetWithAdminHost(jdbc, "local");
-        UUID hostId = jdbc.queryForObject("SELECT id FROM docker_hosts WHERE name = 'local'", UUID.class);
+        hostId = jdbc.queryForObject("SELECT id FROM docker_hosts WHERE name = 'local'", UUID.class);
         host = hostId.toString();
         jdbc.update("INSERT INTO deployments (name, host_id, compose_file_path, created_by, system_managed) "
                 + "SELECT 'shipir-proxy', ?, 'x', id, TRUE FROM users WHERE username = 'admin'", hostId);
@@ -114,5 +122,59 @@ class HostSystemManagedStoppedProxyTest extends HostApiTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"images\":\"UNUSED\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.images.removed").value(1));
         verify(images, never()).removeImage(any(), any(), eq(CADDY_ID));
+    }
+
+    @AfterEach
+    void cleanUpStoredProxyCompose() {
+        composeFiles.delete(hostId, "shipir-proxy");
+    }
+
+    private static final String TEMPLATE_DIGEST = "d6be8725d21b45bdd84b93ea01438256e0e3c94aa8fa51834fe87f37cd5d4af8";
+    private static final String CUSTOM_DIGEST = "1".repeat(64);
+    private static final String OTHER_ID = "sha256:eeeeeeeeeeeeeeeeeeeeeeee";
+
+    private void stubUntaggedImages(String digest) {
+        when(images.list(any(), any())).thenReturn(List.of(
+                new ImageDto(TRAEFIK_ID, List.of(), 10L, null, false, List.of("traefik@sha256:" + digest), false),
+                new ImageDto(OTHER_ID, List.of(), 10L, null, false, List.of("other@sha256:" + "2".repeat(64)), false)));
+        when(images.listPrunable(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(List.of(
+                new PruneCandidateDto(TRAEFIK_ID, null, 5L, null),
+                new PruneCandidateDto(OTHER_ID, null, 5L, null)));
+    }
+
+    private void assertAdminKeepsPinnedImage(String scope) throws Exception {
+        mvc.perform(get("/api/hosts/{h}/prune/preview?images=" + scope, host).session(login("admin").session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.images.count").value(1))
+                .andExpect(jsonPath("$.images.items[0].id").value(OTHER_ID));
+        mvc.perform(login("admin").write(post("/api/hosts/{h}/prune", host))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"images\":\"" + scope + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.images.removed").value(1));
+        verify(images, never()).removeImage(any(), any(), eq(TRAEFIK_ID));
+        verify(images).removeImage(any(), any(), eq(OTHER_ID));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DANGLING", "UNUSED"})
+    void adminPruneKeepsTheDigestPinnedTemplateImageOfAStoppedProxy(String scope) throws Exception {
+        stubUntaggedImages(TEMPLATE_DIGEST);
+        assertAdminKeepsPinnedImage(scope);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DANGLING", "UNUSED"})
+    void adminPruneKeepsTheDigestOfACustomisedStoredProxyCompose(String scope) throws Exception {
+        composeFiles.write(hostId, "shipir-proxy",
+                "services:\n  proxy:\n    image: traefik:v3.6.0@sha256:" + CUSTOM_DIGEST + "\n", "");
+        stubUntaggedImages(CUSTOM_DIGEST);
+        assertAdminKeepsPinnedImage(scope);
+    }
+
+    @Test
+    void adminPruneWithUnreadableStoredProxyComposeSucceedsAndKeepsTheTemplateImage() throws Exception {
+        composeFiles.write(hostId, "shipir-proxy", "services:\n  proxy:\n    image: traefik:3\n", "");
+        Files.writeString(composeFiles.deploymentDir(hostId, "shipir-proxy").resolve(ComposeFileRepository.COMPOSE_FILE),
+                "# pad " + "x".repeat((int) ComposeFileRepository.MAX_FILE_BYTES + 10));
+        stubUntaggedImages(TEMPLATE_DIGEST);
+        assertAdminKeepsPinnedImage("DANGLING");
     }
 }

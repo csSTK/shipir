@@ -328,7 +328,7 @@ public class HostResourcesService {
             List<PruneCandidateDto> keptVolumes = filterVolumes(allVolumes, managed, includeManagedVolumes);
             return new PrunePreviewResponse(
                     PrunePreviewResponse.Category.of(withoutProjects(containers.listPrunable(id, endpoint), restricted)),
-                    PrunePreviewResponse.Category.of(systemManaged.withoutRestrictedImages(hostId,
+                    PrunePreviewResponse.Category.of(prunableImages(hostId,
                             images.listPrunable(id, endpoint, imageScope == PruneRequest.ImageScope.UNUSED))),
                     PrunePreviewResponse.Category.of(keptVolumes),
                     PrunePreviewResponse.Category.of(systemManaged.withoutRestrictedNetworks(hostId, networks.listPrunable(id, endpoint))),
@@ -366,12 +366,17 @@ public class HostResourcesService {
                 n = removeAll(systemManaged.withoutRestrictedNetworks(hostId, networks.listPrunable(id, endpoint)), nid -> networks.removeNetwork(id, endpoint, nid));
             }
             if (request.images() != null) {
-                i = removeAll(systemManaged.withoutRestrictedImages(hostId,
+                i = removeAll(prunableImages(hostId,
                         images.listPrunable(id, endpoint, request.images() == PruneRequest.ImageScope.UNUSED)),
                         iid -> images.removeImage(id, endpoint, iid));
             }
             return new PruneResponse(c, i, v, n, c.reclaimedBytes() + i.reclaimedBytes() + v.reclaimedBytes() + n.reclaimedBytes());
         });
+    }
+
+    /** Image prune candidates minus the proxy's protected images (role rules, then the digest-pinned ones for all roles). */
+    private List<PruneCandidateDto> prunableImages(UUID hostId, List<PruneCandidateDto> candidates) {
+        return systemManaged.withoutProxyPinnedImages(hostId, systemManaged.withoutRestrictedImages(hostId, candidates));
     }
 
     /** Drops candidates of the given Compose projects (the system-managed proxy, for non-ADMIN callers). */
