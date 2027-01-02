@@ -57,6 +57,11 @@ public record ImageReference(String registryHost, String repository, String tag)
         return new ImageReference(registry, rest, tag);
     }
 
+    /** True when the raw reference pins a digest ({@code name@sha256:...}): pulling it never changes the image. */
+    public static boolean isDigestPinned(String raw) {
+        return raw != null && raw.indexOf('@') >= 0;
+    }
+
     /** Stable identity of the tagged reference, {@code registry/repository:tag}. */
     public String key() {
         return repositoryKey() + ":" + tag;
