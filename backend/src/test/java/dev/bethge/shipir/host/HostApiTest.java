@@ -1,12 +1,16 @@
 package dev.bethge.shipir.host;
 
 import dev.bethge.shipir.DockerSupport;
+import dev.bethge.shipir.docker.DockerEndpoint;
 import dev.bethge.shipir.docker.DockerHostConnectionManager;
+import dev.bethge.shipir.docker.client.DockerSystemService;
+import dev.bethge.shipir.docker.dto.ConnectionTestResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
@@ -15,6 +19,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -30,6 +36,13 @@ class HostApiTest extends HostApiTestBase {
 
     @Autowired
     private DockerHostConnectionManager connections;
+    @Autowired
+    private HostEndpointResolver endpointResolver;
+    @Autowired
+    private DockerHostRepository hostRepository;
+    /** Real by default (LOCAL tests use the daemon); only the TCP test stubs the ping. */
+    @MockitoSpyBean
+    private DockerSystemService dockerSystem;
 
     private static final String LOCAL = "{\"name\":\"%s\",\"connectionType\":\"LOCAL\"}";
 
@@ -268,6 +281,25 @@ class HostApiTest extends HostApiTestBase {
         mvc.perform(delete("/api/hosts/00000000-0000-0000-0000-000000000001").session(admin.session()))
                 .andExpect(status().isForbidden());
         assertThat(jdbc.queryForObject("SELECT count(*) FROM docker_hosts", Integer.class)).isZero();
+    }
+
+    @Test
+    void tcpHostIsStoredTrimmedAndResolvedTrimmed() throws Exception {
+        Login admin = login("admin");
+        doReturn(new ConnectionTestResult(true, "27", null, null)).when(dockerSystem).ping(any(DockerEndpoint.class));
+        String body = tcpBody("Padded", " 192.0.2.10 ", 2376, pems());
+
+        MvcResult created = mvc.perform(admin.write(post("/api/hosts")).contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.host").value("192.0.2.10"))
+                .andReturn();
+
+        String id = com.jayway.jsonpath.JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        assertThat(jdbc.queryForObject("SELECT host FROM docker_hosts WHERE id = ?::uuid", String.class, id))
+                .isEqualTo("192.0.2.10");
+        DockerHost stored = hostRepository.findById(UUID.fromString(id)).orElseThrow();
+        assertThat(endpointResolver.endpointOf(stored))
+                .isInstanceOfSatisfying(DockerEndpoint.Tcp.class, tcp -> assertThat(tcp.host()).isEqualTo("192.0.2.10"));
     }
 
     @Test
